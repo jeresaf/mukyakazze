@@ -48,8 +48,20 @@ def test_authenticated_bundle_matches_snapshot_and_frozen_media(approved):
             assert response['X-Bundle-SHA256'] == sha256(payload).hexdigest()
             payloads.append(payload)
         finally:
-            response.close()
+            # The Django test client closes exhausted streaming responses while
+            # temporarily disconnecting close_old_connections. A second close
+            # emits request_finished outside that guard and closes the test DB.
+            if not response.closed:
+                response.close()
     assert payloads[0] == payloads[1]
+    from editorial.layout import read_bundle, render_html
+    compiled, assets = read_bundle(BytesIO(payloads[0]), sha256(payloads[0]).hexdigest())
+    assert compiled == snapshot
+    html = render_html(compiled, assets)
+    assert html.count(b'<section class="page') == 5
+    assert b'UNVERIFIED EDITORIAL TEASERS' in html
+    assert b'PRIVATE_SOURCE_SENTINEL' not in html
+    assert html.count(b'data:image/png;base64,') == 2
     with ZipFile(BytesIO(payloads[0])) as archive:
         assert json.loads(archive.read('snapshot.json')) == snapshot
         manifest = json.loads(archive.read('manifest.json'))
