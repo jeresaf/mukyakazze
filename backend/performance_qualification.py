@@ -447,9 +447,12 @@ def main():
                 else:
                     raise RuntimeError('HTTP server did not become ready')
                 run_workload(clients,category,venue,promoter,total,rounds,report)
-                report['gin_index']['after_workload'] = gin_snapshot()
                 report['correctness_passed'] = True
                 report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
+                if profile == 'scale':
+                    from mixed_performance import run_mixed
+                    run_mixed(clients, category, venue, total, report)
+                report['gin_index']['after_workload'] = gin_snapshot()
             finally:
                 report['server_exit_before_cleanup'] = server.poll()
                 server.terminate()
@@ -462,6 +465,8 @@ def main():
         print(json.dumps(report,indent=2),flush=True)
     if profile == 'scale':
         require(report['latency_targets_met'], 'Scale latency budget exceeded; see retained evidence')
+        require(report['mixed']['correctness_passed'] and report['mixed']['latency_targets_met'],
+                'Mixed workload qualification failed; see retained evidence')
 
 
 def serve():
