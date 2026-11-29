@@ -414,3 +414,37 @@ def test_search_title_venue_or_preserves_scope_and_unique_results(full):
     assert filtered.status_code == 200,filtered.content
     assert filtered.json()['count'] == 2
     assert {row['id'] for row in filtered.json()['results']} == {both['id'],venue_only['id']}
+
+
+
+def test_search_candidate_boundary_and_broad_matches(full, monkeypatch):
+    from events import api
+    monkeypatch.setattr(api, 'SEARCH_CANDIDATE_LIMIT', 2)
+    c,t,_ = staff('Collector','bounded-owner')
+    other,ot,_ = staff('Collector','bounded-other')
+    first = draft(c,t,{'title':'Concert 100%_ live'})
+    second = draft(c,t,{'title':'Concert 100%_ acoustic'})
+    unrelated = draft(c,t,{'title':'Concert 100AB acoustic'})
+    assert c.get(URL, {'search':'100%_'}).json()['count'] == 2
+    assert c.get(URL, {'search':'missing text'}).json()['count'] == 0
+    third = draft(c,t,{'title':'Concert 100%_ night'})
+    draft(other,ot,{'title':'Concert 100%_ private'})
+    result = successful(c.get(URL, {'search':'100%_'}))
+    assert result['count'] == 3
+    assert {r['id'] for r in result['results']} == {first['id'],second['id'],third['id']}
+    assert unrelated['id'] not in {r['id'] for r in result['results']}
+
+
+def test_search_broad_venue_candidates_preserve_scope(catalog, monkeypatch):
+    from events import api
+    monkeypatch.setattr(api, 'SEARCH_CANDIDATE_LIMIT', 2)
+    _,venue,_ = catalog
+    c,t,_ = staff('Collector','venue-bound-owner')
+    other,ot,_ = staff('Collector','venue-bound-other')
+    venues = [Venue.objects.create(name=f'Broad search hall {n}', area=venue.area) for n in range(3)]
+    expected = {draft(c,t,{'title':f'Unrelated music {n}', 'venue_id':str(v.pk)})['id'] for n,v in enumerate(venues)}
+    expected.add(draft(c,t,{'title':'Broad search hall title only'})['id'])
+    draft(other,ot,{'title':'Hidden draft','venue_id':str(venues[0].pk)})
+    result = successful(c.get(URL, {'search':'broad SEARCH hall'}))
+    assert result['count'] == 4
+    assert {r['id'] for r in result['results']} == expected

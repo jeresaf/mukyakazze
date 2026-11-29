@@ -196,6 +196,25 @@ def stale(row, expected):
 def conflict():
     return Response({'code':'stale_version','message':'Refresh the event before editing.'},status=409)
 
+SEARCH_CANDIDATE_LIMIT = 256
+
+
+def filter_search(qs, term):
+    """Keep selective searches indexable without truncating broad matches."""
+    matching_events = Event.objects.filter(title__icontains=term).order_by().values_list('pk', flat=True)
+    matching_venues = Venue.objects.filter(name__icontains=term).order_by().values_list('pk', flat=True)
+    event_ids = list(matching_events[:SEARCH_CANDIDATE_LIMIT + 1])
+    venue_ids = list(matching_venues[:SEARCH_CANDIDATE_LIMIT + 1])
+    if len(event_ids) > SEARCH_CANDIDATE_LIMIT or len(venue_ids) > SEARCH_CANDIDATE_LIMIT:
+        # Broad terms retain the exact, unbounded membership predicates.
+        return qs.filter(Q(event_id__in=matching_events) | Q(venue_id__in=matching_venues))
+    # The candidate lists are request-local and bounded. FK predicates let
+    # PostgreSQL use the existing occurrence indexes for count and page queries.
+    # Recheck current text to exclude candidates renamed after discovery.
+    return qs.filter(Q(event_id__in=event_ids) | Q(venue_id__in=venue_ids)).filter(
+        Q(event__title__icontains=term) | Q(venue__name__icontains=term))
+
+
 class Events(generics.GenericAPIView):
     permission_classes = [EventAccess]
     def get(self, request):
@@ -207,15 +226,7 @@ class Events(generics.GenericAPIView):
             qs = qs.filter(status=status)
         term = request.query_params.get('search','').strip()[:200]
         if term:
-            # Match IDs independently rather than applying an OR across joined
-            # event and nullable venue rows. Keep the existing scoped queryset.
-            matching_events = Event.objects.filter(title__icontains=term).order_by().values('pk')
-            matching_venues = Venue.objects.filter(name__icontains=term).order_by().values('pk')
-            # Avoid the regressing UNION of occurrence IDs, which can produce
-            # an expensive semi-join over the occurrence table. Keep membership
-            # predicates on its existing foreign keys; the title subquery can
-            # use the uppercase trigram index. Neither branch expands scope.
-            qs = qs.filter(Q(event_id__in=matching_events) | Q(venue_id__in=matching_venues))
+            qs = filter_search(qs, term)
         for key,lookup in [('from','editorial_date__gte'),('to','editorial_date__lte')]:
             if key in request.query_params:
                 qs=qs.filter(**{lookup:serializers.DateField().run_validation(request.query_params[key])})
