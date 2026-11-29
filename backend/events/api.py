@@ -1,7 +1,7 @@
 from datetime import timedelta, time
 from zoneinfo import ZoneInfo
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.generics import get_object_or_404
@@ -75,15 +75,23 @@ def scope(user):
 def can_edit(user, row):
     return user.has_perm('events.change_occurrence') and (user.has_perm('events.manage_all_occurrences') or user.pk in (row.event.created_by_id, row.assigned_collector_id))
 
-def is_contributor(user, row):
+def contribution_audits(user):
+    return AuditEvent.objects.filter(actor=user, action__in=[
+        'event_updated', 'event_submit', 'event_ticket_tiers_updated', 'event_attachments_updated',
+    ])
+
+
+def is_contributor(user, row, *, historical=None):
     # Conservative series-wide exclusion: shared metadata and repeated content may
     # have been supplied by editors of any sibling. Historical submissions count.
     if user.pk in (row.event.created_by_id, row.submitted_by_id, row.assigned_collector_id):
         return True
-    return AuditEvent.objects.filter(actor=user, target_id__in=Occurrence.objects.filter(event_id=row.event_id).values('pk'), action__in=['event_updated','event_submit','event_ticket_tiers_updated','event_attachments_updated']).exists()
+    if historical is not None:
+        return historical
+    return contribution_audits(user).filter(target_id__in=Occurrence.objects.filter(event_id=row.event_id).values('pk')).exists()
 
-def can_review(user, row):
-    return (user.has_perm('events.review_occurrence') and not is_contributor(user, row)
+def can_review(user, row, *, historical=None):
+    return (user.has_perm('events.review_occurrence') and not is_contributor(user, row, historical=historical)
             and row.assigned_reviewer_id in (None, user.pk))
 
 def validate_attachments(row, poster_id):
@@ -93,9 +101,12 @@ def validate_attachments(row, poster_id):
     if len(list(MediaAsset.objects.select_for_update().filter(pk__in=ids, is_active=True, kind__in=['poster','photo']).values_list('pk', flat=True))) != len(ids):
         raise serializers.ValidationError({'attachments':'Additional images must be active event posters or photos.'})
 
-def output(row, user):
+def output(row, user, *, price=None, shared=None, historical=None):
     event = row.event
-    price = row.prices.get(tier='General')
+    if price is None:
+        price = row.prices.get(tier='General')
+    if shared is None:
+        shared = event.occurrences.count() > 1
     return {'id':str(row.pk),'event_id':str(event.pk),'title':event.title,'category_id':event.category_id,'category_name':event.category.label if event.category else '',
             'promoter_id':event.promoter_id,'promoter_name':event.promoter.name if event.promoter else '', 'description':event.description,
             'venue_id':row.venue_id,'venue_name':row.venue.name if row.venue else '', 'area_name':row.venue.area.name if row.venue else '',
@@ -103,8 +114,31 @@ def output(row, user):
             'editorial_date':row.editorial_date,'starts_at':row.starts_at.astimezone(KAMPALA).isoformat() if row.starts_at else None,'ends_at':row.ends_at.astimezone(KAMPALA).isoformat() if row.ends_at else None,
             'source':row.source,'notes':row.notes,'price_type':price.kind,'amount_ugx':price.amount_ugx,'price_note':price.note,'ticket_url':price.ticket_url,
             'can_repeat':user.pk == event.created_by_id and user.has_perm('events.add_occurrence') and can_edit(user,row),
-            'shared_event':event.occurrences.count() > 1, 'status':row.status,'is_cancelled':row.is_cancelled,'version':row.version,'can_edit':can_edit(user,row),
-            'can_review':can_review(user,row), 'created_at':row.created_at,'updated_at':row.updated_at}
+            'shared_event':shared, 'status':row.status,'is_cancelled':row.is_cancelled,'version':row.version,'can_edit':can_edit(user,row),
+            'can_review':can_review(user,row,historical=historical), 'created_at':row.created_at,'updated_at':row.updated_at}
+
+def page_output(rows, user):
+    """Batch only the selected page; preserve series-wide contribution checks.
+
+    Scope is applied before this function. Sibling lookup intentionally includes
+    siblings outside the visible scope, just like the single-record policy.
+    The write path never uses these read-only snapshots.
+    """
+    if not rows:
+        return []
+    event_ids = {row.event_id for row in rows}
+    prices = {price.occurrence_id: price for price in Price.objects.filter(
+        occurrence_id__in=[row.pk for row in rows], tier='General')}
+    counts = dict(Occurrence.objects.filter(event_id__in=event_ids).order_by()
+                  .values('event_id').annotate(n=Count('pk')).values_list('event_id', 'n'))
+    contributed = set()
+    if user.has_perm('events.review_occurrence'):
+        contributed = set(Occurrence.objects.filter(event_id__in=event_ids,
+            pk__in=contribution_audits(user).values('target_id')).order_by()
+            .values_list('event_id', flat=True).distinct())
+    return [output(row, user, price=prices[row.pk], shared=counts[row.event_id] > 1,
+                   historical=row.event_id in contributed) for row in rows]
+
 
 def validate_refs(values):
     for field, model in REFERENCES.items():
@@ -192,7 +226,7 @@ class Events(generics.GenericAPIView):
                 raise serializers.ValidationError({'cancelled':'Use true or false.'})
             qs=qs.filter(is_cancelled=value=='true')
         page = self.paginate_queryset(qs)
-        return self.get_paginated_response([output(row,request.user) for row in page])
+        return self.get_paginated_response(page_output(page, request.user))
 
     @transaction.atomic
     def post(self, request):

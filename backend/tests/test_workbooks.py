@@ -58,3 +58,27 @@ def test_export_safe_strings_and_private_exclusion(full):
     assert 'Private secret note' not in str(list(s.values))
     assert w['Ticket prices']['C2'].value=='UNKNOWN'
     assert AuditEvent.objects.filter(action='event_workbook_exported').exists()
+
+
+def test_safe_row_writes_literals_without_dimension_scan(monkeypatch):
+    from openpyxl.worksheet.worksheet import Worksheet
+    from events.workbooks import safe_row
+
+    book = Workbook()
+    sheet = book.active
+    def unexpected_scan(self):
+        raise AssertionError('safe_row must not scan existing worksheet dimensions')
+    with monkeypatch.context() as patch:
+        patch.setattr(Worksheet, 'max_row', property(unexpected_scan))
+        for _ in range(50):
+            safe_row(sheet, ['=1+1', '#N/A', '+123', '-123', '@name', 15, True, None])
+    buf = BytesIO()
+    book.save(buf)
+    restored = load_workbook(BytesIO(buf.getvalue()))
+    assert restored.active.max_row == 50
+    for row in restored.active.iter_rows(max_col=8):
+        assert [cell.value for cell in row[:7]] == ['=1+1', '#N/A', '+123', '-123', '@name', 15, True]
+        assert [cell.data_type for cell in row[:7]] == ['s', 's', 's', 's', 's', 'n', 'b']
+        assert row[7].value is None
+    restored.close()
+    book.close()

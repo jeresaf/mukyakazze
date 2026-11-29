@@ -8,6 +8,7 @@ from django.core import signing
 from django.db import transaction
 from django.http import HttpResponse
 from openpyxl import Workbook, load_workbook
+from openpyxl.cell import Cell
 from rest_framework import permissions, serializers
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
@@ -182,10 +183,15 @@ class WorkbookImport(APIView):
         return Response({'created':len(ids),'ids':ids},status=201)
 
 def safe_row(sheet, values):
-    sheet.append(values)
-    # Explicit string cell types prevent Excel from evaluating untrusted text.
-    for cell in sheet[sheet.max_row]:
-        if isinstance(cell.value,str): cell.data_type='s'
+    # Set explicit string types before append. Looking up max_row after each
+    # append scans every stored cell and makes large exports quadratic.
+    cells = []
+    for value in values:
+        cell = Cell(sheet, value=value)
+        if isinstance(value, str):
+            cell.data_type = 's'
+        cells.append(cell)
+    sheet.append(cells)
 
 class WorkbookExport(APIView):
     permission_classes=[WorkbookAccess]

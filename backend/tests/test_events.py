@@ -349,3 +349,48 @@ def test_media_editor_cannot_verify_after_reassignment(full):
     row=successful(action(c,t,row,'submit'))
     assert action(v,vt,row,'review',reason='Former contributor').status_code==403
     assert action(other,ot,row,'review',reason='Independent').status_code==200
+
+
+def test_event_page_queries_bounded_and_policy_equivalent(full):
+    from datetime import date, datetime, timezone
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from events.models import Event
+
+    reviewer, _, user = staff('Verifier', 'perf-reviewer')
+    _, _, owner = staff('Collector', 'perf-owner')
+    rows = []
+    for n in range(25):
+        event = Event.objects.create(title=f'Perf query {n:02}', created_by=owner)
+        row = Occurrence.objects.create(
+            event=event, venue_id=full['venue_id'], editorial_date=date(2026, 12, 11),
+            starts_at=datetime(2026, 12, 11, 18, tzinfo=timezone.utc),
+            status='SUBMITTED', submitted_by=owner,
+            assigned_reviewer=owner if n == 1 else None,
+        )
+        Price.objects.create(occurrence=row)
+        rows.append(row)
+    sibling = Occurrence.objects.create(event=rows[0].event)
+    Price.objects.create(occurrence=sibling)
+    AuditEvent.objects.create(actor=user, action='event_updated', target_id=sibling.pk)
+    # The draft sibling is hidden but its contribution history still disqualifies review.
+    assert reviewer.get(URL+str(sibling.pk)+'/').status_code == 404
+    with CaptureQueriesContext(connection) as one_queries:
+        one = reviewer.get(URL+'?search=Perf query 00')
+    with CaptureQueriesContext(connection) as page_queries:
+        page = reviewer.get(URL)
+    assert one.status_code == page.status_code == 200
+    assert one.json()['count'] == 1
+    assert page.json()['count'] == 25
+    assert len(page.json()['results']) == 25
+    assert len(page_queries) <= 14, len(page_queries)
+    assert len(page_queries) <= len(one_queries)+2
+    results = {item['id']: item for item in page.json()['results']}
+    assert results[str(rows[0].pk)]['shared_event'] is True
+    assert results[str(rows[0].pk)]['can_review'] is False
+    assert results[str(rows[1].pk)]['can_review'] is False
+    assert results[str(rows[2].pk)]['can_review'] is True
+    for row in rows:
+        detail = reviewer.get(URL+str(row.pk)+'/')
+        assert detail.status_code == 200
+        assert results[str(row.pk)] == detail.json()
