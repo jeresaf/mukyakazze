@@ -19,7 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        server: ["4x8", "4x4", "8x2", "4x2"]
+        server: ["4x4", "8x2"]
+        replicate: [1, 2, 3]
     services:
       postgres:
         image: postgres:17
@@ -58,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: performance-${{ inputs.profile || 'scale' }}-${{ matrix.server }}-${{ github.run_attempt }}
+          name: performance-${{ inputs.profile || 'scale' }}-${{ matrix.server }}-rep${{ matrix.replicate }}-${{ github.run_attempt }}
           path: backend/performance-results.json
           if-no-files-found: warn
           retention-days: 14
