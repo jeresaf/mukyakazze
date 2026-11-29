@@ -71,3 +71,36 @@ def test_export_safe_text_and_scope(occurrences):
     assert wb['Venues']['A2'].value.startswith('=1+1') and wb['Venues']['A2'].data_type=='s'
     assert all(cell.data_type!='f' for sheet in wb for row in sheet for cell in row)
     assert wb['Summary']['B4'].value==3
+
+
+def test_grouped_report_preserves_counts_and_staff(occurrences):
+    from events.models import Occurrence
+    c,_,u=staff('Administrator'); source=occurrences[0]
+    # Multiple identical report dimensions must count each occurrence, not
+    # each group. Cancellation and missing catalogue data remain separate.
+    Occurrence.objects.bulk_create([
+        Occurrence(event=source.event, venue=source.venue, editorial_date=source.editorial_date,
+                   starts_at=source.starts_at, status='VERIFIED', submitted_by=source.submitted_by,
+                   assigned_reviewer=u, is_cancelled=cancelled)
+        for cancelled in [False]*12+[True]*3
+    ])
+    Occurrence.objects.create(event=source.event, editorial_date=source.editorial_date)
+    r=c.get(URL+PERIOD); assert r.status_code==200,r.content
+    d=r.json(); assert d['active']==16 and d['cancelled']==4
+    assert dict((x['label'],x['count']) for x in d['by_status'])['VERIFIED']==14
+    assert sum(x['count'] for x in d['categories'])==16
+    assert sum(x['count'] for x in d['venues'])==16
+    assert next(x for x in d['venues'] if x['id'] is None)['count']==1
+    assert next(x for x in d['staff'] if x['id']==str(u.pk))['review_assignments']==12
+    assert next(x for x in d['staff'] if x['id']==str(source.event.created_by_id))['creator_occurrences']==16
+
+
+def test_grouped_report_limit_applies_to_occurrences_not_groups(occurrences):
+    from events.models import Occurrence
+    c,_,_=staff('Editor'); source=occurrences[0]
+    Occurrence.objects.bulk_create([
+        Occurrence(event=source.event, editorial_date=source.editorial_date)
+        for _ in range(4997)
+    ], batch_size=500)
+    r=c.get(URL+PERIOD); assert r.status_code==400,r.content
+    assert '5000 occurrences' in str(r.json())

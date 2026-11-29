@@ -245,11 +245,13 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
         statements = []
 
         def capture(execute, sql, params, many, context):
-            # Capture only synthetic event SELECTs from the three list probes.
+            # Capture synthetic list, candidate discovery and report SELECTs.
             # EXPLAIN is run outside the timed probe and outside the HTTP cohort.
-            if (name in ('listing', 'search', 'date_filter') and not many
+            if (name in ('listing', 'search', 'date_filter', 'report') and not many
                     and sql.lstrip().upper().startswith('SELECT ')
-                    and '"events_occurrence"' in sql and 'FOR UPDATE' not in sql.upper()):
+                    and ('"events_occurrence"' in sql or '"events_verification"' in sql
+                         or (name == 'search' and ('FROM "events_event"' in sql or 'FROM "catalog_venue"' in sql)))
+                    and 'FOR UPDATE' not in sql.upper()):
                 statements.append((sql, params))
             return execute(sql, params, many, context)
 

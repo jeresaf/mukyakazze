@@ -1,0 +1,7 @@
+# Phase 05B.4K — grouped reports and execution evidence
+
+Baseline 3f87cd604a6e5c1e888217a3e7be84f01c82b5a1, run 46246899652: all six correctness workloads passed; two met all latency budgets. Search p95 range 277.03–553.83 ms; reports 325.39–582.09 ms. Selective count and page plans now use FK indexes (two sampled jobs, execution times 0.034–0.112 ms). Earlier plan capture omitted candidate discovery, so the remaining SQL contribution is not yet fully explained. Runner variance remains a factor.
+
+Report aggregation now groups identical dimensions in PostgreSQL, applies the existing 5000-occurrence bound before grouping, and weights all counts including staff. Per-occurrence verification history remains independent of grouping; 20000-action limit, permission checks, shared directory lock and issue readiness locks remain intact. Report and search candidate SELECT plans are captured after timed cohorts; no SQL text or parameters are retained. New tests cover weighted counts, staff privacy via the existing suite, null venue, cancellation and the occurrence cap.
+
+No changes to dependency pins, schema, server configurations, dataset size, request counts or latency budgets. Runtime qualification remains pending. If repeatability remains below target, qualify on a dedicated, documented hardware configuration with mixed read/write workload and retained resource measurements instead of repeatedly changing thresholds or treating shared CI as a production SLA.

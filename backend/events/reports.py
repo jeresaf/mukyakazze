@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from io import BytesIO
 from django.db import transaction
+from django.db.models import Count
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -36,7 +37,10 @@ def period(params):
 
 
 def breakdown(rows, id_key, label_keys):
-    counts = Counter((str(r[id_key]) if r[id_key] else None, ' / '.join(str(r[k]) for k in label_keys if r[k]) or 'Not specified') for r in rows)
+    counts = Counter()
+    for r in rows:
+        key = (str(r[id_key]) if r[id_key] else None, ' / '.join(str(r[k]) for k in label_keys if r[k]) or 'Not specified')
+        counts[key] += r['occurrence_count']
     return [{'id':key, 'label':label, 'count':n} for (key,label),n in sorted(counts.items(),key=lambda x:(-x[1],x[0][1],x[0][0] or ''))]
 
 
@@ -45,12 +49,32 @@ def build_report(user, params):
     start,end = period(params)
     directory_lock(shared=True)
     qs = scope(user).filter(editorial_date__range=(start,end))
-    rows = list(qs.order_by('pk').values('id','status','is_cancelled','editorial_date','event__category_id','event__category__label','venue_id','venue__name','venue__area_id','venue__area__name','venue__area__city__name','event__created_by_id','submitted_by_id','assigned_collector_id','assigned_reviewer_id')[:5001])
-    if len(rows)>5000:
+    # Aggregate identical report dimensions in PostgreSQL; do not transmit
+    # one dictionary (or UUID in a large IN list) per occurrence.
+    include_staff = user.has_perm('accounts.manage_accounts')
+    dimensions = ['status','is_cancelled','editorial_date','event__category_id','event__category__label',
+                  'venue_id','venue__name','venue__area_id','venue__area__name','venue__area__city__name']
+    staff_dimensions = [('event__created_by_id','creator_occurrences'),('submitted_by_id','current_submissions'),
+                        ('assigned_collector_id','collection_assignments'),('assigned_reviewer_id','review_assignments')]
+    if include_staff:
+        dimensions.extend(key for key, _ in staff_dimensions)
+    # A bounded set of source IDs preserves the existing 5000-record cap,
+    # even when all occurrences share identical grouping dimensions.
+    cohort_ids = qs.order_by('pk').values('pk')[:5001]
+    rows = list(qs.filter(pk__in=cohort_ids).order_by().values(*dimensions).annotate(occurrence_count=Count('pk')))
+    total = sum(r['occurrence_count'] for r in rows)
+    if total>5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
     active = [r for r in rows if not r['is_cancelled']]
-    statuses = Counter(r['status'] for r in active)
-    decisions = list(Verification.objects.filter(occurrence_id__in=[r['id'] for r in active],action__in=['submit','review','verify','return','reject','reopen']).order_by('occurrence_id','version').values('occurrence_id','actor_id','action','created_at')[:20001])
+    active_count = sum(r['occurrence_count'] for r in active)
+    statuses = Counter(); dates = Counter()
+    for r in active:
+        statuses[r['status']] += r['occurrence_count']
+        dates[r['editorial_date']] += r['occurrence_count']
+    # Keep review history per occurrence, not per aggregate group. The shared
+    # directory lock continues to fence occurrence writers across both reads.
+    active_ids = qs.filter(is_cancelled=False).order_by().values('pk')
+    decisions = list(Verification.objects.filter(occurrence_id__in=active_ids,action__in=['submit','review','verify','return','reject','reopen']).order_by('occurrence_id','version').values('occurrence_id','actor_id','action','created_at')[:20001])
     if len(decisions)>20000:
         raise serializers.ValidationError('More than 20000 review actions; narrow the report dates.')
     last_submit = {}; durations = []; actions = Counter()
@@ -61,19 +85,19 @@ def build_report(user, params):
             submitted = last_submit.pop(key,None)
             if action=='verify' and submitted is not None and submitted<=d['created_at']:
                 durations.append((d['created_at']-submitted).total_seconds()/3600)
-    report = {'from':start.isoformat(),'to':end.isoformat(),'active':len(active),'cancelled':len(rows)-len(active),
+    report = {'from':start.isoformat(),'to':end.isoformat(),'active':active_count,'cancelled':total-active_count,
               'by_status':[{'label':s,'count':statuses[s]} for s,_ in STATES],
               'categories':breakdown(active,'event__category_id',['event__category__label']),
               'venues':breakdown(active,'venue_id',['venue__name','venue__area__name']),
               'areas':breakdown(active,'venue__area_id',['venue__area__city__name','venue__area__name']),
-              'by_date':[{'label':d.isoformat(),'count':n} for d,n in sorted(Counter(r['editorial_date'] for r in active).items())],
+              'by_date':[{'label':d.isoformat(),'count':n} for d,n in sorted(dates.items())],
               'verification':{'actions':[{'label':s,'count':actions[s]} for s in ('submit','review','verify','return','reject','reopen')], 'completed_cycles':len(durations),'mean_hours':round(sum(durations)/len(durations),2) if durations else None},
               'staff':None,'issues':None}
-    if user.has_perm('accounts.manage_accounts'):
+    if include_staff:
         staff = defaultdict(Counter)
         for r in active:
-            for key,label in [('event__created_by_id','creator_occurrences'),('submitted_by_id','current_submissions'),('assigned_collector_id','collection_assignments'),('assigned_reviewer_id','review_assignments')]:
-                if r[key]: staff[r[key]][label]+=1
+            for key,label in staff_dimensions:
+                if r[key]: staff[r[key]][label]+=r['occurrence_count']
         for d in decisions:
             if d['action']=='verify': staff[d['actor_id']]['verify_actions']+=1
         users = User.objects.in_bulk(staff)
