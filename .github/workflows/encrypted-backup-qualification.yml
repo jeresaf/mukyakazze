@@ -1,0 +1,57 @@
+name: Encrypted backup transport qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  encrypted-backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: backup_ci
+          POSTGRES_USER: backup_ci
+          POSTGRES_PASSWORD: disposable-backup-only
+        options: --health-cmd "pg_isready -U backup_ci -d backup_ci" --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install encrypted transport tools
+        run: sudo apt-get update -qq && sudo apt-get install -y age rclone
+      - name: Validate transport logic
+        run: python3 scripts/test-backup-encrypted.py
+      - name: Real encrypted backup, fetch, restore and corruption rejection
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PGDATABASE: backup_ci
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export RCLONE_CONFIG="$tmp/rclone.conf"
+          mkdir "$tmp/bin" "$tmp/remote"
+          printf '#!/bin/sh\nexec docker exec -i "$PG_CONTAINER" pg_dump -U backup_ci "$@"\n' > "$tmp/bin/pg_dump"
+          chmod 700 "$tmp/bin/pg_dump"
+          export PATH="$tmp/bin:$PATH"
+          rclone config create fixture local >/dev/null
+          export MUK_BACKUP_REMOTE="fixture:$tmp/remote"
+          age-keygen -o "$tmp/identity" 2>/dev/null
+          export MUK_BACKUP_RECIPIENT=$(age-keygen -y "$tmp/identity")
+          docker exec "$PG_CONTAINER" psql -U backup_ci -d backup_ci -v ON_ERROR_STOP=1 -c "CREATE TABLE sample(id int primary key, content text); INSERT INTO sample VALUES (1,'synthetic fixture');"
+          python3 scripts/backup-encrypted.py backup > "$tmp/result.json"
+          id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["backup_id"])' "$tmp/result.json")
+          python3 scripts/backup-encrypted.py fetch "$id" "$tmp/fetched.age"
+          docker exec "$PG_CONTAINER" createdb -U backup_ci backup_restore_ci
+          age --decrypt -i "$tmp/identity" "$tmp/fetched.age" | docker exec -i "$PG_CONTAINER" pg_restore -U backup_ci --exit-on-error --single-transaction -d backup_restore_ci
+          test "$(docker exec "$PG_CONTAINER" psql -U backup_ci -d backup_restore_ci -Atc 'SELECT content FROM sample WHERE id=1')" = 'synthetic fixture'
+          test "$(docker exec "$PG_CONTAINER" psql -U backup_ci -d backup_ci -Atc 'SELECT count(*) FROM sample')" = 1
+          printf 'corruption' >> "$tmp/remote/$id.dump.age"
+          if python3 scripts/backup-encrypted.py fetch "$id" "$tmp/corrupt.age"; then exit 1; fi
+          test ! -e "$tmp/corrupt.age"
+          if PGDATABASE=missing_database python3 scripts/backup-encrypted.py backup; then exit 1; fi
+          test "$(find "$tmp/remote" -maxdepth 1 -name '*.json' | wc -l)" = 1
+          echo 'Encrypted backup, verified retrieval, isolated restore, corruption and failed dump checks passed.'

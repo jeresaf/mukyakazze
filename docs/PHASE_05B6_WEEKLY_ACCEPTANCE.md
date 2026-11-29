@@ -1,0 +1,5 @@
+# Phase 05B.6 — First integrated weekly acceptance candidate
+
+Run a persisted seven-event edition through collector registration and submission, verifier review and confirmation, editor roster/picks, cover media, Night Grid, feature and Coming Up, independent administrator approval, duplicate/stale-decision rejection, persisted audit/verification reconciliation and operational reporting. Test uses authenticated Django test clients with CSRF checks, actual PostgreSQL state and API calls, not mocked editorial responses. Catalog setup uses fixture ORM writes; this is not a complete browser-driven edition workflow. No publishing authority is granted.
+
+Add a narrow-screen browser check for keyboard login, tab order, native form activation, main/navigation landmarks and keyboard menu activation. Existing real browser login and workspace tests remain. This is not a WCAG compliance claim: contrast, focus visibility, screen reader behavior, focus return, error annunciation, full keyboard editing and real multi-role browser edition simulation still require qualification. The new tests run in existing backend and browser CI suites. Runtime acceptance is pending.
