@@ -1,0 +1,77 @@
+name: Admin browser qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: mukyakazze-ci-e2e
+      E2E_EMAIL: e2e@example.test
+      E2E_BASE_URL: http://localhost:8080
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Create disposable credentials
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import secrets
+          from pathlib import Path
+          db_password = secrets.token_hex(32)
+          secret_key = secrets.token_hex(40)
+          e2e_password = secrets.token_hex(32)
+          for value in (db_password, secret_key, e2e_password):
+              print(f'::add-mask::{value}', flush=True)
+          path = Path('.env')
+          with path.open('x') as f:
+              f.write('\n'.join([
+                  'DJANGO_DEBUG=1',
+                  f'DJANGO_SECRET_KEY={secret_key}',
+                  'DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend',
+                  'POSTGRES_DB=mukyakazze',
+                  'POSTGRES_USER=mukyakazze',
+                  f'POSTGRES_PASSWORD={db_password}',
+                  'POSTGRES_HOST=db',
+              ]) + '\n')
+          path.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'E2E_PASSWORD={e2e_password}\n')
+          PY
+      - name: Start isolated application
+        run: docker compose up --build -d
+      - name: Wait for application readiness
+        shell: bash
+        run: |
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent --max-time 3 "$E2E_BASE_URL/health/ready/" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Application did not become ready' >&2
+          exit 1
+      - name: Provision disposable test administrator
+        shell: bash
+        run: |
+          export DJANGO_SUPERUSER_PASSWORD="$E2E_PASSWORD"
+          docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD backend python manage.py createsuperuser --noinput --email "$E2E_EMAIL"
+      - name: Install frontend dependencies
+        working-directory: apps/admin-web
+        run: npm install --no-audit --no-fund
+      - name: Install Chromium and Linux browser dependencies
+        working-directory: apps/admin-web
+        run: npx playwright install --with-deps chromium
+      - name: Run admin browser suite
+        working-directory: apps/admin-web
+        run: npm run test:e2e -- --reporter=list
+      - name: Show container status on failure
+        if: failure()
+        run: docker compose ps -a
+      - name: Remove disposable application and database
+        if: always()
+        run: docker compose down --volumes --remove-orphans
