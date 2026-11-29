@@ -62,7 +62,7 @@ jobs:
           docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD backend python manage.py createsuperuser --noinput --email "$E2E_EMAIL"
       - name: Install frontend dependencies
         working-directory: apps/admin-web
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Install Chromium and Linux browser dependencies
         working-directory: apps/admin-web
         run: npx playwright install --with-deps chromium

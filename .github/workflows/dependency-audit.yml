@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install pip-audit==2.10.0
-      - run: python -m pip_audit --strict -r backend/requirements.txt
+      - run: python -m pip_audit --strict --no-deps -r backend/requirements.lock.txt
   node-audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -28,10 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Resolve dependency graph if no committed lock exists
-        run: |
-          if [ ! -f package-lock.json ]; then
-            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          fi
+      - name: Require committed dependency lock
+        run: test -f package-lock.json
       - name: Audit all frontend and development dependencies
         run: npm audit --audit-level=high

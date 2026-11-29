@@ -57,7 +57,9 @@ def test_read_only_module_writes_denied(role):
     c, token, _ = staff(role, role.lower())
     before = AuditEvent.objects.count()
     for resource in ('users', 'categories', 'countries', 'cities', 'areas', 'venues', 'promoters', 'sponsors', 'media', 'issues'):
-        response = c.post(BASE+resource+'/', {}, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+        # The media endpoint accepts multipart uploads, not JSON. Test authorization with a valid request format.
+        response = upload(c, token) if resource == 'media' else c.post(
+            BASE+resource+'/', {}, content_type='application/json', HTTP_X_CSRFTOKEN=token)
         assert response.status_code == 403, (role, resource, response.status_code)
         response = c.patch(BASE+resource+'/'+UNKNOWN+'/', {}, content_type='application/json', HTTP_X_CSRFTOKEN=token)
         assert response.status_code == 403, (role, resource, response.status_code)
