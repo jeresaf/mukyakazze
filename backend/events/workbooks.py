@@ -18,6 +18,7 @@ from catalog.directory import directory_lock
 from catalog.models import Category, Venue, Promoter
 from .api import CreateInput, validate_values, scope, EVENT_FIELDS, OCC_FIELDS, PRICE_FIELDS, KAMPALA
 from .models import Event, Occurrence, Price
+from .workbook_archive import validate_archive
 
 HEADERS = ('Event ID','Event Name *','Category *','Date *','Start Time *','End Time','Venue *','Area *','Price (UGX)','Price Note','Ticket Link','Promoter','Contact Phone','Contact Email','Status *','Verified By','Bugy Pick Rank','Why Go','Bugy Playing?','Paid Feature?','Feature Fee (UGX)','Grid Span','Notes','Day','In This Issue?','Grid Slot')
 MAX_FILE = 5*1024*1024
@@ -58,9 +59,9 @@ def read_workbook(upload):
     if len(data)>MAX_FILE: fail('Workbook exceeds size limit.')
     try:
         with ZipFile(BytesIO(data)) as z:
-            members=z.infolist()
-            if (len(members)>500 or sum(x.file_size for x in members)>30*1024*1024
-                    or any(x.flag_bits & 1 or 'vbaproject' in x.filename.lower() or x.filename.startswith('xl/externalLinks/') for x in members)):
+            try:
+                validate_archive(z)
+            except ValueError:
                 fail('Workbook contains unsupported or oversized ZIP contents.')
         book=load_workbook(BytesIO(data),read_only=True,data_only=False,keep_links=False)
     except serializers.ValidationError: raise

@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from .models import User, AuditEvent
 from .serializers import LoginSerializer, UserOutput, UserCreate, UserChange, RevokeSerializer, AuditOutput
 from .services import allow_login, audit, ROLES
+from .network import login_client_address
 
 class ManageAccounts(permissions.BasePermission):
     def has_permission(self, request, view):
@@ -30,7 +31,7 @@ class Login(APIView):
         data = LoginSerializer(data=request.data)
         data.is_valid(raise_exception=True)
         email = data.validated_data['email'].strip().lower()
-        if not allow_login(email, request.META.get('REMOTE_ADDR', 'unknown')):
+        if not allow_login(email, login_client_address(request.META)):
             return Response({'code': 'rate_limited', 'message': 'Try again later.'}, status=429)
         user = authenticate(request, email=email, password=data.validated_data['password'])
         if user is None:

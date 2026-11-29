@@ -1,0 +1,10 @@
+# Phase 05B.3B — advanced security candidate
+
+Baseline: `d1ff8b129adf3c054cdeaf6b2346bcdb82fcbd80` (124 backend + 6 browser tests passed).
+
+- XLSX ZIP admission rejects ambiguous paths, duplicate names (including case collisions), encrypted/unsupported compression, active content parts and declared active MIME types before openpyxl. Existing 500-member/30 MiB limits and input formula restrictions remain. Ordinary hyperlink text and legacy computed columns are not newly prohibited.
+- Login rate-limit identity defaults to the direct peer; X-Real-IP is accepted only from explicitly configured trusted direct peers. Ignore X-Forwarded-For. Do not enable the optional CIDR setting unless the backend is inaccessible directly and the trusted proxy overwrites the header. An outer TLS proxy may need separately validated client-IP forwarding. Docker IPs may change; do not blindly trust broad container subnets. No deployment proxy settings are enabled by this change.
+- Regression cases cover denied module writes, rejected workbook containers, malformed media and metadata removal. No permission expansion, schema migration or direct dependency version change.
+- The separate Dependency security audit workflow uses pip-audit and npm audit. Python findings, dependency collection failures and high/critical npm findings fail their jobs; they are not suppressed. npm's lower severity findings remain visible. Without committed locks, scans cover a resolution at audit time rather than the exact production build. Functional workflows remain independent.
+
+Release blockers: resolve any reported vulnerabilities; qualify and commit reproducible dependency locks for supported platforms; verify TLS and proxy topology; least-privilege production database identities and restore rehearsal; expand real-data editorial browser tests and security review. Audit scanning does not establish absence of vulnerabilities or cover container OS packages. Existing development Compose is not a production deployment.

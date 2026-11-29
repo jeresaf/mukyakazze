@@ -1,6 +1,6 @@
 import os
 from django.core.exceptions import ImproperlyConfigured
-from .security import validate_allowed_hosts
+from .security import validate_allowed_hosts, parse_trusted_login_proxies
 
 DEBUG = os.getenv('DJANGO_DEBUG', '0') == '1'
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
@@ -8,6 +8,7 @@ if len(SECRET_KEY) < 50:
     raise ImproperlyConfigured('DJANGO_SECRET_KEY must contain at least 50 characters')
 ALLOWED_HOSTS = [x.strip() for x in os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if x.strip()]
 validate_allowed_hosts(DEBUG, ALLOWED_HOSTS)
+TRUSTED_LOGIN_PROXY_NETWORKS = parse_trusted_login_proxies(os.getenv('TRUSTED_LOGIN_PROXY_CIDRS', ''))
 INSTALLED_APPS = ['django.contrib.auth', 'django.contrib.contenttypes', 'django.contrib.sessions', 'rest_framework', 'accounts', 'catalog', 'events', 'editorial']
 MIDDLEWARE = ['accounts.middleware.AdminNoStoreMiddleware', 'django.middleware.security.SecurityMiddleware', 'django.contrib.sessions.middleware.SessionMiddleware', 'django.middleware.common.CommonMiddleware', 'django.middleware.csrf.CsrfViewMiddleware', 'django.contrib.auth.middleware.AuthenticationMiddleware', 'accounts.middleware.SessionVersionMiddleware', 'django.middleware.clickjacking.XFrameOptionsMiddleware']
 ROOT_URLCONF = 'config.urls'
