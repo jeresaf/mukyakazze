@@ -1,0 +1,9 @@
+# Phase 05B.5A — Logical recovery rehearsal candidate
+
+Independent of the pending full-scale performance run. GitHub CI creates a fresh synthetic PostgreSQL source, seeds linked catalog, accounts, events, pricing, verification, editorial and binary media records, then takes a custom-format `pg_dump` and restores to a new database in the same disposable service. The source is not dropped or modified during the rehearsal. The dump is temporary and never uploaded. Only aggregate evidence is retained.
+
+Acceptance: compare every public table's row count and canonical row digest, sequence values, index definitions, constraint definitions and trigger definitions before any restored writes. Verify restored editor authorization, event and issue API reads, media digest, database append-only guards, revoked old sessions and fresh login. Check the source snapshot is unchanged. Report actual dump and restore durations, not an asserted production RTO. Any mismatch fails the job.
+
+## Boundaries and production follow-up
+
+This is not a production backup script. It uses a disposable database role with administrative privileges; ownership and ACLs are deliberately excluded from the logical dump. The source and restore share a PostgreSQL instance, so it does not qualify independent-host failure, database privileges, encrypted offsite custody, WAL/PITR, scheduled backup retention, key recovery, or restoration of external configuration. Synthetic sessions are revoked before any target API access. A production restore must remain isolated until roles, secrets, permissions, migrations, data integrity and session revocation are verified. Define production RPO/RTO and rehearse with realistic data volumes on a separate host before release. Never upload real dumps, secrets or media as public CI artifacts.

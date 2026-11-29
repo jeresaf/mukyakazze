@@ -1,0 +1,219 @@
+"""Synthetic PostgreSQL logical backup/restore rehearsal; never run on real data."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+SOURCE = 'muk_recovery_ci'
+TARGET = 'muk_recovery_restored_ci'
+BASE = '/api/v1/admin/'
+EMAIL = 'recovery-editor@example.test'
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def guard(database):
+    require(os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('RECOVERY_DISPOSABLE') == 'yes'
+            and os.environ.get('DJANGO_DEBUG') == '1'
+            and os.environ.get('POSTGRES_HOST') == '127.0.0.1'
+            and os.environ.get('POSTGRES_USER') == SOURCE
+            and os.environ.get('POSTGRES_DB') == database,
+            'Refusing execution outside disposable recovery CI')
+
+
+def setup(database):
+    guard(database)
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+    import django
+    django.setup()
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT current_database()')
+        require(cursor.fetchone()[0] == database, 'Unexpected database')
+
+
+def login(password):
+    from django.test import Client
+    client = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
+    token = client.get(BASE+'auth/session/').json()['csrf_token']
+    response = client.post(BASE+'auth/login/', {'email': EMAIL, 'password': password},
+                           content_type='application/json', HTTP_X_CSRFTOKEN=token)
+    require(response.status_code == 200, 'Synthetic login failed')
+    return client
+
+
+def seed(password):
+    from datetime import date, datetime, timezone
+    from django.contrib.auth.models import Group
+    from accounts.models import User, AuditEvent
+    from accounts.services import provision_roles
+    from catalog.models import Category, Country, City, Area, Venue, MediaAsset, Sponsor
+    from events.models import Event, Occurrence, Price, Verification, EventAttachment
+    from editorial.models import Issue, IssueEvent, ComingUp
+    from PIL import Image
+    require(not any(m.objects.exists() for m in (User, Event, Issue, AuditEvent, MediaAsset)),
+            'Source must be fresh; no records may be replaced')
+    provision_roles()
+    editor = User.objects.create_user(EMAIL, password, display_name='Synthetic editor')
+    editor.groups.add(Group.objects.get(name='Editor'))
+    reviewer = User.objects.create_user('recovery-reviewer@example.test')
+    reviewer.groups.add(Group.objects.get(name='Verifier'))
+    category = Category.objects.get(code='MUSIC')
+    country = Country.objects.create(name='Recovery fixture country')
+    city = City.objects.create(name='Recovery fixture city', country=country)
+    area = Area.objects.create(name='Recovery fixture area', city=city)
+    venue = Venue.objects.create(name='Recovery fixture venue', area=area)
+    sponsor = Sponsor.objects.create(name='Recovery fixture sponsor')
+    buf = io.BytesIO(); Image.new('RGB', (12, 8), 'yellow').save(buf, format='PNG')
+    binary = buf.getvalue()
+    asset = MediaAsset.objects.create(name='Recovery fixture photo', kind='photo', mime_type='image/png',
+              width=12, height=8, size_bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest(),
+              content=binary, created_by=editor)
+    day = date(2027, 1, 1)
+    event = Event.objects.create(title='Recovery fixture event', category=category, created_by=editor)
+    row = Occurrence.objects.create(event=event, venue=venue, editorial_date=day,
+           starts_at=datetime(2027, 1, 1, 18, tzinfo=timezone.utc), status='VERIFIED',
+           submitted_by=editor, source='Synthetic fixture', version=4)
+    Price.objects.create(occurrence=row, kind='PAID', amount_ugx=25000)
+    EventAttachment.objects.create(occurrence=row, asset=asset, position=1)
+    for version, action, actor in [(2,'submit',editor),(3,'review',reviewer),(4,'verify',reviewer)]:
+        Verification.objects.create(occurrence=row, actor=actor, action=action, reason='Synthetic fixture', version=version)
+    AuditEvent.objects.create(actor=reviewer, action='event_verify', target_id=row.pk, details={'version':4})
+    issue = Issue.objects.create(number=1, week_start=day, grid_day=day, created_by=editor,
+                                 cover_photo=asset, sponsor=sponsor)
+    IssueEvent.objects.create(issue=issue, occurrence=row, occurrence_version=4, rank=1, why_go='Synthetic pick')
+    ComingUp.objects.create(issue=issue, date=day, name='Synthetic teaser', place=venue.name,
+                            category=category, source='Synthetic fixture', position=1)
+    client = login(password)
+    require(client.get(BASE+'events/').json()['count'] == 1, 'Seed API check failed')
+    return client.cookies['sessionid'].value
+
+
+def snapshot(database):
+    import psycopg
+    from psycopg import sql
+    result = {}
+    with psycopg.connect(dbname=database, host='127.0.0.1', user=SOURCE,
+                         password=os.environ['POSTGRES_PASSWORD']) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")
+            tables = [row[0] for row in cur.fetchall()]
+            for table in tables:
+                cur.execute(sql.SQL('SELECT to_jsonb(t)::text FROM public.{} t ORDER BY to_jsonb(t)::text COLLATE "C"').format(sql.Identifier(table)))
+                digest = hashlib.sha256(); count = 0
+                for (row,) in cur:
+                    digest.update(row.encode('utf-8') + b'\n'); count += 1
+                result[table] = [count, digest.hexdigest()]
+            cur.execute("SELECT sequencename, last_value FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename")
+            sequences = cur.fetchall()
+            cur.execute("SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY tablename,indexname")
+            indexes = cur.fetchall()
+            cur.execute("SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1,2")
+            triggers = cur.fetchall()
+            cur.execute("SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace='public'::regnamespace ORDER BY 1,2")
+            constraints = cur.fetchall()
+    return {'tables': result, 'sequences': sequences, 'indexes': indexes, 'triggers': triggers, 'constraints': constraints}
+
+
+def verify_restored():
+    setup(TARGET)
+    from django.contrib.sessions.models import Session
+    from django.db import DatabaseError, transaction
+    from django.test import Client
+    from accounts.models import AuditEvent
+    from catalog.models import MediaAsset
+    from events.models import Verification, Occurrence
+    from editorial.models import Issue
+    old = os.environ['RECOVERY_OLD_SESSION']
+    require(Session.objects.filter(session_key=old).exists(), 'Expected backed-up session missing')
+    # A restored database must not be exposed until old authentication sessions are revoked.
+    Session.objects.all().delete()
+    stale = Client(HTTP_HOST='127.0.0.1'); stale.cookies['sessionid'] = old
+    require(stale.get(BASE+'auth/session/').json()['user'] is None, 'Old session still valid')
+    client = login(os.environ['RECOVERY_TEST_PASSWORD'])
+    require(client.get(BASE+'events/').json()['count'] == 1, 'Restored event inaccessible')
+    require(client.get(BASE+'issues/').json()['count'] == 1, 'Restored issue inaccessible')
+    require(client.get(BASE+'users/').status_code == 403, 'Restored editor role escaped')
+    asset = MediaAsset.objects.get(); response = client.get(BASE+f'media/{asset.pk}/content/')
+    require(response.status_code == 200 and hashlib.sha256(response.content).hexdigest() == asset.sha256, 'Restored media differs')
+    require(Occurrence.objects.get().status == 'VERIFIED' and Issue.objects.get().entries.count() == 1, 'Restored relationships differ')
+    for model in (AuditEvent, Verification):
+        row = model.objects.first()
+        for operation in ('update', 'delete'):
+            try:
+                with transaction.atomic():
+                    qs = model.objects.filter(pk=row.pk)
+                    if operation == 'update':
+                        qs.update(action='recovery-probe')
+                    else:
+                        qs.delete()
+            except DatabaseError as exc:
+                require('append-only' in str(exc), 'Unexpected database guard failure')
+            else:
+                raise AssertionError('Append-only guard failed after restore')
+
+
+def main():
+    setup(SOURCE)
+    from django.db import connections
+    password = secrets.token_urlsafe(32)
+    old_session = seed(password)
+    connections.close_all()
+    before = snapshot(SOURCE)
+    report = {'source_commit': os.getenv('GITHUB_SHA'), 'qualified': False}
+    container = os.environ['RECOVERY_POSTGRES_CONTAINER']
+    def pg(*args, **kwargs):
+        return subprocess.run(['docker','exec','-i',container,*args], check=True, **kwargs)
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            backup = Path(temp)/'synthetic.dump'
+            started = time.monotonic()
+            with backup.open('wb') as f:
+                pg('pg_dump','-U',SOURCE,'-Fc','--no-owner','--no-acl',SOURCE,stdout=f)
+            report['dump_seconds'] = round(time.monotonic()-started,3)
+            report['backup_bytes'] = backup.stat().st_size
+            with backup.open('rb') as f:
+                digest = hashlib.file_digest(f, 'sha256').hexdigest()
+            require(backup.stat().st_size > 0, 'Empty backup')
+            # Verify archive readability and checksum before restoring a new database.
+            with backup.open('rb') as f:
+                pg('pg_restore','--list',stdin=f,stdout=subprocess.DEVNULL)
+            with backup.open('rb') as f:
+                require(hashlib.file_digest(f,'sha256').hexdigest() == digest, 'Backup checksum mismatch')
+            pg('createdb','-U',SOURCE,'-T','template0',TARGET)
+            started = time.monotonic()
+            with backup.open('rb') as f:
+                pg('pg_restore','-U',SOURCE,'--exit-on-error','--single-transaction','--no-owner','--no-acl','-d',TARGET,stdin=f)
+            report['restore_seconds'] = round(time.monotonic()-started,3)
+            after = snapshot(TARGET)
+            require(before == after, 'Restored rows, sequences or schema definitions differ')
+            report['matched_tables'] = len(before['tables'])
+            report['matched_rows'] = sum(v[0] for v in before['tables'].values())
+            report['schema_and_sequence_match'] = True
+            subprocess.run([sys.executable,__file__,'verify'],check=True,env={**os.environ,
+                            'POSTGRES_DB':TARGET,'RECOVERY_TEST_PASSWORD':password,
+                            'RECOVERY_OLD_SESSION':old_session})
+            require(snapshot(SOURCE) == before, 'Source changed during recovery rehearsal')
+            report.update({'restored_api_passed':True,'old_sessions_revoked':True,
+                           'append_only_guards_passed':True,'source_unchanged':True,'qualified':True})
+    finally:
+        Path('recovery-results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+        print(json.dumps(report,indent=2),flush=True)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['verify']:
+        verify_restored()
+    else:
+        require(not sys.argv[1:], 'Invalid arguments')
+        main()

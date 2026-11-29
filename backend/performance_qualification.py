@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, time as clock
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from io import BytesIO
 from pathlib import Path
@@ -246,13 +246,26 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
     measures['export_5000'] = summarize([(status, ms)])
 
     def create(client):
-        sample, data = expect_json(client, 'POST', 'events/', 201,
+        started = time.perf_counter()
+        try:
+            status, elapsed, raw = client.request('POST', 'events/',
                                   {'title': f'Synthetic concurrent create {client.user_id}'})
-        require(data['status'] == 'DRAFT' and data['version'] == 1, 'Created event state mismatch')
-        return sample
-    measures['create'] = summarize(cohort(clients, create), BUDGET_MS['create'])
+        except (OSError, HTTPException) as exc:
+            # A lost response may hide a committed write. Never retry it blindly.
+            return type(exc).__name__, (time.perf_counter()-started)*1000
+        if status == 201:
+            data = json.loads(raw)
+            require(data['status'] == 'DRAFT' and data['version'] == 1, 'Created event state mismatch')
+        return status, elapsed
+    outcomes = cohort(clients, create)
+    measures['create'] = summarize(outcomes, BUDGET_MS['create'])
     created = list(Occurrence.objects.filter(event__title__startswith='Synthetic concurrent create ').values_list('pk', flat=True))
-    require(len(created) == len(clients) and AuditEvent.objects.filter(action='event_created', target_id__in=created).count() == len(clients), 'Missing or duplicate create/audit rows')
+    audit_count = AuditEvent.objects.filter(action='event_created', target_id__in=created).count()
+    report['create_reconciliation'] = {'attempted': len(clients), 'committed': len(created),
+                                       'audit_rows': audit_count,
+                                       'unique_titles': Occurrence.objects.filter(pk__in=created).order_by().values('event__title').distinct().count()}
+    require(all(status == 201 for status, _ in outcomes), 'Concurrent create response failure; see reconciliation')
+    require(len(created) == audit_count == report['create_reconciliation']['unique_titles'] == len(clients), 'Missing or duplicate create/audit rows')
     # Now every profile has >5,000 occurrences: unbounded export must fail.
     status, ms, _ = clients[0].request('GET', 'events/workbook/export/')
     require(status == 400, 'Oversized export was not rejected')
@@ -323,7 +336,7 @@ def main():
     try:
         clients, category, venue, promoter = seed(total, workers)
         with tempfile.TemporaryFile() as log:
-            server = subprocess.Popen([sys.executable,'manage.py','runserver',f'{HOST}:{PORT}','--noreload'], stdout=log, stderr=log)
+            server = subprocess.Popen([sys.executable,__file__,'serve'], stdout=log, stderr=log)
             try:
                 for _ in range(60):
                     require(server.poll() is None, 'HTTP server exited during startup')
@@ -344,6 +357,7 @@ def main():
                 report['correctness_passed'] = True
                 report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
             finally:
+                report['server_exit_before_cleanup'] = server.poll()
                 server.terminate()
                 try:
                     server.wait(timeout=15)
@@ -354,5 +368,30 @@ def main():
         print(json.dumps(report,indent=2),flush=True)
 
 
+def serve():
+    # Qualification-only development server: avoid a tiny TCP accept queue
+    # becoming an accidental limit for the synchronized 50-client workload.
+    guard()
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+    import django
+    django.setup()
+    from django.core.management import call_command
+    from django.core.management.commands.runserver import Command
+    from django.core.servers.basehttp import WSGIServer
+
+    class QualificationServer(WSGIServer):
+        request_queue_size = 128
+
+    class QualificationCommand(Command):
+        server_cls = QualificationServer
+
+    call_command(QualificationCommand(), f'{HOST}:{PORT}', use_reloader=False,
+                 skip_checks=False)
+
+
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['serve']:
+        serve()
+    else:
+        require(not sys.argv[1:], 'Invalid arguments')
+        main()

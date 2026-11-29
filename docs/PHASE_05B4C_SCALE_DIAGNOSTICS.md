@@ -1,0 +1,5 @@
+# Phase 05B.4C — Scale diagnostic rerun
+
+Run 46237705712 (4e2b33a) seeded 50,000 occurrences and 50 editor sessions. All 500 timed read responses were HTTP 200, but read p95 exceeded 500 ms (statistics 1526.83, listing 3871.76, search 3747.68, date filtering 1812.24, reports 1938.43 ms). Export 5000 completed in 2423.39 ms. Concurrent create then failed with a connection reset; downstream races/import were not reached. Root cause is not proven. Keep correctness and latency targets unchanged.
+
+The isolated development server now has an explicit TCP accept queue of 128, to eliminate a potentially undersized accept queue as a confounding factor. Retain transport error classes alongside all create response outcomes, compare attempted/committed/audited/unique-title counts, and record server exit state before cleanup. No automatic write retry, no application changes, no reduced concurrency. A failed response still fails correctness. This does not establish a production server capacity or remedy the read latency failures. Re-run the scale profile before further tuning.

@@ -1,0 +1,48 @@
+name: Admin backup and recovery qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: muk_recovery_ci
+          POSTGRES_USER: muk_recovery_ci
+          POSTGRES_PASSWORD: disposable-recovery-ci-password
+        ports: ['5432:5432']
+        options: --health-cmd 'pg_isready -U muk_recovery_ci -d muk_recovery_ci' --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: disposable-recovery-ci-key-not-for-deployment-01234567890123456789
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1'
+      POSTGRES_DB: muk_recovery_ci
+      POSTGRES_USER: muk_recovery_ci
+      POSTGRES_PASSWORD: disposable-recovery-ci-password
+      POSTGRES_HOST: '127.0.0.1'
+      RECOVERY_DISPOSABLE: 'yes'
+      RECOVERY_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.lock.txt
+      - run: python manage.py migrate --noinput
+      - run: python recovery_qualification.py
+      - name: Publish sanitized recovery results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-results-${{ github.run_attempt }}
+          path: backend/recovery-results.json
+          if-no-files-found: warn
+          retention-days: 14
