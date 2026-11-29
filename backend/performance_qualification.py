@@ -38,6 +38,29 @@ def server_config():
     return name, *SERVER_CONFIGS[name]
 
 
+def gin_mode():
+    mode = os.getenv('PERF_GIN_FASTUPDATE', 'on')
+    require(mode in ('on', 'off'), 'Invalid GIN fastupdate experiment mode')
+    return mode
+
+
+def gin_snapshot():
+    """Only aggregate index maintenance metrics from the disposable database."""
+    guard()
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT current_database()')
+        require(cursor.fetchone()[0] == 'muk_perf_ci', 'Wrong index diagnostic database')
+        cursor.execute("""SELECT c.reloptions, pg_relation_size(c.oid),
+                                 g.pending_pages, g.pending_tuples
+                          FROM pg_class c
+                          CROSS JOIN LATERAL pgstatginindex(c.oid::regclass) g
+                          WHERE c.oid = 'public.events_title_trgm_idx'::regclass""")
+        options, size, pages, tuples = cursor.fetchone()
+    return {'reloptions': options or [], 'index_bytes': size,
+            'pending_pages': pages, 'pending_tuples': tuples}
+
+
 def guard():
     require(os.getenv('GITHUB_ACTIONS') == 'true' and
             os.getenv('PERF_DISPOSABLE_DATABASE') == 'muk_perf_ci' and
@@ -107,7 +130,7 @@ class BrowserlessClient:
         self.csrf = data['csrf_token']
 
 
-def seed(total, workers):
+def seed(total, workers, report):
     from django.conf import settings
     from django.contrib.auth import SESSION_KEY, BACKEND_SESSION_KEY, HASH_SESSION_KEY
     from django.contrib.auth.models import Group
@@ -126,6 +149,14 @@ def seed(total, workers):
         require(cursor.fetchone()[0] == 'muk_perf_ci', 'Wrong PostgreSQL database')
     require(not any(m.objects.exists() for m in (User, Event, Occurrence, AuditEvent, Verification, Issue)),
             'Workload requires fresh database; no existing records will be replaced')
+    # Compare the physical index setting before any synthetic inserts. This is
+    # qualification-only DDL, not a change to application migrations.
+    mode = gin_mode()
+    with connection.cursor() as cursor:
+        cursor.execute('CREATE EXTENSION IF NOT EXISTS pgstattuple')
+        cursor.execute('ALTER INDEX public.events_title_trgm_idx SET (fastupdate = ' + mode + ')')
+    report['gin_index'] = {'mode': mode, 'before_seed': gin_snapshot()}
+    seed_started = time.perf_counter()
     provision_roles()
     category = Category.objects.get(code='MUSIC')
     with transaction.atomic():
@@ -155,6 +186,8 @@ def seed(total, workers):
             Price.objects.bulk_create([Price(occurrence=row) for row in rows], batch_size=1000)
     with connection.cursor() as cursor:
         cursor.execute('ANALYZE')
+    report['gin_index']['after_seed'] = gin_snapshot()
+    report['gin_index']['seed_seconds'] = round(time.perf_counter()-seed_started, 3)
     clients = []
     # Explicitly exclude login throughput from this profile: seed independent sessions
     # rather than disabling the real rate limiter or sharing a superuser credential.
@@ -394,7 +427,7 @@ def main():
                          'affinity_cpu_count':len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None}}
     output = Path('performance-results.json')
     try:
-        clients, category, venue, promoter = seed(total, workers)
+        clients, category, venue, promoter = seed(total, workers, report)
         with tempfile.TemporaryFile() as log:
             server = subprocess.Popen([sys.executable,__file__,'serve'], stdout=log, stderr=log)
             try:
@@ -414,6 +447,7 @@ def main():
                 else:
                     raise RuntimeError('HTTP server did not become ready')
                 run_workload(clients,category,venue,promoter,total,rounds,report)
+                report['gin_index']['after_workload'] = gin_snapshot()
                 report['correctness_passed'] = True
                 report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
             finally:
