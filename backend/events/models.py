@@ -2,6 +2,8 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Upper
+from django.contrib.postgres.indexes import GinIndex, OpClass
 
 STATES = [(s, s.replace('_', ' ').title()) for s in ('DRAFT','SUBMITTED','UNDER_REVIEW','RETURNED','VERIFIED','REJECTED')]
 PRICE_TYPES = [(s, s.replace('_', ' ').title()) for s in ('UNKNOWN','FREE','PAID','CONDITIONAL_FREE')]
@@ -15,6 +17,9 @@ class Event(models.Model):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [GinIndex(OpClass(Upper('title'), name='gin_trgm_ops'), name='events_title_trgm_idx')]
 
 class Occurrence(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

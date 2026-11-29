@@ -136,6 +136,12 @@ class EventStatistics(APIView):
     def get(self, request):
         # Scope first: never reveal another collector's private drafts through counts.
         qs = scope(request.user)
-        counts = dict(qs.filter(is_cancelled=False).order_by().values('status').annotate(n=Count('pk')).values_list('status','n'))
-        return Response({'active': sum(counts.values()), 'cancelled': qs.filter(is_cancelled=True).count(),
+        grouped = qs.order_by().values('is_cancelled', 'status').annotate(n=Count('pk'))
+        counts = {}; cancelled = 0
+        for row in grouped:
+            if row['is_cancelled']:
+                cancelled += row['n']
+            else:
+                counts[row['status']] = row['n']
+        return Response({'active': sum(counts.values()), 'cancelled': cancelled,
                          'by_status': {state: counts.get(state, 0) for state, _ in STATES}})

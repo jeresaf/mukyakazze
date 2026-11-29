@@ -215,10 +215,18 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
         # Separate in-process query count probe, never included in HTTP timing.
         probe = Client(HTTP_HOST=HOST)
         probe.cookies['sessionid'] = clients[0].cookies['sessionid']
+        probe_start = time.perf_counter()
         with CaptureQueriesContext(connection) as ctx:
             response = probe.get(BASE+path)
+        probe_elapsed = (time.perf_counter() - probe_start) * 1000
         require(response.status_code == 200 and response.json()[key] == count, f'Query probe {name} mismatch')
         report['query_counts'][name] = len(ctx)
+        sql_times = [float(q['time']) * 1000 for q in ctx.captured_queries]
+        report.setdefault('query_probe_timings', {})[name] = {
+            'wall_ms': round(probe_elapsed, 2), 'sql_ms_approx': round(sum(sql_times), 2),
+            'longest_sql_ms_approx': max(sql_times, default=0),
+        }
+        # Do not retain SQL text, session identifiers or parameters.
         def read(client):
             sample, data = expect_json(client, 'GET', path, 200)
             require(data[key] == count, f'{name} count mismatch')
@@ -366,6 +374,8 @@ def main():
     finally:
         output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)
+    if profile == 'scale':
+        require(report['latency_targets_met'], 'Scale latency budget exceeded; see retained evidence')
 
 
 def serve():

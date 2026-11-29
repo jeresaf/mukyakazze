@@ -26,11 +26,22 @@ EXTRA_FIELDS = {
 }
 
 
-def directory_lock():
-    # PostgreSQL transaction-level advisory lock. Every directory mutation uses
-    # this key to serialize parent activation checks and child writes.
+def directory_lock(*, shared=False):
+    # Shared report readers still exclude every existing exclusive writer.
+    # Mutations and editorial decisions retain the original exclusive lock.
     with connection.cursor() as cursor:
-        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [726202602])
+        if shared:
+            cursor.execute('SELECT pg_advisory_xact_lock_shared(%s)', [726202602])
+        else:
+            cursor.execute('SELECT pg_advisory_xact_lock(%s)', [726202602])
+
+
+def report_issue_lock():
+    # Issue readiness locks multiple rows. Serialize those report evaluations
+    # even while ordinary reports can read concurrently. Always acquire this
+    # after the shared directory lock and before any issue/readiness row lock.
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [726202603])
 
 
 class DirectoryAccess(permissions.BasePermission):

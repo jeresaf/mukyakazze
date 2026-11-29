@@ -116,6 +116,7 @@ class Issues(generics.GenericAPIView):
         data = IssueCreate(data=request.data); data.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
+                directory_lock()
                 issue = Issue.objects.create(created_by=request.user,**data.validated_data)
                 audit(request.user,'issue_created',issue.pk,number=issue.number,week_start=issue.week_start.isoformat())
         except IntegrityError:
@@ -132,6 +133,7 @@ class IssueDetail(APIView):
     @transaction.atomic
     def patch(self, request, pk):
         data=IssueEdit(data=request.data); data.is_valid(raise_exception=True)
+        directory_lock()
         issue=get_object_or_404(Issue.objects.select_for_update(),pk=pk)
         values=dict(data.validated_data)
         if issue.version != values.pop('expected_version'):

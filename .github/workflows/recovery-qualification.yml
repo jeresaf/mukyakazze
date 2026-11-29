@@ -14,7 +14,7 @@ jobs:
           POSTGRES_USER: muk_recovery_ci
           POSTGRES_PASSWORD: disposable-recovery-ci-password
         ports: ['5432:5432']
-        options: --health-cmd 'pg_isready -U muk_recovery_ci -d muk_recovery_ci' --health-interval 5s --health-timeout 5s --health-retries 15
+        options: --health-cmd "pg_isready -U muk_recovery_ci -d muk_recovery_ci" --health-interval 5s --health-timeout 5s --health-retries 15
     env:
       DJANGO_DEBUG: '1'
       DJANGO_SECRET_KEY: disposable-recovery-ci-key-not-for-deployment-01234567890123456789

@@ -10,7 +10,7 @@ from rest_framework import permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from accounts.models import User
-from catalog.directory import directory_lock
+from catalog.directory import directory_lock, report_issue_lock
 from editorial.models import Issue
 from editorial.readiness import review_state
 from .api import scope, KAMPALA
@@ -43,7 +43,7 @@ def breakdown(rows, id_key, label_keys):
 @transaction.atomic
 def build_report(user, params):
     start,end = period(params)
-    directory_lock()
+    directory_lock(shared=True)
     qs = scope(user).filter(editorial_date__range=(start,end))
     rows = list(qs.order_by('pk').values('id','status','is_cancelled','editorial_date','event__category_id','event__category__label','venue_id','venue__name','venue__area_id','venue__area__name','venue__area__city__name','event__created_by_id','submitted_by_id','assigned_collector_id','assigned_reviewer_id')[:5001])
     if len(rows)>5000:
@@ -80,7 +80,14 @@ def build_report(user, params):
         fields = ('creator_occurrences','current_submissions','collection_assignments','review_assignments','verify_actions')
         report['staff']=[{'id':str(k),'label':users[k].display_name or str(k),**{f:v[f] for f in fields}} for k,v in sorted(staff.items(),key=lambda x:str(x[0])) if k in users]
     if user.has_perm('editorial.view_issue'):
-        issues = list(Issue.objects.select_for_update().filter(week_start__range=(start,end)).order_by('week_start','pk'))
+        cohort = Issue.objects.filter(week_start__range=(start,end))
+        # The shared directory lock prevents issue writers from changing this
+        # cohort between the existence check and the locked readiness scan.
+        if cohort.exists():
+            report_issue_lock()
+            issues = list(cohort.select_for_update().order_by('week_start','pk'))
+        else:
+            issues = []
         report['issues']=[]
         for i in issues:
             state=review_state(i,user)
