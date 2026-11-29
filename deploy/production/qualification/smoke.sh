@@ -42,15 +42,13 @@ done
 "${compose[@]}" build backend admin migrate
 "${compose[@]}" up -d --wait fixture-db
 "${compose[@]}" run --rm migrate
-# A fixture-only broad DML role demonstrates separate credentials, not final grants.
+# Provision a distinct runtime login and apply the explicit dedicated-database policy.
 "${compose[@]}" exec -T -e FIXTURE_RUNTIME_PASSWORD="$runtime_password" fixture-db psql -v ON_ERROR_STOP=1 -U fixture_owner -d muk_prod_fixture <<'SQL'
 \getenv fixture_password FIXTURE_RUNTIME_PASSWORD
 CREATE ROLE fixture_runtime LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE;
-GRANT CONNECT ON DATABASE muk_prod_fixture TO fixture_runtime;
-GRANT USAGE ON SCHEMA public TO fixture_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fixture_runtime;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_runtime;
 SQL
+"${compose[@]}" exec -T fixture-db psql -X -v ON_ERROR_STOP=1 -U fixture_owner -d muk_prod_fixture \
+  -v database_name=muk_prod_fixture -v runtime_role=fixture_runtime < deploy/production/runtime-grants.sql
 "${compose[@]}" up -d --wait backend admin
 # Verify the actual trusted proxy address and the distinct backend address.
 for pair in admin:172.29.73.2 backend:172.29.73.3; do
@@ -91,4 +89,5 @@ curl "${curl_args[@]}" --fail -H 'X-Forwarded-Proto: http' "$url/health/ready/" 
 # Wrong hostname must not serve the admin site, even with a valid SNI name.
 wrong=$(curl "${curl_args[@]}" -H 'Host: invalid.example.test' -o /dev/null -w '%{http_code}' "$url/" 2>/dev/null || true)
 [[ $wrong == 000 || $wrong == 400 || $wrong == 421 || $wrong == 444 ]]
-echo 'Synthetic HTTPS, migration, separate DML role, PostgreSQL TLS, health, anonymous access and proxy smoke checks passed.'
+"${compose[@]}" exec -T -e MUK_PRIVILEGE_FIXTURE=1 backend python - < deploy/production/qualification/runtime-policy.py
+echo 'Synthetic HTTPS, migration, restricted runtime role, PostgreSQL TLS, health, anonymous access and proxy smoke checks passed.'
