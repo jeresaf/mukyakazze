@@ -1,0 +1,59 @@
+name: Admin performance baseline
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Smoke or 50,000 occurrence / 50 session scale profile'
+        type: choice
+        options: [smoke, scale]
+        default: scale
+        required: true
+permissions:
+  contents: read
+jobs:
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: muk_perf_ci
+          POSTGRES_USER: muk_perf_ci
+          POSTGRES_PASSWORD: disposable-ci-performance-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: disposable-ci-performance-key-not-for-deployment-01234567890123456789
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1'
+      POSTGRES_DB: muk_perf_ci
+      POSTGRES_USER: muk_perf_ci
+      POSTGRES_PASSWORD: disposable-ci-performance-password
+      POSTGRES_HOST: '127.0.0.1'
+      PERF_DISPOSABLE_DATABASE: muk_perf_ci
+      PERF_PROFILE: ${{ inputs.profile || 'smoke' }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.lock.txt
+      - run: python manage.py migrate --noinput
+      - name: Execute isolated HTTP workload
+        run: python performance_qualification.py
+      - name: Publish sanitized performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ inputs.profile || 'smoke' }}-${{ github.run_attempt }}
+          path: backend/performance-results.json
+          if-no-files-found: warn
+          retention-days: 14
