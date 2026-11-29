@@ -22,7 +22,10 @@ services:
     env_file: ${MUK_RUNTIME_ENV:?set absolute runtime environment file}
     command: [python, -m, gunicorn, --bind, '0.0.0.0:8000', --worker-class, gthread, --workers, '4', --threads, '4', --backlog, '256', --timeout, '180', --forwarded-allow-ips, '172.29.73.2', 'config.wsgi:application']
     restart: unless-stopped
-    networks: [proxy, data]
+    networks:
+      proxy:
+        ipv4_address: 172.29.73.3
+      data: {}
     healthcheck:
       test: [CMD, python, -c, "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/health/ready/',headers={'Host':os.environ['MUK_ADMIN_HOST'],'X-Forwarded-Proto':'https'}); assert urllib.request.urlopen(r,timeout=4).status==200"]
       interval: 15s
@@ -42,7 +45,13 @@ services:
     volumes:
       - ./deploy/production/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${MUK_TLS_DIR:?set absolute HTTPS certificate directory}:/run/muk-tls:ro
-    ports: ['80:80', '443:443']
+    ports:
+      - target: 80
+        host_ip: ${MUK_EDGE_BIND_IP:-0.0.0.0}
+        published: "${MUK_HTTP_PORT:-80}"
+      - target: 443
+        host_ip: ${MUK_EDGE_BIND_IP:-0.0.0.0}
+        published: "${MUK_HTTPS_PORT:-443}"
     depends_on:
       backend:
         condition: service_healthy
@@ -58,4 +67,6 @@ networks:
     ipam:
       config:
         - subnet: 172.29.73.0/24
+          # Keep the trusted gateway and backend outside dynamic allocation.
+          ip_range: 172.29.73.128/25
   data: {}

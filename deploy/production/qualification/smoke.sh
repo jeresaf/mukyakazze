@@ -5,10 +5,26 @@ set -euo pipefail
 umask 077
 root=$(mktemp -d)
 export MUK_ADMIN_HOST=admin.example.test MUK_DB_CA_DIR="$root/ca" MUK_TLS_DIR="$root/tls" MUK_FIXTURE_DB_TLS="$root/db-tls"
+# Select free ports on loopback, not the runner's standard HTTP/HTTPS ports.
+export MUK_EDGE_BIND_IP=127.0.0.1 MUK_HTTP_PORT=20000-29999 MUK_HTTPS_PORT=30000-39999
 export MUK_RUNTIME_ENV="$root/runtime.env" MUK_MIGRATION_ENV="$root/migration.env"
 mkdir -p "$MUK_DB_CA_DIR" "$MUK_TLS_DIR" "$MUK_FIXTURE_DB_TLS"
 compose=(docker compose -p mukyakazze-prod-ci -f compose.production.yaml -f deploy/production/qualification/compose.fixture.yaml --profile ops)
-cleanup() { "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true; rm -rf "$root"; }
+cleanup() {
+  local status=$?
+  if (( status != 0 )); then
+    # Print only container status and network addresses; never environment values.
+    "${compose[@]}" ps -a || true
+    for service in backend admin; do
+      id=$("${compose[@]}" ps -aq "$service") || continue
+      if [[ -n $id ]]; then
+        docker inspect --format '{{range $name,$net := .NetworkSettings.Networks}}{{$name}} {{$net.IPAddress}}{{println}}{{end}}' "$id" || true
+      fi
+    done
+  fi
+  "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$root"
+}
 trap cleanup EXIT
 # Self-signed, disposable certificates only. The private DB key is copied to
 # a postgres-owned path by the fixture entrypoint before PostgreSQL starts.
@@ -36,8 +52,21 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fixture_r
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_runtime;
 SQL
 "${compose[@]}" up -d --wait backend admin
+# Verify the actual trusted proxy address and the distinct backend address.
+for pair in admin:172.29.73.2 backend:172.29.73.3; do
+  service=${pair%%:*}; expected=${pair#*:}
+  id=$("${compose[@]}" ps -q "$service")
+  actual=$(docker inspect --format '{{(index .NetworkSettings.Networks "mukyakazze-prod-ci_proxy").IPAddress}}' "$id")
+  [[ $actual == "$expected" ]]
+done
+http_mapping=$("${compose[@]}" port admin 80)
+https_mapping=$("${compose[@]}" port admin 443)
+[[ $http_mapping =~ ^127\.0\.0\.1:([0-9]+)$ ]]; http_port=${BASH_REMATCH[1]}
+[[ $https_mapping =~ ^127\.0\.0\.1:([0-9]+)$ ]]; https_port=${BASH_REMATCH[1]}
+(( http_port >= 20000 && http_port <= 29999 && https_port >= 30000 && https_port <= 39999 ))
 url=https://admin.example.test
-curl_args=(--noproxy '*' --resolve admin.example.test:443:127.0.0.1 --cacert "$MUK_TLS_DIR/fullchain.pem" --silent --show-error --max-time 10)
+# Preserve the real URL hostname, Host header and TLS SNI while connecting to the mapped port.
+curl_args=(--noproxy '*' --connect-to "admin.example.test:443:127.0.0.1:$https_port" --cacert "$MUK_TLS_DIR/fullchain.pem" --silent --show-error --max-time 10)
 for attempt in $(seq 1 30); do
   if curl "${curl_args[@]}" --fail "$url/health/ready/" > "$root/ready.json"; then break; fi
   sleep 2
@@ -56,7 +85,7 @@ assert any(line.startswith('set-cookie: csrftoken=') and 'secure' in line and 's
 assert json.load(open(sys.argv[2]))['user'] is None
 PY
 [[ $(curl "${curl_args[@]}" -o /dev/null -w '%{http_code}' "$url/api/v1/admin/events/") == 403 ]]
-[[ $(curl --noproxy '*' --resolve admin.example.test:80:127.0.0.1 --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' http://admin.example.test/) == 308 ]]
+[[ $(curl --noproxy '*' --connect-to "admin.example.test:80:127.0.0.1:$http_port" --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' http://admin.example.test/) == 308 ]]
 # Verify forged protocol header cannot trigger an HTTPS redirect loop.
 curl "${curl_args[@]}" --fail -H 'X-Forwarded-Proto: http' "$url/health/ready/" >/dev/null
 # Wrong hostname must not serve the admin site, even with a valid SNI name.
