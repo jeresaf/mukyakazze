@@ -114,8 +114,13 @@ def snapshot(database):
                 for (row,) in cur:
                     digest.update(row.encode('utf-8') + b'\n'); count += 1
                 result[table] = [count, digest.hexdigest()]
-            cur.execute("SELECT sequencename, last_value FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename")
-            sequences = cur.fetchall()
+            # Inspect the exact sequence state, including is_called. The view's
+            # nullable last_value alone does not establish the next issued ID.
+            cur.execute("SELECT sequencename, data_type::text, start_value, min_value, max_value, increment_by, cycle, cache_size FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename")
+            sequences = []
+            for definition in cur.fetchall():
+                cur.execute(sql.SQL('SELECT last_value, is_called FROM public.{}').format(sql.Identifier(definition[0])))
+                sequences.append((*definition, *cur.fetchone()))
             cur.execute("SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY tablename,indexname")
             indexes = cur.fetchall()
             cur.execute("SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1,2")
@@ -123,6 +128,33 @@ def snapshot(database):
             cur.execute("SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace='public'::regnamespace ORDER BY 1,2")
             constraints = cur.fetchall()
     return {'tables': result, 'sequences': sequences, 'indexes': indexes, 'triggers': triggers, 'constraints': constraints}
+
+
+def snapshot_differences(expected, actual):
+    """Report object identities only; no row contents or credential hashes."""
+    differences = {}
+    for section in sorted(set(expected) | set(actual)):
+        left, right = expected.get(section), actual.get(section)
+        if left == right:
+            continue
+        if section == 'tables' and isinstance(left, dict) and isinstance(right, dict):
+            a, b = left, right
+        elif section in ('sequences', 'indexes', 'triggers', 'constraints'):
+            width = 1 if section == 'sequences' else 2
+            a = {tuple(row[:width]): row for row in (left or [])}
+            b = {tuple(row[:width]): row for row in (right or [])}
+        else:
+            differences[section] = {'mismatch': True}
+            continue
+        def names(keys):
+            return [list(key) if isinstance(key, tuple) else key for key in sorted(keys)]
+        differences[section] = {
+            'source_objects': len(a), 'restored_objects': len(b),
+            'missing': names(a.keys() - b.keys()),
+            'unexpected': names(b.keys() - a.keys()),
+            'different': names(key for key in a.keys() & b.keys() if a[key] != b[key]),
+        }
+    return differences
 
 
 def verify_restored():
@@ -196,14 +228,17 @@ def main():
                 pg('pg_restore','-U',SOURCE,'--exit-on-error','--single-transaction','--no-owner','--no-acl','-d',TARGET,stdin=f)
             report['restore_seconds'] = round(time.monotonic()-started,3)
             after = snapshot(TARGET)
-            require(before == after, 'Restored rows, sequences or schema definitions differ')
+            report['restore_differences'] = snapshot_differences(before, after)
+            require(before == after, 'Restored rows, sequences or schema definitions differ; see object diagnostics')
             report['matched_tables'] = len(before['tables'])
             report['matched_rows'] = sum(v[0] for v in before['tables'].values())
             report['schema_and_sequence_match'] = True
             subprocess.run([sys.executable,__file__,'verify'],check=True,env={**os.environ,
                             'POSTGRES_DB':TARGET,'RECOVERY_TEST_PASSWORD':password,
                             'RECOVERY_OLD_SESSION':old_session})
-            require(snapshot(SOURCE) == before, 'Source changed during recovery rehearsal')
+            source_after = snapshot(SOURCE)
+            report['source_differences'] = snapshot_differences(before, source_after)
+            require(source_after == before, 'Source changed during recovery rehearsal; see object diagnostics')
             report.update({'restored_api_passed':True,'old_sessions_revoked':True,
                            'append_only_guards_passed':True,'source_unchanged':True,'qualified':True})
     finally:

@@ -194,6 +194,25 @@ def make_workbook(category, venue, promoter, size):
     buf = BytesIO(); book.save(buf); book.close(); return buf.getvalue()
 
 
+def summarize_plan(value):
+    """Retain execution metrics and node types, never predicates or SQL text."""
+    if isinstance(value, str):
+        value = json.loads(value)
+    root = value[0]
+    fields = ('Node Type', 'Index Name', 'Relation Name', 'Plan Rows',
+              'Actual Rows', 'Actual Loops', 'Actual Total Time',
+              'Shared Hit Blocks', 'Shared Read Blocks')
+
+    def node(plan):
+        result = {key: plan[key] for key in fields if key in plan}
+        if plan.get('Plans'):
+            result['children'] = [node(child) for child in plan['Plans']]
+        return result
+
+    return {'planning_ms': root.get('Planning Time'),
+            'execution_ms': root.get('Execution Time'), 'plan': node(root['Plan'])}
+
+
 def run_workload(clients, category, venue, promoter, total, rounds, report):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
@@ -216,7 +235,18 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
         probe = Client(HTTP_HOST=HOST)
         probe.cookies['sessionid'] = clients[0].cookies['sessionid']
         probe_start = time.perf_counter()
-        with CaptureQueriesContext(connection) as ctx:
+        statements = []
+
+        def capture(execute, sql, params, many, context):
+            # Capture only synthetic event SELECTs from the three list probes.
+            # EXPLAIN is run outside the timed probe and outside the HTTP cohort.
+            if (name in ('listing', 'search', 'date_filter') and not many
+                    and sql.lstrip().upper().startswith('SELECT ')
+                    and '"events_occurrence"' in sql and 'FOR UPDATE' not in sql.upper()):
+                statements.append((sql, params))
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(capture), CaptureQueriesContext(connection) as ctx:
             response = probe.get(BASE+path)
         probe_elapsed = (time.perf_counter() - probe_start) * 1000
         require(response.status_code == 200 and response.json()[key] == count, f'Query probe {name} mismatch')
@@ -226,7 +256,8 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
             'wall_ms': round(probe_elapsed, 2), 'sql_ms_approx': round(sum(sql_times), 2),
             'longest_sql_ms_approx': max(sql_times, default=0),
         }
-        # Do not retain SQL text, session identifiers or parameters.
+        # Do not retain SQL text, session identifiers or parameters. Plans are
+        # collected after the cohort so diagnostic work cannot warm its queries.
         def read(client):
             sample, data = expect_json(client, 'GET', path, 200)
             require(data[key] == count, f'{name} count mismatch')
@@ -238,6 +269,13 @@ def run_workload(clients, category, venue, promoter, total, rounds, report):
         read(clients[0])
         measures[name] = summarize(cohort(clients, read, rounds), BUDGET_MS[name])
         print(name, measures[name], flush=True)
+        if statements:
+            plans = []
+            with connection.cursor() as cursor:
+                for sql, params in statements:
+                    cursor.execute('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + sql, params)
+                    plans.append(summarize_plan(cursor.fetchone()[0]))
+            report.setdefault('query_execution_plans', {})[name] = plans
 
     # Export exactly 5,000 seeded occurrences at both dataset scales.
     days = 5000 // (total//100)

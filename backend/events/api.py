@@ -211,11 +211,11 @@ class Events(generics.GenericAPIView):
             # event and nullable venue rows. Keep the existing scoped queryset.
             matching_events = Event.objects.filter(title__icontains=term).order_by().values('pk')
             matching_venues = Venue.objects.filter(name__icontains=term).order_by().values('pk')
-            # Resolve candidate occurrence IDs through the existing FK indexes.
-            # IN is a membership test: a title + venue match is still one row.
-            title_matches = Occurrence.objects.filter(event_id__in=matching_events).order_by().values('pk')
-            venue_matches = Occurrence.objects.filter(venue_id__in=matching_venues).order_by().values('pk')
-            qs = qs.filter(pk__in=title_matches.union(venue_matches, all=True))
+            # Avoid the regressing UNION of occurrence IDs, which can produce
+            # an expensive semi-join over the occurrence table. Keep membership
+            # predicates on its existing foreign keys; the title subquery can
+            # use the uppercase trigram index. Neither branch expands scope.
+            qs = qs.filter(Q(event_id__in=matching_events) | Q(venue_id__in=matching_venues))
         for key,lookup in [('from','editorial_date__gte'),('to','editorial_date__lte')]:
             if key in request.query_params:
                 qs=qs.filter(**{lookup:serializers.DateField().run_validation(request.query_params[key])})
