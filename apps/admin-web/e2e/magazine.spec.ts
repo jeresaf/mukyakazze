@@ -16,6 +16,13 @@ const digest=(data:Buffer)=>createHash('sha256').update(data).digest('hex');
 type Mode='ok'|'bad-hash'|'stale';
 async function setup(page:Page){
  let state='DRAFT', mode:Mode='ok', requests=0;
+ // Finish real authentication before installing any synthetic issue routes.
+ const email=process.env.E2E_EMAIL,password=process.env.E2E_PASSWORD;if(!email||!password)throw Error('Set isolated E2E credentials');
+ await page.goto('/');await page.getByLabel('Email address').fill(email);await page.getByLabel('Password').fill(password);
+ const login=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/admin/auth/login/'&&r.request().method()==='POST');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ expect((await login).status(),'Real staff login HTTP status').toBe(200);
+ await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
  await page.route('**/api/v1/admin/issues/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path.endsWith('/compile/')){
@@ -34,8 +41,6 @@ async function setup(page:Page){
   if(path.endsWith('/'+id+'/'))return route.fulfill({json:issue});
   return route.fulfill({status:404,json:{message:'Unknown fixture path'}});
  });
- const email=process.env.E2E_EMAIL,password=process.env.E2E_PASSWORD;if(!email||!password)throw Error('Set isolated E2E credentials');
- await page.goto('/');await page.getByLabel('Email address').fill(email);await page.getByLabel('Password').fill(password);await page.getByRole('button',{name:'Sign in'}).click();
  await page.getByRole('navigation',{name:'Admin navigation'}).getByRole('button',{name:'Weekly issues & picks',exact:true}).click();
  await page.getByRole('button',{name:'Open issue',exact:true}).click();
  await page.getByRole('navigation',{name:'Issue sections'}).getByRole('button',{name:'Magazine',exact:true}).click();
