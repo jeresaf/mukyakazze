@@ -1,0 +1,39 @@
+name: Offline magazine export qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  renderer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked Python dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt -r backend/requirements.lock.txt
+          python -m pip check
+      - name: Install locked browser dependencies
+        working-directory: apps/admin-web
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Install PDF inspection tool
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Qualify frozen bundle to offline exports
+        working-directory: backend
+        env:
+          MUK_RENDER_TEST: '1'
+          PYTHONPATH: '.'
+          DJANGO_SECRET_KEY: synthetic-export-test-secret-key-not-for-deployment-123456789
+          POSTGRES_DB: unused_export_test
+          POSTGRES_USER: unused_export_test
+          POSTGRES_PASSWORD: unused_export_test
+        run: python -m pytest -q tests/test_magazine_layout.py tests/test_magazine_export.py
