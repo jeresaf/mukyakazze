@@ -16,6 +16,10 @@ jobs:
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ["4x8", "4x4", "8x2", "4x2"]
     services:
       postgres:
         image: postgres:17
@@ -24,7 +28,7 @@ jobs:
           POSTGRES_USER: muk_perf_ci
           POSTGRES_PASSWORD: disposable-ci-performance-password
         ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+        options: --health-cmd "pg_isready -U muk_perf_ci -d muk_perf_ci" --health-interval 5s --health-timeout 5s --health-retries 15
     env:
       DJANGO_DEBUG: '1'
       DJANGO_SECRET_KEY: disposable-ci-performance-key-not-for-deployment-01234567890123456789
@@ -35,6 +39,7 @@ jobs:
       POSTGRES_HOST: '127.0.0.1'
       PERF_DISPOSABLE_DATABASE: muk_perf_ci
       PERF_PROFILE: ${{ inputs.profile || 'scale' }}
+      PERF_SERVER_CONFIG: ${{ matrix.server }}
     defaults:
       run:
         working-directory: backend
@@ -53,7 +58,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: performance-${{ inputs.profile || 'scale' }}-${{ github.run_attempt }}
+          name: performance-${{ inputs.profile || 'scale' }}-${{ matrix.server }}-${{ github.run_attempt }}
           path: backend/performance-results.json
           if-no-files-found: warn
           retention-days: 14

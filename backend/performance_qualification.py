@@ -22,6 +22,7 @@ DAY = date(2027, 1, 1)
 IMPORT_DAY = date(2028, 1, 1)
 BASE = '/api/v1/admin/'
 HOST, PORT = '127.0.0.1', 8091
+SERVER_CONFIGS = {'4x8': (4, 8), '4x4': (4, 4), '8x2': (8, 2), '4x2': (4, 2)}
 BUDGET_MS = {'statistics': 500, 'listing': 500, 'search': 500,
              'date_filter': 500, 'report': 500, 'create': 1000}
 
@@ -29,6 +30,12 @@ BUDGET_MS = {'statistics': 500, 'listing': 500, 'search': 500,
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def server_config():
+    name = os.getenv('PERF_SERVER_CONFIG', '4x8')
+    require(name in SERVER_CONFIGS, 'Invalid WSGI server configuration')
+    return name, *SERVER_CONFIGS[name]
 
 
 def guard():
@@ -372,14 +379,17 @@ def main():
     profile = os.getenv('PERF_PROFILE', 'smoke')
     require(profile in PROFILES, 'Invalid workload profile')
     total, workers, rounds = PROFILES[profile]
+    server_name, processes, threads = server_config()
     os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
     import django
     django.setup()
     report = {'profile': profile, 'source_commit': os.getenv('GITHUB_SHA'), 'seed_occurrences':total,
               'concurrent_sessions':workers, 'rounds':rounds, 'measurements':{}, 'query_counts':{},
               'correctness_passed':False, 'latency_targets_met':False,
-              'server': {'type':'gunicorn-gthread','workers':4,'threads_per_worker':8,
-                         'conn_max_age_seconds':60, 'cpu_count':os.cpu_count()}}
+              'server': {'type':'gunicorn-gthread','configuration':server_name,
+                         'workers':processes,'threads_per_worker':threads,
+                         'conn_max_age_seconds':60, 'cpu_count':os.cpu_count(),
+                         'affinity_cpu_count':len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None}}
     output = Path('performance-results.json')
     try:
         clients, category, venue, promoter = seed(total, workers)
@@ -421,9 +431,10 @@ def main():
 def serve():
     # Production-grade WSGI server on loopback, isolated qualification only.
     guard()
+    _, processes, threads = server_config()
     os.execv(sys.executable, [sys.executable, '-m', 'gunicorn',
              '--bind', f'{HOST}:{PORT}', '--worker-class', 'gthread',
-             '--workers', '4', '--threads', '8', '--backlog', '256',
+             '--workers', str(processes), '--threads', str(threads), '--backlog', '256',
              '--timeout', '180', '--graceful-timeout', '10',
              'performance_wsgi:application'])
 
