@@ -1,0 +1,9 @@
+# Phase 05B.4E1 — Trigram migration repair
+
+Baseline `b01e8cceea164a59a5bdb2e822184d2148eaa24e`. Backend, recovery and scale runs 46239811578, 46239811668 and 46239811669 all failed while applying events.0005: PostgreSQL rejected `((UPPER("title") gin_trgm_ops))`. No performance measurements from this candidate are admissible. Recovery advanced past its earlier container startup error but has not run the restoration.
+
+Repair the unpublished/unqualified atomic migration 0005 in place using explicit reversible PostgreSQL DDL; keep the intended Django AddIndex state operation, and preserve pg_trgm on reversal. The operator class is outside the expression parentheses. See https://www.postgresql.org/docs/17/sql-createindex.html. Add a regression assertion against the actual PostgreSQL catalog for a ready, valid GIN expression index with the trigram operator class. No changes to access control, earlier migrations, dependency versions, workload, or latency gates. This is a narrowly scoped fix, not evidence of scale improvement.
+
+Only apply to environments where 0005 has not successfully been applied. If any database has already recorded 0005 or has a manually created index, inspect and reconcile its actual schema before deployment; do not fake migrations. PostgreSQL's normal atomic migration rolls back on failure. No destructive reset is needed. Standard index creation can block writes; qualify the migration on retained data and schedule deployment appropriately.
+
+Acceptance: migration succeeds, makemigrations reports no drift, catalog test passes, full functional/browser/security suites pass, recovery rehearsal completes, and scale run reports both correctness and latency success. If latency remains above budget, use the retained timing evidence and production-grade WSGI profiling; do not lower the targets. Runtime verification pending.
