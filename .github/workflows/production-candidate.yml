@@ -1,0 +1,14 @@
+name: Production HTTPS candidate qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  https-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run disposable HTTPS fixture
+        run: bash deploy/production/qualification/smoke.sh

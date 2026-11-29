@@ -1,0 +1,61 @@
+# Candidate only. Use -f compose.production.yaml explicitly, never combine with development compose.
+name: mukyakazze-production
+x-backend: &backend
+  build: ./backend
+  environment:
+    DJANGO_SETTINGS_MODULE: config.production
+    DJANGO_DEBUG: '0'
+    DJANGO_ALLOWED_HOSTS: ${MUK_ADMIN_HOST:?set administrative hostname}
+    MUK_ADMIN_HOST: ${MUK_ADMIN_HOST:?set administrative hostname}
+    TRUST_HTTPS_PROXY: '1'
+    TRUSTED_LOGIN_PROXY_CIDRS: 172.29.73.2/32
+    PYTHONDONTWRITEBYTECODE: '1'
+  volumes:
+    - ${MUK_DB_CA_DIR:?set absolute database CA directory}:/run/muk-db-ca:ro
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+services:
+  backend:
+    <<: *backend
+    env_file: ${MUK_RUNTIME_ENV:?set absolute runtime environment file}
+    command: [python, -m, gunicorn, --bind, '0.0.0.0:8000', --worker-class, gthread, --workers, '4', --threads, '4', --backlog, '256', --timeout, '180', --forwarded-allow-ips, '172.29.73.2', 'config.wsgi:application']
+    restart: unless-stopped
+    networks: [proxy, data]
+    healthcheck:
+      test: [CMD, python, -c, "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/health/ready/',headers={'Host':os.environ['MUK_ADMIN_HOST'],'X-Forwarded-Proto':'https'}); assert urllib.request.urlopen(r,timeout=4).status==200"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+  migrate:
+    <<: *backend
+    profiles: [ops]
+    env_file: ${MUK_MIGRATION_ENV:?set absolute migration environment file}
+    command: [sh, -ec, 'python manage.py check && python manage.py migrate --noinput && python manage.py provision_roles && python manage.py migrate --check']
+    networks: [data]
+  admin:
+    build: ./apps/admin-web
+    environment:
+      MUK_ADMIN_HOST: ${MUK_ADMIN_HOST:?set administrative hostname}
+      NGINX_ENVSUBST_FILTER: '^MUK_ADMIN_HOST$'
+    volumes:
+      - ./deploy/production/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${MUK_TLS_DIR:?set absolute HTTPS certificate directory}:/run/muk-tls:ro
+    ports: ['80:80', '443:443']
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      edge: {}
+      proxy:
+        ipv4_address: 172.29.73.2
+networks:
+  edge: {}
+  proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.73.0/24
+  data: {}

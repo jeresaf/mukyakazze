@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Disposable CI only; no production env files, databases, keys, or storage.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]] || { echo 'CI fixture only' >&2; exit 1; }
+umask 077
+root=$(mktemp -d)
+export MUK_ADMIN_HOST=admin.example.test MUK_DB_CA_DIR="$root/ca" MUK_TLS_DIR="$root/tls" MUK_FIXTURE_DB_TLS="$root/db-tls"
+export MUK_RUNTIME_ENV="$root/runtime.env" MUK_MIGRATION_ENV="$root/migration.env"
+mkdir -p "$MUK_DB_CA_DIR" "$MUK_TLS_DIR" "$MUK_FIXTURE_DB_TLS"
+compose=(docker compose -p mukyakazze-prod-ci -f compose.production.yaml -f deploy/production/qualification/compose.fixture.yaml --profile ops)
+cleanup() { "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true; rm -rf "$root"; }
+trap cleanup EXIT
+# Self-signed, disposable certificates only. The private DB key is copied to
+# a postgres-owned path by the fixture entrypoint before PostgreSQL starts.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fixture-db -addext 'subjectAltName=DNS:fixture-db' -keyout "$MUK_FIXTURE_DB_TLS/server.key" -out "$MUK_FIXTURE_DB_TLS/server.crt" 2>/dev/null
+cp "$MUK_FIXTURE_DB_TLS/server.crt" "$MUK_DB_CA_DIR/ca.crt"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=admin.example.test -addext 'subjectAltName=DNS:admin.example.test' -keyout "$MUK_TLS_DIR/privkey.pem" -out "$MUK_TLS_DIR/fullchain.pem" 2>/dev/null
+chmod 755 "$MUK_DB_CA_DIR"; chmod 644 "$MUK_DB_CA_DIR/ca.crt"
+secret=$(openssl rand -hex 48); migration_password=$(openssl rand -hex 32); runtime_password=$(openssl rand -hex 32)
+for value in "$secret" "$migration_password" "$runtime_password"; do echo "::add-mask::$value"; done
+for role in runtime migration; do
+  if [[ $role == runtime ]]; then user=fixture_runtime; password=$runtime_password; envfile=$MUK_RUNTIME_ENV; else user=fixture_owner; password=$migration_password; envfile=$MUK_MIGRATION_ENV; fi
+  printf '%s\n' "DJANGO_SECRET_KEY=$secret" POSTGRES_DB=muk_prod_fixture POSTGRES_HOST=fixture-db POSTGRES_PORT=5432 "POSTGRES_USER=$user" "POSTGRES_PASSWORD=$password" > "$envfile"
+done
+"${compose[@]}" config --quiet
+"${compose[@]}" build backend admin migrate
+"${compose[@]}" up -d --wait fixture-db
+"${compose[@]}" run --rm migrate
+# A fixture-only broad DML role demonstrates separate credentials, not final grants.
+"${compose[@]}" exec -T -e FIXTURE_RUNTIME_PASSWORD="$runtime_password" fixture-db psql -v ON_ERROR_STOP=1 -U fixture_owner -d muk_prod_fixture <<'SQL'
+\getenv fixture_password FIXTURE_RUNTIME_PASSWORD
+CREATE ROLE fixture_runtime LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+GRANT CONNECT ON DATABASE muk_prod_fixture TO fixture_runtime;
+GRANT USAGE ON SCHEMA public TO fixture_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fixture_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_runtime;
+SQL
+"${compose[@]}" up -d --wait backend admin
+url=https://admin.example.test
+curl_args=(--noproxy '*' --resolve admin.example.test:443:127.0.0.1 --cacert "$MUK_TLS_DIR/fullchain.pem" --silent --show-error --max-time 10)
+for attempt in $(seq 1 30); do
+  if curl "${curl_args[@]}" --fail "$url/health/ready/" > "$root/ready.json"; then break; fi
+  sleep 2
+done
+python - "$root/ready.json" <<'PY'
+import json,sys
+assert json.load(open(sys.argv[1])) == {'status':'ready'}
+PY
+curl "${curl_args[@]}" --fail -D "$root/headers" "$url/api/v1/admin/auth/session/" > "$root/session.json"
+python - "$root/headers" "$root/session.json" <<'PY'
+import json,sys
+headers=open(sys.argv[1]).read().lower()
+assert 'strict-transport-security: max-age=31536000' in headers
+assert 'content-security-policy:' in headers and 'cache-control: no-store' in headers
+assert any(line.startswith('set-cookie: csrftoken=') and 'secure' in line and 'samesite=lax' in line for line in headers.splitlines())
+assert json.load(open(sys.argv[2]))['user'] is None
+PY
+[[ $(curl "${curl_args[@]}" -o /dev/null -w '%{http_code}' "$url/api/v1/admin/events/") == 403 ]]
+[[ $(curl --noproxy '*' --resolve admin.example.test:80:127.0.0.1 --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' http://admin.example.test/) == 308 ]]
+# Verify forged protocol header cannot trigger an HTTPS redirect loop.
+curl "${curl_args[@]}" --fail -H 'X-Forwarded-Proto: http' "$url/health/ready/" >/dev/null
+# Wrong hostname must not serve the admin site, even with a valid SNI name.
+wrong=$(curl "${curl_args[@]}" -H 'Host: invalid.example.test' -o /dev/null -w '%{http_code}' "$url/" 2>/dev/null || true)
+[[ $wrong == 000 || $wrong == 400 || $wrong == 421 || $wrong == 444 ]]
+echo 'Synthetic HTTPS, migration, separate DML role, PostgreSQL TLS, health, anonymous access and proxy smoke checks passed.'

@@ -1,0 +1,14 @@
+# CI-only overlay. Never use for a deployment. No persistent volumes or published database port.
+services:
+  fixture-db:
+    image: postgres:17
+    env_file: ${MUK_MIGRATION_ENV:?set fixture env}
+    volumes:
+      - ${MUK_FIXTURE_DB_TLS:?set fixture certificate directory}:/fixture-tls:ro
+    entrypoint: [sh, -ec, 'cp /fixture-tls/server.crt /tmp/server.crt; cp /fixture-tls/server.key /tmp/server.key; chown postgres:postgres /tmp/server.crt /tmp/server.key; chmod 600 /tmp/server.key; exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key']
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 4s
+      retries: 30
