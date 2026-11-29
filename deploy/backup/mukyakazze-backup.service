@@ -1,0 +1,28 @@
+[Unit]
+Description=MUKYAKAZZE encrypted PostgreSQL backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=muk-backup
+Group=muk-backup
+EnvironmentFile=/etc/mukyakazze/backup.env
+WorkingDirectory=/opt/mukyakazze
+ExecStart=/usr/bin/python3 /opt/mukyakazze/scripts/backup-encrypted.py backup
+TimeoutStartSec=4h
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+StandardOutput=journal
+StandardError=journal
