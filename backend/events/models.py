@@ -37,6 +37,10 @@ class Occurrence(models.Model):
 
     class Meta:
         ordering = ['-created_at','id']
+        indexes = [
+            models.Index(fields=['-created_at', 'id'], name='events_occ_created_id_idx'),
+            models.Index(fields=['editorial_date'], name='events_occ_editorial_idx'),
+        ]
         permissions = [('review_occurrence','Review entertainment submissions'), ('manage_all_occurrences','Manage all event records')]
         constraints = [
             models.CheckConstraint(condition=Q(status__in=[s for s,_ in STATES]),name='events_occurrence_status_valid'),

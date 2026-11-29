@@ -207,7 +207,11 @@ class Events(generics.GenericAPIView):
             qs = qs.filter(status=status)
         term = request.query_params.get('search','').strip()[:200]
         if term:
-            qs = qs.filter(Q(event__title__icontains=term)|Q(venue__name__icontains=term))
+            # Match IDs independently rather than applying an OR across joined
+            # event and nullable venue rows. Keep the existing scoped queryset.
+            matching_events = Event.objects.filter(title__icontains=term).order_by().values('pk')
+            matching_venues = Venue.objects.filter(name__icontains=term).order_by().values('pk')
+            qs = qs.filter(Q(event_id__in=matching_events) | Q(venue_id__in=matching_venues))
         for key,lookup in [('from','editorial_date__gte'),('to','editorial_date__lte')]:
             if key in request.query_params:
                 qs=qs.filter(**{lookup:serializers.DateField().run_validation(request.query_params[key])})

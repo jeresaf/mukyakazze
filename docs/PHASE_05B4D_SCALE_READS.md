@@ -1,0 +1,9 @@
+# Phase 05B.4D — Scale read optimisation and recovery workflow repair
+
+Baseline `94a2d5f7989a68ccda2c0b9ac79e9a43a4109cc8`: hosted scale run 46238537887 completed correctness at 50,000 occurrences and 50 concurrent sessions. p95 in milliseconds: statistics 466.88, listing 2470.85, search 2428.63, date filter 816.45, report 1136.79, creation 530.93. Four read budgets missed. The development HTTP server is not production capacity evidence. No latency budget is relaxed.
+
+Candidate: index occurrence ordering (`-created_at`, `id`) and editorial date; use independent event-title and venue-name ID subqueries for the existing case-insensitive OR search, preserving null venue, scoping, pagination and duplicate semantics. Migration 0004 is additive and reversible; normal index creation may block writes, so schedule migration appropriately on a populated deployment. No claim of measured speedup until the next scale run. Report locking remains intact; if reports remain slow, measure lock waits and establish a consistent snapshot design before changing coordination. No trigram extension is required.
+
+Recovery run 46238536855 failed before starting a job. Move the service container ID expression from job-level environment to the executing step, where the `job` context is available. No change to the rehearsal's database guards or verification. Hosted runtime evidence remains required.
+
+Acceptance: repeat the scale profile with the same dataset, concurrency and budgets; retain correctness, query counts, and latency evidence; execute all regression and audit jobs; complete recovery rehearsal. Do not classify scale as fully qualified until all budgets pass; do not classify recovery as qualified until actual restore and checks pass. Restore routine smoke profile only after scale qualification.

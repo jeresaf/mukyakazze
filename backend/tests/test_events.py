@@ -394,3 +394,23 @@ def test_event_page_queries_bounded_and_policy_equivalent(full):
         detail = reviewer.get(URL+str(row.pk)+'/')
         assert detail.status_code == 200
         assert results[str(row.pk)] == detail.json()
+
+
+def test_search_title_venue_or_preserves_scope_and_unique_results(full):
+    c,t,_ = staff('Collector','search-owner')
+    other,ot,_ = staff('Collector','search-other')
+    both = draft(c,t,{**full,'title':'Test venue music'})
+    venue_only = draft(c,t,{**full,'title':'Independent music'})
+    title_only = draft(c,t,{'title':'TEST VENUE acoustic'})
+    hidden = draft(other,ot,{**full,'title':'Test venue private'})
+    draft(c,t,{'title':'Unrelated draft'})
+    response = c.get(URL+'?search=test%20VENUE')
+    assert response.status_code == 200,response.content
+    result = response.json()
+    assert result['count'] == 3
+    assert {row['id'] for row in result['results']} == {both['id'],venue_only['id'],title_only['id']}
+    assert hidden['id'] not in {row['id'] for row in result['results']}
+    filtered = c.get(URL+'?search=test%20VENUE&from=2026-12-11&to=2026-12-11')
+    assert filtered.status_code == 200,filtered.content
+    assert filtered.json()['count'] == 2
+    assert {row['id'] for row in filtered.json()['results']} == {both['id'],venue_only['id']}
