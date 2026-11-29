@@ -377,7 +377,9 @@ def main():
     django.setup()
     report = {'profile': profile, 'source_commit': os.getenv('GITHUB_SHA'), 'seed_occurrences':total,
               'concurrent_sessions':workers, 'rounds':rounds, 'measurements':{}, 'query_counts':{},
-              'correctness_passed':False, 'latency_targets_met':False}
+              'correctness_passed':False, 'latency_targets_met':False,
+              'server': {'type':'gunicorn-gthread','workers':4,'threads_per_worker':8,
+                         'conn_max_age_seconds':60, 'cpu_count':os.cpu_count()}}
     output = Path('performance-results.json')
     try:
         clients, category, venue, promoter = seed(total, workers)
@@ -417,24 +419,13 @@ def main():
 
 
 def serve():
-    # Qualification-only development server: avoid a tiny TCP accept queue
-    # becoming an accidental limit for the synchronized 50-client workload.
+    # Production-grade WSGI server on loopback, isolated qualification only.
     guard()
-    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
-    import django
-    django.setup()
-    from django.core.management import call_command
-    from django.core.management.commands.runserver import Command
-    from django.core.servers.basehttp import WSGIServer
-
-    class QualificationServer(WSGIServer):
-        request_queue_size = 128
-
-    class QualificationCommand(Command):
-        server_cls = QualificationServer
-
-    call_command(QualificationCommand(), f'{HOST}:{PORT}', use_reloader=False,
-                 skip_checks=False)
+    os.execv(sys.executable, [sys.executable, '-m', 'gunicorn',
+             '--bind', f'{HOST}:{PORT}', '--worker-class', 'gthread',
+             '--workers', '4', '--threads', '8', '--backlog', '256',
+             '--timeout', '180', '--graceful-timeout', '10',
+             'performance_wsgi:application'])
 
 
 if __name__ == '__main__':

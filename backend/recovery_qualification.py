@@ -125,8 +125,19 @@ def snapshot(database):
             indexes = cur.fetchall()
             cur.execute("SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1,2")
             triggers = cur.fetchall()
-            cur.execute("SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace='public'::regnamespace ORDER BY 1,2")
-            constraints = cur.fetchall()
+            cur.execute("SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid), contype, convalidated FROM pg_constraint WHERE connamespace='public'::regnamespace ORDER BY 1,2")
+            constraints = []
+            for table, name, definition, kind, validated in cur.fetchall():
+                # Compare CHECK definitions after PostgreSQL itself reparses them
+                # against the identical column types. No textual cast stripping,
+                # allowlist of differences, or changes to restored constraints.
+                if kind == 'c':
+                    cur.execute(sql.SQL('CREATE TEMP TABLE recovery_check (LIKE public.{}) ON COMMIT DROP').format(sql.Identifier(table)))
+                    cur.execute(sql.SQL('ALTER TABLE recovery_check ADD CONSTRAINT recovery_probe {}').format(sql.SQL(definition)))
+                    cur.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='pg_temp.recovery_check'::regclass AND conname='recovery_probe'")
+                    definition = cur.fetchone()[0]
+                    cur.execute('DROP TABLE pg_temp.recovery_check')
+                constraints.append((table, name, definition, kind, validated))
     return {'tables': result, 'sequences': sequences, 'indexes': indexes, 'triggers': triggers, 'constraints': constraints}
 
 
@@ -157,6 +168,37 @@ def snapshot_differences(expected, actual):
     return differences
 
 
+def verify_check_constraints():
+    """Exercise both legal and illegal states without retaining probe writes."""
+    from django.db import IntegrityError, transaction
+    from catalog.models import MediaAsset
+    from events.models import Occurrence, Price
+
+    def probe(model, constraint, values, valid):
+        try:
+            with transaction.atomic():
+                require(model.objects.update(**values) == 1, 'Unexpected fixture size')
+                transaction.set_rollback(True)
+        except IntegrityError as exc:
+            require(not valid and exc.__cause__.diag.constraint_name == constraint,
+                    f'Unexpected rejection for {constraint}')
+        else:
+            require(valid, f'Invalid value accepted by {constraint}')
+
+    for kind in ('poster', 'cover', 'logo', 'photo', 'invalid'):
+        probe(MediaAsset, 'catalog_media_kind_valid', {'kind':kind}, kind != 'invalid')
+    for mime in ('image/png', 'image/jpeg', 'text/plain'):
+        probe(MediaAsset, 'catalog_media_mime_valid', {'mime_type':mime}, mime != 'text/plain')
+    for status in ('DRAFT','SUBMITTED','UNDER_REVIEW','RETURNED','VERIFIED','REJECTED','INVALID'):
+        probe(Occurrence, 'events_occurrence_status_valid', {'status':status}, status != 'INVALID')
+    for kind in ('FREE','PAID','UNKNOWN','CONDITIONAL_FREE','INVALID'):
+        for amount in (None, 0, 1, 25000):
+            valid = ((kind == 'FREE' and amount == 0) or
+                     (kind == 'PAID' and amount is not None and amount > 0) or
+                     (kind in ('UNKNOWN','CONDITIONAL_FREE') and amount is None))
+            probe(Price, 'events_price_amount_valid', {'kind':kind,'amount_ugx':amount}, valid)
+
+
 def verify_restored():
     setup(TARGET)
     from django.contrib.sessions.models import Session
@@ -166,6 +208,7 @@ def verify_restored():
     from catalog.models import MediaAsset
     from events.models import Verification, Occurrence
     from editorial.models import Issue
+    verify_check_constraints()
     old = os.environ['RECOVERY_OLD_SESSION']
     require(Session.objects.filter(session_key=old).exists(), 'Expected backed-up session missing')
     # A restored database must not be exposed until old authentication sessions are revoked.
@@ -240,7 +283,7 @@ def main():
             report['source_differences'] = snapshot_differences(before, source_after)
             require(source_after == before, 'Source changed during recovery rehearsal; see object diagnostics')
             report.update({'restored_api_passed':True,'old_sessions_revoked':True,
-                           'append_only_guards_passed':True,'source_unchanged':True,'qualified':True})
+                           'append_only_guards_passed':True,'check_constraint_probes_passed':True,'source_unchanged':True,'qualified':True})
     finally:
         Path('recovery-results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)

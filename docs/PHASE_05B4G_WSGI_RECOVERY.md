@@ -1,0 +1,7 @@
+# Phase 05B.4G — WSGI and recovery candidate
+
+Baseline c175b0e8f81c1ac408b4ea7bd4e6244d79ff2c3e; scale run 46242712282: correctness passed, p95 statistics/list/search/date/report/create 675.35/1210.36/1175.46/1170.40/1402.85/778.77 ms. Isolated search SQL approximate time 26 ms (previously 198 ms). Recovery run 46242712254 reported only four CHECK definition mismatches, no missing or unexpected constraints or other snapshot differences.
+
+Qualification now uses Gunicorn gthread (four processes, eight threads each, 256 backlog), with 60-second persistent DB connections and health checks in a guarded CI-only WSGI module. Retain 50 clients, 50,000 rows and existing latency gates, no retry or cache relaxation. This is a candidate configuration, not proven capacity or a deployment change. Regenerate and commit the dependency lock before pushing; pip-audit must qualify the new graph. Gunicorn pin 27.0.1 is the candidate, not a declaration of security.
+
+Recovery compares CHECK constraints by PostgreSQL reparsing their definitions on temporary tables with identical column types. All other snapshot comparisons remain strict; validation state is retained. Reparse mismatch still fails the run. Additional rollback-only positive/negative database probes cover the four affected constraints; these are representative behavior checks, not proof of arbitrary expression equivalence. No actual database constraint is modified. Restore API, role, session, media, and append-only tests remain required. No real database or backup touched.
