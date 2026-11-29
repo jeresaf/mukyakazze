@@ -11,3 +11,31 @@ export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
   if(data?.csrf_token)token=data.csrf_token;
   return data as T;
 }
+
+export type MagazineBinding={expected_version:number;fingerprint:string;decision_id:string};
+export type MagazineFormat='bundle'|'html';
+const sha256Pattern=/^[0-9a-f]{64}$/;
+
+// All bytes must match the server's digest and the previewed snapshot before
+// exposing an attachment to the user. A digest is not publishing authority.
+export async function magazineDownload(path:string,binding:MagazineBinding,format:MagazineFormat,expectedSnapshot:string,signal?:AbortSignal):Promise<{blob:Blob;digest:string}>{
+  if(!globalThis.crypto?.subtle)throw new Error('A secure HTTPS or localhost session is required for verified downloads.');
+  const response=await fetch('/api/v1/admin/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{'Content-Type':'application/json','X-CSRFToken':token,'Accept':'application/json'},body:JSON.stringify({...binding,format})});
+  if(!response.ok){await response.body?.cancel();throw new Error(response.status===409?'Approval or content changed, or export limits were exceeded. Refresh approval before retrying.':`Magazine download refused (${response.status}).`);}
+  const mime=format==='bundle'?'application/zip':'text/html';
+  const digest=response.headers.get(format==='bundle'?'X-Bundle-SHA256':'X-HTML-SHA256')??'';
+  const snapshot=response.headers.get('X-Snapshot-SHA256');
+  const limit=(format==='bundle'?74:32)*1024*1024;
+  const length=response.headers.get('Content-Length');
+  if(response.headers.get('Content-Type')?.split(';')[0]!==mime||!sha256Pattern.test(digest)||!sha256Pattern.test(expectedSnapshot)||snapshot!==expectedSnapshot||!response.body||(length!==null&&(!/^\d+$/.test(length)||Number(length)>limit))){await response.body?.cancel();throw new Error('Magazine response does not match the approved preview.');}
+  const reader=response.body.getReader();
+  const chunks:Uint8Array<ArrayBuffer>[]=[];let total=0;
+  try{
+    while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>limit)throw new Error('Magazine download exceeds the size limit.');chunks.push(new Uint8Array(value));}
+    if(!total)throw new Error('Empty magazine download.');
+    const blob=new Blob(chunks,{type:mime});
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
+    if(hash!==digest)throw new Error('Magazine download integrity check failed.');
+    return {blob,digest};
+  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+}

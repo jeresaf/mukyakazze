@@ -1,6 +1,7 @@
 """Authenticated internal compilation/export; never grants publication authority."""
 from django.db import transaction
-from django.http import FileResponse
+from django.http import FileResponse, HttpResponse
+from hashlib import sha256
 from rest_framework import permissions, serializers
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import JSONParser
@@ -12,7 +13,11 @@ from catalog.models import MediaAsset
 from .bundle_contract import build_bundle
 from .compilation import asset_descriptor, compile_snapshot
 from .models import Issue
+from .layout import read_bundle, render_html
 from .snapshot_contract import SnapshotConflict
+
+
+MAX_HTML_MEDIA_BYTES = 16 * 1024 * 1024
 
 
 class CompilationAccess(permissions.BasePermission):
@@ -26,7 +31,7 @@ class CompilationInput(StrictSerializer):
     expected_version = serializers.IntegerField(min_value=1)
     fingerprint = serializers.RegexField(r'^[0-9a-f]{64}$')
     decision_id = serializers.UUIDField()
-    format = serializers.ChoiceField(choices=['snapshot', 'bundle'], default='snapshot')
+    format = serializers.ChoiceField(choices=['snapshot', 'bundle', 'html'], default='snapshot')
 
 
 def load_asset(descriptor):
@@ -53,7 +58,24 @@ class MagazineCompilation(APIView):
             compiled = compile_snapshot(actor=request.user, issue_id=pk, **values)
             if output_format == 'snapshot':
                 return Response(compiled, headers={'Cache-Control': 'private, no-store'})
+            # HTML is an internal attachment, not an executable same-origin page.
+            # Keep synchronous preview substantially below the full bundle limit.
+            if output_format == 'html' and sum(x['size_bytes'] for x in compiled['snapshot']['media']) > MAX_HTML_MEDIA_BYTES:
+                raise SnapshotConflict('HTML preview exceeds 16 MiB media limit; use the offline bundle exporter.')
             file, digest = build_bundle(compiled, load_asset)
+            if output_format == 'html':
+                with file:
+                    verified, assets = read_bundle(file, digest)
+                    html = render_html(verified, assets)
+                issue = verified['snapshot']['issue']
+                response = HttpResponse(html, content_type='text/html; charset=utf-8')
+                response['Content-Disposition'] = f'attachment; filename="mukyakazze-{issue["number"]}-v{issue["version"]}-internal.html"'
+                response['Cache-Control'] = 'private, no-store'
+                response['X-Snapshot-SHA256'] = verified['sha256']
+                response['X-HTML-SHA256'] = sha256(html).hexdigest()
+                response['Content-Security-Policy'] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                response['X-Content-Type-Options'] = 'nosniff'
+                return response
         except Issue.DoesNotExist:
             raise NotFound('Issue not found.')
         except SnapshotConflict as exc:

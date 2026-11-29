@@ -62,6 +62,16 @@ def test_authenticated_bundle_matches_snapshot_and_frozen_media(approved):
     assert b'UNVERIFIED EDITORIAL TEASERS' in html
     assert b'PRIVATE_SOURCE_SENTINEL' not in html
     assert html.count(b'data:image/png;base64,') == 2
+    response = write(client, token, 'post', path, request_data(state, format='html'))
+    assert response.status_code == 200 and not response.streaming
+    assert response.content == html
+    assert response['Content-Type'].startswith('text/html')
+    assert 'attachment' in response['Content-Disposition'] and 'internal.html' in response['Content-Disposition']
+    assert response['X-Snapshot-SHA256'] == snapshot['sha256']
+    assert response['X-HTML-SHA256'] == sha256(html).hexdigest()
+    assert 'no-store' in response['Cache-Control']
+    assert 'sandbox' in response['Content-Security-Policy']
+    assert response['X-Content-Type-Options'] == 'nosniff'
     with ZipFile(BytesIO(payloads[0])) as archive:
         assert json.loads(archive.read('snapshot.json')) == snapshot
         manifest = json.loads(archive.read('manifest.json'))
@@ -103,3 +113,19 @@ def test_bundle_requires_csrf_and_exact_binding(approved):
     assert write(client, token, 'post', path, request_data(state, format='pdf')).status_code == 400
     assert write(client, token, 'post', path, request_data(state, path='/tmp/file')).status_code == 400
     assert write(client, token, 'post', BASE+'issues/00000000-0000-0000-0000-000000000000/compile/', body).status_code == 404
+
+
+def test_html_preview_bound_and_corrupt_media(approved, monkeypatch):
+    editor, _, issue_id, state, _, cover = approved
+    client, token = login(editor)
+    path = BASE+f'issues/{issue_id}/compile/'
+    body = request_data(state, format='html')
+    with monkeypatch.context() as m:
+        m.setattr('editorial.bundle_api.MAX_HTML_MEDIA_BYTES', 1)
+        m.setattr('editorial.bundle_api.build_bundle', lambda *args: pytest.fail('Unexpected media read'))
+        assert write(client, token, 'post', path, body).status_code == 409
+    original = bytes(MediaAsset.objects.get(pk=cover).content)
+    MediaAsset.objects.filter(pk=cover).update(content=b'x'*len(original))
+    assert write(client, token, 'post', path, body).status_code == 409
+    MediaAsset.objects.filter(pk=cover).update(content=original, is_active=False, version=2)
+    assert write(client, token, 'post', path, body).status_code == 409
