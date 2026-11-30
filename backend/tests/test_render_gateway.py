@@ -4,6 +4,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import os
+from time import monotonic
 from threading import Barrier
 from uuid import UUID, uuid4
 from zipfile import ZipFile
@@ -21,7 +22,8 @@ from editorial.models import Issue, RenderArtifact, RenderJob
 from editorial.render_jobs import (RenderCapacity, State, authorize_execution, bind_bundle, claim_job,
                                    complete_job, fail_job, submit_job)
 from editorial.render_storage import attempt_path
-from editorial.render_worker import expire, process_next, recover
+from editorial.render_worker import process_next, recover
+from editorial.custody import change_lifecycle
 from test_editorial import BASE, PASSWORD, occurrences, review_action, staff, write  # noqa: F401
 from test_magazine_compilation import approved  # noqa: F401
 
@@ -269,10 +271,11 @@ def test_verified_downloads_owner_only_staleness_and_expiry(approved, storage):
     assert AuditEvent.objects.filter(action='render_job_artifact_retrieved', target_id=job.pk).count() == 1
     Issue.objects.filter(pk=issue_id).update(version=F('version') + 1)
     assert owner.get(path + 'artifacts/magazine.pdf/').status_code == 409
-    expire(job.pk)
+    change_lifecycle(job.pk, approver, operation='withdraw', revision=job.custody.revision,
+                     request_id=uuid4(), reason='Synthetic withdrawal')
     assert owner.get(path).json()['state'] == State.EXPIRED
     assert owner.get(path + 'artifacts/magazine.pdf/').status_code == 404
-    assert not attempt_path(job).exists()
+    assert attempt_path(job).exists()  # withdrawal preserves bytes for controlled deletion
 
 
 @pytest.mark.parametrize('tamper', ['wrong-snapshot', 'changed-pdf', 'wrong-type', 'symlink', 'traversal', 'incomplete'])
@@ -374,7 +377,9 @@ def test_gateway_real_isolated_render(approved, storage, overflow):
         assert accepted.status_code == 200, accepted.content
         state = accepted.json()
     client, job = submit((editor, approver, issue_id, state, *rest))
+    started = monotonic()
     assert process_next(storage, RUNNER, REAL_IMAGE) == job.pk
+    render_seconds = monotonic() - started
     job.refresh_from_db()
     path = job_url(issue_id) + f'{job.pk}/'
     if overflow:
@@ -383,6 +388,11 @@ def test_gateway_real_isolated_render(approved, storage, overflow):
     else:
         assert job.state == State.SUCCEEDED, job.failure
         assert 5 <= job.page_count <= 60
+        started = monotonic()
+        delivered = 0
         for name, prefix in [('magazine.pdf', b'%PDF-'), ('page-01.png', b'\x89PNG'), ('caption.txt', b'INTERNAL EDITORIAL PREVIEW')]:
             response, data = read_artifact(client, path + f'artifacts/{name}/')
             assert data.startswith(prefix) and response['X-Artifact-SHA256'] == sha256(data).hexdigest()
+            delivered += len(data)
+        print(f'Synthetic custody fixture: {job.page_count} pages rendered in {render_seconds:.2f}s. '
+              f'Three verified downloads delivered {delivered} bytes in {monotonic() - started:.2f}s.')

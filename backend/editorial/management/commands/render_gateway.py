@@ -7,19 +7,18 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections
 
 from editorial.models import RenderJob
-from editorial.render_worker import RUNNER, expire, process_next, recover, worker_root
+from editorial.render_worker import RUNNER, process_next, recover, worker_root
 
 
 class Command(BaseCommand):
-    help = 'Run, reconcile or expire internal rendering jobs on the dedicated Linux dispatcher.'
+    help = 'Run or reconcile internal rendering jobs on the dedicated Linux dispatcher.'
 
     def add_arguments(self, parser):
         actions = parser.add_subparsers(dest='action', required=True)
         run = actions.add_parser('run')
         run.add_argument('--watch', action='store_true', help='Poll when the queue is empty.')
         run.add_argument('--image-id', required=True)
-        for action in ('recover', 'expire'):
-            actions.add_parser(action).add_argument('job_id', type=UUID)
+        actions.add_parser('recover').add_argument('job_id', type=UUID)
 
     def handle(self, *args, **options):
         if os.name != 'posix' or os.getuid() == 0:
@@ -27,9 +26,6 @@ class Command(BaseCommand):
         os.umask(0o027)
         try:
             action = options['action']
-            if action == 'expire':
-                expire(options['job_id'])
-                return
             runner = os.getenv('MUK_RENDER_RUNNER', '')
             if not RUNNER.fullmatch(runner):
                 raise CommandError('Set the dedicated dispatcher identity in MUK_RENDER_RUNNER.')

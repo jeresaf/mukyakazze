@@ -19,6 +19,8 @@ from django.test import Client, override_settings
 
 READ = set('accounts_user accounts_user_groups accounts_user_user_permissions accounts_auditevent accounts_loginbucket auth_group auth_group_permissions auth_permission django_content_type django_migrations django_session catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence events_price events_verification events_eventattachment editorial_issue editorial_issueevent editorial_comingup editorial_renderjob editorial_renderartifact'.split())
 MUTABLE = set('accounts_user accounts_loginbucket catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence editorial_issue editorial_renderjob'.split())
+READ.update({'editorial_artifactversion', 'editorial_artifactreference'})
+MUTABLE.add('editorial_artifactversion')
 REPLACE = set('django_session events_price editorial_issueevent'.split())
 REINSERT = set('accounts_user_groups events_eventattachment editorial_comingup'.split())
 APPEND = {'accounts_auditevent', 'events_verification', 'editorial_renderartifact'}
@@ -62,6 +64,8 @@ for statement in (
     'DELETE FROM editorial_renderjob WHERE false',
     'UPDATE editorial_renderartifact SET name=name WHERE false',
     'DELETE FROM editorial_renderartifact WHERE false',
+    'DELETE FROM editorial_artifactversion WHERE false',
+    'DELETE FROM editorial_artifactreference WHERE false',
     'TRUNCATE accounts_auditevent',
     'ALTER TABLE events_verification DISABLE TRIGGER ALL',
     'CREATE TABLE public.privilege_probe (id integer)',
@@ -138,4 +142,4 @@ with override_settings(RENDER_ARTIFACT_ROOT='/fixture-only/no-artifacts'):
     assert fail_job(render.pk, render.attempt, 'RENDER_FAILED')
     assert c.get(issue_path + f'render-jobs/{render.pk}/').json()['state'] == 'FAILED'
 assert test_editorial.write(c, token, 'post', base+'auth/logout/', {}).status_code == 204
-print('Runtime ACL inventory, 15 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')
+print('Runtime ACL inventory, 17 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')

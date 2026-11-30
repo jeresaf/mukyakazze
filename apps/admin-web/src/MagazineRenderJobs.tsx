@@ -77,6 +77,9 @@ export function MagazineRenderJobs({path,binding,busy,task,saveFile}:Props){
       return <article key={job.id} className="space-y-2 border-b pb-2">
         <p><strong>{labels[job.state]}</strong> · Revision {job.issue_version} · <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time></p>
         {job.failure_message&&<p>{job.failure_message}</p>}
+        {job.custody&&<p>{job.custody.state==='AVAILABLE'?(job.custody.expired?'Downloads expired':'Files retained'):job.custody.state.replaceAll('_',' ').toLowerCase()}
+          {job.custody.expires_at&&<> · Expiry <time dateTime={job.custody.expires_at}>{new Date(job.custody.expires_at).toLocaleString()}</time></>}
+          {job.custody.held&&' · Retention hold'}</p>}
         {job.state==='SUCCEEDED'&&<p>{job.page_count} pages{!current&&' · Check the current approval to enable available downloads.'}</p>}
         {current&&job.artifacts.length>0&&<div className="flex flex-wrap gap-2">{job.artifacts.map(file=><button key={file.name} type="button" disabled={busy} onClick={()=>download(job,file)}>Download {file.name}</button>)}</div>}
       </article>;

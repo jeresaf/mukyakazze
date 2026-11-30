@@ -12,8 +12,9 @@ from accounts.services import audit
 from .bundle_api import load_asset
 from .bundle_contract import build_bundle
 from .compilation import compile_snapshot
+from .custody import custody_lock, version_for
 from .models import RenderArtifact, RenderJob
-from .render_storage import RenderIntegrityError
+from .render_storage import RenderIntegrityError, import_artifacts
 from .snapshot_contract import SnapshotConflict
 
 State = RenderJob.State
@@ -141,9 +142,22 @@ def complete_job(job_id, attempt, manifest_sha256, page_count, artifacts):
     job.state, job.finished_at = State.SUCCEEDED, timezone.now()
     job.manifest_sha256, job.page_count = manifest_sha256, page_count
     job.save(update_fields=['state', 'finished_at', 'manifest_sha256', 'page_count'])
+    version = version_for(job)
+    version.save(force_insert=True)
     record(job, 'succeeded', artifact_count=len(artifacts), bundle_sha256=job.bundle_sha256,
-           manifest_sha256=manifest_sha256)
+           manifest_sha256=manifest_sha256, custody_sha256=version.manifest_sha256)
     return True
+
+
+@transaction.atomic
+def register_outputs(job_id, attempt, output):
+    custody_lock()
+    job = lock_attempt(job_id, attempt)
+    if job is None or not job.bundle_sha256:
+        return False
+    # The storage rename and database commit are deliberately ordered. An
+    # interrupted commit leaves an unregistered attempt, never a downloadable one.
+    return complete_job(job_id, attempt, *import_artifacts(job, output))
 
 
 @transaction.atomic
@@ -162,16 +176,3 @@ def flag_interruption(job_id, attempt):
     job = lock_attempt(job_id, attempt)
     if job:
         record(job, 'recovery_required', failure='CONTAINER_OWNERSHIP_UNCERTAIN')
-
-
-@transaction.atomic
-def expire_job(job_id):
-    job = RenderJob.objects.select_for_update().get(pk=job_id)
-    if job.state == State.EXPIRED:
-        return job
-    if job.state != State.SUCCEEDED:
-        raise ValueError('Only completed artifacts can be expired.')
-    job.state = State.EXPIRED
-    job.save(update_fields=['state'])
-    record(job, 'expired')
-    return job

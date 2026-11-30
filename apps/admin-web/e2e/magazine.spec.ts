@@ -23,6 +23,10 @@ type Mode='ok'|'bad-hash'|'stale';
 async function setup(page:Page){
  let state='DRAFT', mode:Mode='ok', requests=0;
  let jobState:'QUEUED'|'RUNNING'|'SUCCEEDED'|null=null;
+ let custodyState:'AVAILABLE'|'WITHDRAWN'|'DELETE_PENDING'='AVAILABLE',held=false,lifecycleRevision=1;
+ const custody=()=>({job_id:renderId,version_id:'00000000-0000-4000-8000-000000000104',issue_version:3,state:custodyState,
+  expires_at:'2026-12-11T08:00:00Z',expired:true,held,revision:lifecycleRevision,bytes:1234,count:7,
+  delete_blockers:custodyState==='AVAILABLE'?['Withdraw downloads first.']:held?['An active retention hold protects these files.']:[]});
  const job=()=>({id:renderId,issue_version:3,decision_id:decision,fingerprint,snapshot_sha256:snapshotHash,
   state:jobState,created_at:'2026-12-10T08:00:00Z',failure_message:'',page_count:jobState==='SUCCEEDED'?5:null,
   artifacts:jobState==='SUCCEEDED'?Object.entries(renderFiles).map(([name,file])=>({name,mime:file.mime,size:file.bytes.length,sha256:digest(file.bytes)})):[]});
@@ -33,8 +37,20 @@ async function setup(page:Page){
  await page.getByRole('button',{name:'Sign in'}).click();
  expect((await login).status(),'Real staff login HTTP status').toBe(200);
  await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+ await page.route('**/api/v1/admin/artifact-custody/usage/',route=>route.fulfill({json:{stored_bytes:1234,free_bytes:10000,limit_bytes:10000,orphan_count:0,missing_count:0}}));
  await page.route('**/api/v1/admin/issues/**',async route=>{
   const path=new URL(route.request().url()).pathname;
+  if(path.endsWith('/artifact-custody/'))return route.fulfill({json:{count:1,next:null,previous:null,results:[custody()]}});
+  if(path.endsWith(`/render-jobs/${renderId}/custody/`)){
+   expect(route.request().method()).toBe('POST');expect(route.request().headers()['x-csrftoken']).toBeTruthy();
+   const body=route.request().postDataJSON();expect(body).toMatchObject({revision:lifecycleRevision,confirmed:true,
+    reason:'Synthetic policy review',request_id:expect.stringMatching(/^[0-9a-f-]{36}$/)});
+   if(body.operation==='hold')held=true;
+   if(body.operation==='release')held=false;
+   if(body.operation==='withdraw')custodyState='WITHDRAWN';
+   if(body.operation==='schedule_delete')custodyState='DELETE_PENDING';
+   lifecycleRevision++;return route.fulfill({json:custody()});
+  }
   if(path.endsWith('/render-jobs/')){
    if(route.request().method()==='POST'){
     expect(route.request().headers()['x-csrftoken']).toBeTruthy();
@@ -137,4 +153,28 @@ test('render request polls through completion and verifies private PDF, PNG and 
  fixture.mode('stale');await jobs.getByRole('button',{name:'Download magazine.pdf'}).click();
  await expect(jobs.getByRole('alert')).toContainText('Approval changed');
  expect(unexpected).toBe(0);
+});
+
+test('custody lifecycle requires an impact preview and explicit confirmation',async({page})=>{
+ await setup(page);
+ const custody=page.getByRole('region',{name:'Artifact custody'});
+ await custody.getByRole('button',{name:'Check storage usage'}).click();
+ await expect(custody.getByText(/bytes stored/)).toContainText('1,234');
+ await custody.getByRole('button',{name:'Show custody records'}).click();
+ const form=custody.getByRole('form',{name:'Confirm custody operation'});
+ async function apply(label:string){
+  await custody.getByRole('button',{name:label,exact:true}).click();
+  await expect(form.getByText(/affects 7 files/)).toBeVisible();
+  await expect(form.getByRole('button',{name:'Confirm operation'})).toBeDisabled();
+  await form.getByLabel('Reason').fill('Synthetic policy review');
+  await form.getByRole('button',{name:'Confirm operation'}).click();
+  await expect(form).toBeHidden();
+ }
+ await apply('Place retention hold');
+ await expect(custody.getByText(/7 files.*Held/)).toBeVisible();
+ await apply('Withdraw downloads');
+ await expect(custody.getByText('An active retention hold protects these files.')).toBeVisible();
+ await apply('Release retention hold');
+ await apply('Request physical deletion');
+ await expect(custody.getByText('delete pending',{exact:true})).toBeVisible();
 });

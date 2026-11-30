@@ -1,0 +1,7 @@
+# Optional systemd drop-in after private mount, quota and restore qualification.
+[Service]
+ExecStart=
+ExecStart=/opt/mukyakazze/.venv/bin/python /opt/mukyakazze/scripts/backup-encrypted.py backup-custody
+Environment=MUK_RENDER_ARTIFACT_ROOT=/run/muk-render-custody
+ReadOnlyPaths=/run/muk-render-custody
+SupplementaryGroups=muk-artifact-reader

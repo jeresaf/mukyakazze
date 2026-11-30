@@ -132,3 +132,40 @@ class RenderArtifact(models.Model):
             models.UniqueConstraint(fields=['job', 'name'], name='render_artifact_name_unique'),
             models.CheckConstraint(condition=Q(size__gt=0), name='render_artifact_nonempty'),
         ]
+
+
+class ArtifactVersion(models.Model):
+    class State(models.TextChoices):
+        AVAILABLE = 'AVAILABLE'
+        WITHDRAWN = 'WITHDRAWN'
+        DELETE_PENDING = 'DELETE_PENDING'
+        DELETING = 'DELETING'
+        DELETED = 'DELETED'
+
+    id = models.UUIDField(primary_key=True, editable=False)  # render attempt UUID
+    job = models.OneToOneField(RenderJob, on_delete=models.PROTECT, related_name='custody')
+    manifest = models.JSONField()
+    manifest_sha256 = models.CharField(max_length=64)
+    size = models.PositiveBigIntegerField()
+    registered_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.AVAILABLE)
+    held = models.BooleanField(default=False)
+    revision = models.PositiveIntegerField(default=1)
+    withdrawn_at = models.DateTimeField(null=True)
+    deleted_at = models.DateTimeField(null=True)
+    deletion_token = models.UUIDField(null=True, unique=True)
+
+    class Meta:
+        permissions = [('manage_artifact_custody', 'Manage private artifact custody')]
+        indexes = [models.Index(fields=['state', 'expires_at'], name='custody_expiry_idx')]
+        constraints = [models.CheckConstraint(condition=Q(size__gt=0), name='custody_version_nonempty')]
+
+
+class ArtifactReference(models.Model):
+    version = models.ForeignKey(ArtifactVersion, on_delete=models.PROTECT, related_name='references')
+    purpose = models.CharField(max_length=64)
+    reference_id = models.UUIDField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['version', 'purpose', 'reference_id'], name='custody_reference_unique')]

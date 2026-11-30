@@ -1,6 +1,8 @@
 """Private POSIX artifact custody. No client-controlled filesystem paths."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import errno
 from hashlib import sha256
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,10 @@ MAX_OUTPUT = 256 * CHUNK
 DIGEST = re.compile(r'[0-9a-f]{64}')
 PAGE_NAME = re.compile(r'page-(?:0[1-9]|[1-5][0-9]|60)\.png')
 INVENTORY = {'magazine.html', 'magazine.pdf', 'caption.txt', 'geometry.json'}
+HEX_ID = re.compile(r'[0-9a-f]{32}')
+PARTIAL = re.compile(r'\.([0-9a-f]{32})\.partial')
+RESTORE_MARKER = '.restore-pending'
+MAX_ATTEMPTS_SCAN = 4096
 
 
 class RenderIntegrityError(ValueError):
@@ -44,6 +50,147 @@ def artifact_root():
 
 def attempt_path(job):
     return artifact_root() / job.pk.hex / job.attempt.hex
+
+
+class PosixCustody:
+    """Storage interface keyed only by server-generated job and attempt UUIDs."""
+
+    def __init__(self, root=None):
+        self.root = root if root is not None else artifact_root()
+
+    def assert_ready(self):
+        with open_directory(self.root) as root:
+            require(not exists(root, RESTORE_MARKER), 'Custody is awaiting restore verification.')
+
+    @contextmanager
+    def open_version(self, job, attempt, *, exclusive=False):
+        import fcntl
+
+        with open_directory(self.root, job.hex, attempt.hex) as directory:
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(directory, mode | fcntl.LOCK_NB)
+            yield CustodyFiles(directory)
+
+    @contextmanager
+    def stage_version(self, job, attempt, *, restoring=False):
+        if not restoring:
+            self.assert_ready()
+        pending = f'.{attempt.hex}.partial'
+        with open_directory(self.root) as root:
+            try:
+                os.mkdir(job.hex, 0o750, dir_fd=root)
+                os.fsync(root)
+            except FileExistsError:
+                pass
+        with open_directory(self.root, job.hex) as parent:
+            require(not exists(parent, attempt.hex), 'Custody version already exists.')
+            os.mkdir(pending, 0o750, dir_fd=parent)
+            os.fsync(parent)
+            with open_directory(self.root, job.hex, pending) as target:
+                yield CustodyFiles(target)
+                os.fsync(target)
+            require(not exists(parent, attempt.hex), 'Custody version already exists.')
+            os.rename(pending, attempt.hex, src_dir_fd=parent, dst_dir_fd=parent)
+            os.fsync(parent)
+
+    def remove(self, job, attempt, *, partial=False):
+        import fcntl
+
+        leaf = f'.{attempt.hex}.partial' if partial else attempt.hex
+        with ExitStack() as directories:
+            try:
+                parent = directories.enter_context(open_directory(self.root, job.hex))
+                directory = directories.enter_context(open_directory(self.root, job.hex, leaf))
+            except FileNotFoundError:
+                if not self.root.is_dir():
+                    raise
+            else:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                names = bounded_names(directory, 62)
+                for name in names:
+                    require(artifact_mime(name) is not None, 'Unexpected custody member.')
+                    inode = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    require(stat.S_ISREG(inode.st_mode) and inode.st_nlink == 1, 'Unsafe custody member.')
+                for name in names:
+                    os.unlink(name, dir_fd=directory)
+                os.fsync(directory)
+                os.rmdir(leaf, dir_fd=parent)
+                os.fsync(parent)
+        with open_directory(self.root) as root:
+            try:
+                os.rmdir(job.hex, dir_fd=root)
+                os.fsync(root)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+                    raise
+
+    def inventory(self, *, restoring=False):
+        """Bounded physical usage, including interrupted writes and orphans."""
+        if not restoring:
+            self.assert_ready()
+        entries = []
+        with open_directory(self.root) as root:
+            space = os.fstatvfs(root)
+            for job in bounded_names(root, MAX_ATTEMPTS_SCAN + 1):
+                if job == RESTORE_MARKER and restoring:
+                    continue
+                require(HEX_ID.fullmatch(job), 'Unexpected custody directory.')
+                with open_directory(self.root, job) as parent:
+                    for leaf in bounded_names(parent, MAX_ATTEMPTS_SCAN):
+                        partial = PARTIAL.fullmatch(leaf)
+                        require((partial or HEX_ID.fullmatch(leaf)) and len(entries) < MAX_ATTEMPTS_SCAN,
+                                'Custody inventory exceeds bounds or contains an unexpected entry.')
+                        with open_directory(self.root, job, leaf) as directory:
+                            size = 0
+                            for name in bounded_names(directory, 62):
+                                file = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                                require(artifact_mime(name) and stat.S_ISREG(file.st_mode) and file.st_nlink == 1,
+                                        'Unexpected custody member.')
+                                size += file.st_size
+                        entries.append((job, partial[1] if partial else leaf, bool(partial), size))
+        return entries, space.f_bavail * space.f_frsize
+
+    def ensure_capacity(self, size):
+        entries, free = self.inventory()
+        require(sum(row[3] for row in entries) + size <= settings.CUSTODY_CAPACITY_BYTES and size + CHUNK <= free,
+                'Custody capacity is exhausted.')
+
+
+class CustodyFiles:
+    def __init__(self, directory):
+        self.directory = directory
+
+    def names(self):
+        return bounded_names(self.directory, 62)
+
+    def read(self, name, size):
+        require(artifact_mime(name), 'Invalid custody filename.')
+        return open_regular(self.directory, name, size)
+
+    @contextmanager
+    def write(self, name):
+        require(artifact_mime(name), 'Invalid custody filename.')
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=self.directory)
+        with os.fdopen(fd, 'w+b') as output:
+            yield output
+            output.flush()
+            os.fchmod(output.fileno(), 0o440)
+            os.fsync(output.fileno())
+
+
+def bounded_names(directory, limit):
+    with os.scandir(directory) as listing:
+        names = [entry.name for entry in islice(listing, limit + 1)]
+    require(len(names) <= limit, 'Custody inventory exceeds bounds.')
+    return sorted(names)
+
+
+def exists(directory, name):
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        return False
 
 
 @contextmanager
@@ -116,17 +263,8 @@ def verify_type(source, name):
 
 def import_artifacts(job, output):
     """Verify every manifest entry; copy only downloadable files into custody."""
-    root = artifact_root()
-    with open_directory(root) as root_fd:
-        try:
-            os.mkdir(job.pk.hex, 0o750, dir_fd=root_fd)
-            os.fsync(root_fd)
-        except FileExistsError:
-            pass
-    with open_directory(root, job.pk.hex) as job_fd:
-        os.mkdir(job.attempt.hex, 0o750, dir_fd=job_fd)
-        os.fsync(job_fd)
-    with open_directory(output) as output_fd, open_directory(root, job.pk.hex, job.attempt.hex) as target:
+    storage = PosixCustody()
+    with open_directory(output) as output_fd:
         with open_regular(output_fd, 'manifest.json', 128 * 1024) as source:
             raw = source.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024, 'Export manifest exceeds size limit.')
@@ -143,41 +281,43 @@ def import_artifacts(job, output):
         require(isinstance(entries, list) and len(entries) == len(names)
                 and all(isinstance(entry, dict) and isinstance(entry.get('path'), str) for entry in entries)
                 and {entry['path'] for entry in entries} == names
-                and set(os.listdir(output_fd)) == names | {'manifest.json'}, 'Invalid output inventory.')
-        artifacts = []
-        remaining = MAX_OUTPUT
-        for entry in entries:
-            name, size, digest = entry['path'], entry.get('size_bytes'), entry.get('sha256')
-            require(type(size) is int and 0 < size <= remaining
-                    and isinstance(digest, str) and DIGEST.fullmatch(digest), 'Invalid artifact metadata.')
-            mime = artifact_mime(name)
-            with open_regular(output_fd, name, size) as source:
-                if mime:
-                    fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=target)
-                    with os.fdopen(fd, 'w+b') as copy:
-                        actual = copy_digest(source, size, copy)
-                        verify_type(copy, name)
-                        os.fchmod(copy.fileno(), 0o440)
-                        os.fsync(copy.fileno())
-                    artifacts.append({'name': name, 'mime': mime, 'size': size, 'sha256': digest})
-                else:
-                    actual = copy_digest(source, size)
-                    verify_type(source, name)
-                require(actual == (size, digest), 'Artifact bytes did not match the manifest.')
-            remaining -= size
-        os.fsync(target)
+                and set(bounded_names(output_fd, 65)) == names | {'manifest.json'}, 'Invalid output inventory.')
+        sizes = [entry.get('size_bytes') for entry in entries]
+        require(all(type(size) is int and size > 0 for size in sizes) and sum(sizes) <= MAX_OUTPUT,
+                'Invalid total output size.')
+        storage.ensure_capacity(sum(entry['size_bytes'] for entry in entries if artifact_mime(entry['path'])))
+        with storage.stage_version(job.pk, job.attempt) as target:
+            artifacts = copy_exports(output_fd, target, entries)
     return sha256(raw).hexdigest(), pages, artifacts
 
 
-def verified_download(job, artifact):
+def copy_exports(output_fd, target, entries):
+    artifacts = []
+    for entry in entries:
+        name, size, digest = entry['path'], entry['size_bytes'], entry.get('sha256')
+        require(isinstance(digest, str) and DIGEST.fullmatch(digest), 'Invalid artifact metadata.')
+        mime = artifact_mime(name)
+        with open_regular(output_fd, name, size) as source:
+            if mime:
+                with target.write(name) as copy:
+                    actual = copy_digest(source, size, copy)
+                    verify_type(copy, name)
+                artifacts.append({'name': name, 'mime': mime, 'size': size, 'sha256': digest})
+            else:
+                actual = copy_digest(source, size)
+                verify_type(source, name)
+            require(actual == (size, digest), 'Artifact bytes did not match the manifest.')
+    return artifacts
+
+
+def verified_download(version, artifact):
     require(artifact_mime(artifact.name) == artifact.mime and 0 < artifact.size <= MAX_OUTPUT,
             'Invalid stored artifact metadata.')
     copy = SpooledTemporaryFile(max_size=CHUNK, mode='w+b')
     try:
-        with open_directory(artifact_root(), job.pk.hex, job.attempt.hex) as directory:
-            with open_regular(directory, artifact.name, artifact.size) as source:
-                require(copy_digest(source, artifact.size, copy) == (artifact.size, artifact.sha256),
-                        'Stored artifact integrity mismatch.')
+        with version.read(artifact.name, artifact.size) as source:
+            require(copy_digest(source, artifact.size, copy) == (artifact.size, artifact.sha256),
+                    'Stored artifact integrity mismatch.')
         copy.seek(0)
         return copy
     except BaseException:

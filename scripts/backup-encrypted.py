@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -79,14 +80,30 @@ def transfer(source, destination, *, immutable=False):
     run([*args, str(source), str(destination)], stdout=subprocess.DEVNULL)
 
 
-def create_backup(prefix, database, recipient):
+def encrypt_custody(database, recipient, path):
+    manage = Path(__file__).resolve().parents[1] / 'backend' / 'manage.py'
+    source = path.parent / 'private-recovery.tar'
+    env = {**os.environ, 'POSTGRES_DB': database}
+    for source_key, dest_key in (('PGHOST', 'POSTGRES_HOST'), ('PGPORT', 'POSTGRES_PORT'),
+                                 ('PGUSER', 'POSTGRES_USER'), ('PGPASSWORD', 'POSTGRES_PASSWORD')):
+        if source_key in env:
+            env[dest_key] = env[source_key]
+    env.setdefault('DJANGO_SECRET_KEY', uuid.uuid4().hex + uuid.uuid4().hex)
+    env.setdefault('POSTGRES_PASSWORD', '')  # libpq can use the dedicated PGPASSFILE
+    run([sys.executable, str(manage), 'artifact_custody', 'pack', str(source)], env=env, stdout=subprocess.DEVNULL)
+    with source.open('rb') as data, path.open('xb') as output:
+        run(['age','--encrypt','--recipient',recipient], stdin=data, stdout=output)
+    require(path.stat().st_size > 0, 'Empty encrypted backup')
+
+
+def create_backup(prefix, database, recipient, *, encrypt=None):
     require(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,62}', database or ''), 'Set explicit PGDATABASE name')
     require(re.fullmatch(r'age1[0-9a-z]{58}', recipient or ''), 'Set native age public recipient')
     backup_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix='muk-encrypted-') as directory:
         root = Path(directory)
         encrypted, manifest, check = (root / name for name in ('dump.age','manifest.json','readback.age'))
-        encrypt_dump(database, recipient, encrypted)
+        (encrypt or encrypt_dump)(database, recipient, encrypted)
         evidence = manifest_for(backup_id, encrypted)
         manifest.write_text(json.dumps(evidence, sort_keys=True)+'\n', encoding='utf-8')
         target = f'{prefix}/{backup_id}'
@@ -128,6 +145,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('backup')
+    commands.add_parser('backup-custody')
     fetch = commands.add_parser('fetch'); fetch.add_argument('backup_id'); fetch.add_argument('destination', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
@@ -135,6 +153,8 @@ def main():
         prefix = remote_prefix(os.getenv('MUK_BACKUP_REMOTE'))
         if args.command == 'backup':
             result = create_backup(prefix, os.getenv('PGDATABASE'), os.getenv('MUK_BACKUP_RECIPIENT'))
+        elif args.command == 'backup-custody':
+            result = create_backup(prefix, os.getenv('PGDATABASE'), os.getenv('MUK_BACKUP_RECIPIENT'), encrypt=encrypt_custody)
         else:
             result = fetch_backup(prefix, args.backup_id, args.destination)
         print(json.dumps(result, sort_keys=True))

@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,magazineDownload,type MagazineBinding,type MagazineFormat} from './api';
 import {MagazineRenderJobs} from './MagazineRenderJobs';
+import {MagazineCustody} from './MagazineCustody';
 
 type Approval={version:number;state:string;ready:boolean;fingerprint:string;decision_id:string|null};
 type Pick={occurrence_id:string;rank:number|null;title:string;why_go:string;editorial_date:string;venue:{name:string};curator_playing:boolean;paid_feature:boolean};
@@ -12,7 +13,7 @@ function saveFile(blob:Blob,filename:string){
  document.body.appendChild(link);try{link.click();}finally{link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),30000);}
 }
 
-export function IssueMagazine({id,number,version,canManage,onBusyChange}:{id:string;number:number;version:number;canManage:boolean;onBusyChange:(value:boolean)=>void}){
+export function IssueMagazine({id,number,version,canManage,canManageCustody,onBusyChange}:{id:string;number:number;version:number;canManage:boolean;canManageCustody:boolean;onBusyChange:(value:boolean)=>void}){
  const [approval,setApproval]=useState<Approval|null>(null),[preview,setPreview]=useState<Snapshot|null>(null),[receipt,setReceipt]=useState<Receipt|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const active=useRef<AbortController|null>(null);
  const path=`issues/${id}/`;
@@ -53,5 +54,6 @@ export function IssueMagazine({id,number,version,canManage,onBusyChange}:{id:str
  <p>Open the downloaded HTML locally to see the magazine layout. Use a rendering job to qualify fixed-page fit and generate PDF, PNG and caption files.</p></div>}
  {receipt&&<div className="space-y-2"><h3>Bundle integrity receipt</h3><p className="break-all">{receipt.filename} · SHA-256: <code>{receipt.sha256}</code></p><button type="button" disabled={busy} onClick={()=>saveFile(new Blob([JSON.stringify({...receipt,purpose:'INTERNAL_EDITORIAL_PREVIEW'},null,2)+'\n'],{type:'application/json'}),receipt.filename+'.receipt.json')}>Download integrity receipt</button><p>Retain the ZIP and receipt in protected custody. A previously downloaded copy is not revoked by changes to the issue.</p></div>}
  {canManage&&<MagazineRenderJobs key={id} path={path+'render-jobs/'} binding={binding} busy={busy} task={task} saveFile={saveFile}/>}
+ {canManageCustody&&<MagazineCustody path={path} busy={busy} task={task}/>}
  </section>;
 }

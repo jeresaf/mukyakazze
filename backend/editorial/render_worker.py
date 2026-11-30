@@ -8,14 +8,16 @@ import shutil
 import subprocess
 
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.utils import timezone
 
 from isolated_renderer import IMAGE_ID, reconcile_container, render_container
-from .models import RenderJob
-from .render_jobs import (State, authorize_execution, bind_bundle, claim_job, complete_job,
-                          expire_job, fail_job, flag_interruption, prepare_bundle)
-from .render_storage import (MAX_BUNDLE, RenderIntegrityError, artifact_root, attempt_path,
-                             copy_digest, import_artifacts, open_directory, open_regular, require)
+from .custody import custody_lock
+from .models import ArtifactVersion, RenderJob
+from .render_jobs import (State, authorize_execution, bind_bundle, claim_job, fail_job,
+                          flag_interruption, prepare_bundle, register_outputs)
+from .render_storage import (MAX_BUNDLE, PosixCustody, RenderIntegrityError, artifact_root,
+                             copy_digest, open_directory, open_regular, require)
 from .snapshot_contract import SnapshotConflict
 
 RUNNER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}')
@@ -54,13 +56,15 @@ def remove_tree(path):
         pass
 
 
-def remove_custody(job):
-    folder = attempt_path(job)
-    remove_tree(folder)
-    try:
-        folder.parent.rmdir()
-    except FileNotFoundError:
-        pass
+@transaction.atomic
+def remove_failed_custody(job):
+    custody_lock()
+    if (RenderJob.objects.filter(pk=job.pk, attempt=job.attempt, state=State.FAILED).exists()
+            and not ArtifactVersion.objects.filter(pk=job.attempt).exists()):
+        storage = PosixCustody()
+        storage.assert_ready()
+        storage.remove(job.pk, job.attempt, partial=True)
+        storage.remove(job.pk, job.attempt)
 
 
 def container_name(job):
@@ -114,10 +118,12 @@ def process_next(root, runner, image, *, launch=render_container):
                 failure = 'RENDER_FAILED'
             else:
                 try:
-                    manifest, pages, artifacts = import_artifacts(job, output / 'artifacts')
+                    registered = register_outputs(job.pk, job.attempt, output / 'artifacts')
+                except SnapshotConflict:
+                    raise
                 except (OSError, ValueError, RecursionError) as exc:
                     raise RenderIntegrityError('Generated artifact verification failed.') from exc
-                if complete_job(job.pk, job.attempt, manifest, pages, artifacts):
+                if registered:
                     remove_tree(scratch)
                 return job.pk
         except (SnapshotConflict, PermissionDenied):
@@ -127,7 +133,7 @@ def process_next(root, runner, image, *, launch=render_container):
         # Remove attempt files only after the database confirms failure. A
         # lost completion response must leave any committed artifact untouched.
         if fail_job(job.pk, job.attempt, failure):
-            remove_custody(job)
+            remove_failed_custody(job)
             remove_tree(scratch)
     return job.pk
 
@@ -141,11 +147,6 @@ def recover(root, runner, job_id, *, reconcile=reconcile_container):
         reconcile(container_name(job), job.image_id)
         if not fail_job(job_id, job.attempt, 'INTERRUPTED', recovered=True):
             return False
-        remove_custody(job)
+        remove_failed_custody(job)
         remove_tree(scratch)
         return True
-
-
-def expire(job_id):
-    job = expire_job(job_id)
-    remove_custody(job)
