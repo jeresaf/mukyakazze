@@ -6,7 +6,10 @@ root="${RUNNER_TEMP:?}/muk-06g"
 mkdir "$root"
 mkdir "$root"/{archive,custody,scratch,evidence}
 chmod 750 "$root/custody"
-git archive HEAD | tar -x -C "$root/archive"
+# Keep the parent private while preserving readable source modes in the build
+# context. Docker copies these files to an image that runs as UID 10001.
+(umask 022; git archive HEAD | tar -x -C "$root/archive")
+test -r "$root/archive/backend/manage.py"
 git archive HEAD | docker build -f deploy/renderer/Dockerfile -t muk-06g-renderer -
 export MUK_06G_IMAGE=$(docker image inspect --format '{{.Id}}' muk-06g-renderer)
 export COMPOSE_PROJECT_NAME=muk-06g-ci
