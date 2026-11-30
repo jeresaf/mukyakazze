@@ -9,6 +9,7 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: mukyakazze-ci-e2e
       E2E_EMAIL: e2e@example.test
+      E2E_MAGAZINE_EMAIL: magazine-e2e@example.test
       E2E_BASE_URL: http://localhost:8080
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +56,12 @@ jobs:
           done
           echo 'Application did not become ready' >&2
           exit 1
-      - name: Provision disposable test administrator
+      - name: Provision disposable browser test administrators
         shell: bash
         run: |
           export DJANGO_SUPERUSER_PASSWORD="$E2E_PASSWORD"
           docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD backend python manage.py createsuperuser --noinput --email "$E2E_EMAIL"
+          docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD backend python manage.py createsuperuser --noinput --email "$E2E_MAGAZINE_EMAIL"
       - name: Install frontend dependencies
         working-directory: apps/admin-web
         run: npm ci --no-audit --no-fund

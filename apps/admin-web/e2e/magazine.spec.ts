@@ -31,7 +31,7 @@ async function setup(page:Page){
   state:jobState,created_at:'2026-12-10T08:00:00Z',failure_message:'',page_count:jobState==='SUCCEEDED'?5:null,
   artifacts:jobState==='SUCCEEDED'?Object.entries(renderFiles).map(([name,file])=>({name,mime:file.mime,size:file.bytes.length,sha256:digest(file.bytes)})):[]});
  // Finish real authentication before installing any synthetic issue routes.
- const email=process.env.E2E_EMAIL,password=process.env.E2E_PASSWORD;if(!email||!password)throw Error('Set isolated E2E credentials');
+ const email=process.env.E2E_MAGAZINE_EMAIL||process.env.E2E_EMAIL,password=process.env.E2E_PASSWORD;if(!email||!password)throw Error('Set isolated E2E credentials');
  await page.goto('/');await page.getByLabel('Email address').fill(email);await page.getByLabel('Password').fill(password);
  const login=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/admin/auth/login/'&&r.request().method()==='POST');
  await page.getByRole('button',{name:'Sign in'}).click();

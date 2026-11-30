@@ -3,7 +3,11 @@ import {test,expect} from '@playwright/test';
 async function login(page:import('@playwright/test').Page){
  const email=process.env.E2E_EMAIL,password=process.env.E2E_PASSWORD;
  if(!email||!password)throw Error('Set isolated E2E administrator credentials');
- await page.goto('/');await page.getByLabel('Email address').fill(email);await page.getByLabel('Password').fill(password);await page.getByRole('button',{name:'Sign in'}).click();await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+ await page.goto('/');await page.getByLabel('Email address').fill(email);await page.getByLabel('Password').fill(password);
+ const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/admin/auth/login/'&&r.request().method()==='POST');
+ await page.getByRole('button',{name:'Sign in'}).click();
+ expect((await response).status(),'Real staff login HTTP status').toBe(200);
+ await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
 }
 test('grouped navigation and new event shortcut',async({page})=>{
  await login(page);const nav=page.getByRole('navigation',{name:'Admin navigation'});await nav.getByRole('button',{name:'Data collection',exact:true}).click();await expect(nav.getByRole('button',{name:'Events',exact:true})).toBeHidden();await nav.getByRole('button',{name:'Data collection',exact:true}).click();await expect(nav.getByRole('button',{name:'Events',exact:true})).toBeVisible();await page.getByRole('button',{name:/^New event/ }).click();await expect(page.getByRole('heading',{name:'Register event draft'})).toBeVisible();
