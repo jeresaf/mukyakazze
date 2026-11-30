@@ -79,7 +79,14 @@ def verify(root):
         assert version.issue_version == job.issue_version == expected['revision']
         assert job.snapshot_sha256 == expected['snapshot'] and job.image_id == os.environ['MUK_06G_IMAGE']
         assert version.manifest_sha256 == expected['manifest'] == custody.manifest_sha256
-        assert job.state == RenderJob.State.SUCCEEDED and job.purpose == RenderJob.Purpose.PUBLICATION
+        assert job.purpose == RenderJob.Purpose.PUBLICATION
+        assert AuditEvent.objects.filter(action='render_job_succeeded', target_id=job.pk).count() == 1
+        if version.pk == old.pk:
+            assert job.state == RenderJob.State.EXPIRED and custody.state == custody.State.WITHDRAWN and custody.held
+            assert AuditEvent.objects.filter(action='render_job_custody_withdraw', target_id=job.pk,
+                                             actor_id=actors['admin']).count() == 1
+        else:
+            assert job.state == RenderJob.State.SUCCEEDED and custody.state == custody.State.AVAILABLE
         assert ArtifactReference.objects.filter(purpose='magazine_publication', version=custody, reference_id=version.pk).count() == 1
         assert str(version.decision.actor_id) == actors['approver']
         decisions = dict(version.decisions.values_list('action', 'actor_id'))
@@ -96,7 +103,8 @@ def verify(root):
                                                     action='stream_started', details__sha256=digest).count() == 1
         assert version.recipients.filter(recipient_id=actors['recipient']).count() == 1
         evidence.append({'revision': version.issue_version, 'pages': job.page_count, 'manifest': custody.manifest_sha256,
-                         'bytes': custody.size, 'files': expected['downloads'], 'decisions': sorted(decisions)})
+                         'bytes': custody.size, 'files': expected['downloads'], 'decisions': sorted(decisions),
+                         'job_state': job.state, 'custody_state': custody.state, 'publication_state': version.state})
     assert AuditEvent.objects.filter(action='magazine_supersede', target_id=old.pk).count() == 1
     (root / 'acceptance.json').write_text(json.dumps({'commit': os.environ.get('GITHUB_SHA'),
         'renderer_image': os.environ['MUK_06G_IMAGE'], 'verified_occurrences': 11, 'editions': evidence,
