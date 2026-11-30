@@ -203,15 +203,26 @@ test('committed workbook to corrected, independently released magazine through i
     const menu=recipient.page.getByRole('button',{name:'Menu',exact:true});
     if(await menu.isVisible()) await menu.press('Enter');
     await nav(recipient.page,'Received editions').press('Enter');
-    await recipient.page.getByRole('button',{name:'Check received editions'}).press('Enter');
+    const check=recipient.page.getByRole('button',{name:'Check received editions'});
+    await expect(check).toBeEnabled();
+    const listing=recipient.page.waitForResponse(res=>new URL(res.url()).pathname===receiptPath,{timeout:10_000});
+    await check.press('Enter');
+    expect((await listing).status()).toBe(200);
+    const receipt=recipient.page.getByRole('article').filter({
+      has:recipient.page.getByRole('heading',{name:'Issue '+number+' · Revision '+binding.expected_version,exact:true}),
+    });
+    await expect(receipt).toBeVisible();
     await expect.poll(()=>recipient.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     const downloads:Record<string,string>={};
     for(const name of ['magazine.pdf','page-01.png']){
-      const pending=recipient.page.waitForEvent('download');
-      const response=recipient.page.waitForResponse(res=>res.url().endsWith('/artifacts/'+name+'/'));
-      await recipient.page.getByRole('button',{name:'Download '+name,exact:true}).press('Enter');
-      expect((await response).headers()['cache-control']).toBe('private, no-store');
-      const downloaded=await pending;
+      const download=receipt.getByRole('button',{name:'Download '+name,exact:true});
+      await expect(download).toBeEnabled();
+      const [downloaded,response]=await Promise.all([
+        recipient.page.waitForEvent('download',{timeout:15_000}),
+        recipient.page.waitForResponse(res=>res.url().endsWith(downloadPath+name+'/'),{timeout:10_000}),
+        download.press('Enter'),
+      ]);
+      expect(response.headers()['cache-control']).toBe('private, no-store');
       const dest=join(root,binding.expected_version+'-'+name);
       await downloaded.saveAs(dest);
       const bytes=await readFile(dest);
