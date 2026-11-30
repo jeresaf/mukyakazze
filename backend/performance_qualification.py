@@ -113,9 +113,10 @@ class BrowserlessClient:
             connection.request(method, path if path.startswith('/api/v1/magazine-receipts/') else BASE + path,
                                body=body, headers=headers)
             response = connection.getresponse()
+            first_byte = (time.perf_counter() - started) * 1000
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
-            record_request(self.diagnostics, method, path, elapsed, response)
+            record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte)
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     cookie = SimpleCookie(); cookie.load(value)

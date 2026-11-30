@@ -140,7 +140,9 @@ def run_endurance(fleet, root, fixture, publisher, report):
     for client in fleet:
         client.diagnostics.clear()
     samples = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'compile', 'publication_download')}
-    recipient_indexes = {client.user_id: i for i, client in enumerate(fleet[:4])}
+    # The first four accounts used their rolling rate allowance in the burst.
+    # Give the corrected edition to four other members of the same cohort.
+    recipients = {client.user_id for client in fleet[4:8]}
     indexes = {client.user_id: i for i, client in enumerate(fleet)}
     routes = {}
     expected_downloads = 0
@@ -152,7 +154,7 @@ def run_endurance(fleet, root, fixture, publisher, report):
             approved = corrected(fixture)
             job, path, edition, _ = publish(approved, root, publisher, real=True)
             files = list(job.artifacts.exclude(name='caption.txt').order_by('size').values('name', 'sha256', 'size'))
-            receipts = {key: grant_to(path, publisher, User.objects.get(pk=key))['id'] for key in recipient_indexes}
+            receipts = {key: grant_to(path, publisher, User.objects.get(pk=key))['id'] for key in recipients}
             timings = {'deployment_seconds': round(monotonic() - tick, 3),
                        'queue_seconds': (job.started_at - job.created_at).total_seconds(),
                        'render_and_registration_seconds': (job.finished_at - job.started_at).total_seconds()}
@@ -178,7 +180,8 @@ def run_endurance(fleet, root, fixture, publisher, report):
             record = files[-1 if wave % 4 else 0]
             url = f'{RECEIPTS}{routes[client.user_id]}/artifacts/{record["name"]}/'
             status, elapsed, raw = client.request('GET', url)
-            require(status == 200 and len(raw) == record['size'] and sha256(raw).hexdigest() == record['sha256'],
+            require(status == 200, f'Endurance download returned HTTP {status}')
+            require(len(raw) == record['size'] and sha256(raw).hexdigest() == record['sha256'],
                     'Endurance download integrity failure')
         elif index % 12 == 0:
             label = 'create'

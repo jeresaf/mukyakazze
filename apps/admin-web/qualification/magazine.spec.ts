@@ -15,7 +15,7 @@ async function body<T>(response:APIResponse,status=200):Promise<T>{
   return await response.json();
 }
 async function actor(browser:Browser,role:string){
-  const context=await browser.newContext({baseURL:'http://localhost:8085',viewport:{width:980,height:820}});
+  const context=await browser.newContext({baseURL:'http://127.0.0.1:8080',viewport:{width:980,height:820}});
   const page=await context.newPage();
   await page.goto('/');
   await page.getByLabel('Email address').fill(role+'@magazine.example.test');

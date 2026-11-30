@@ -1,8 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from hashlib import sha256
+from io import BytesIO
+import json
 import os
 from threading import Barrier
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -14,7 +17,7 @@ from django.utils import timezone
 from accounts.models import User
 from editorial.custody import CustodyConflict, change_lifecycle
 from editorial.models import ArtifactReference, DistributionEvent, Issue, PublicationVersion, RenderJob
-from editorial.publication import PublicationConflict, State, change_recipient, quarantine_restored_publications, transition
+from editorial.publication import MAX_FILE_BYTES, PublicationConflict, State, change_recipient, quarantine_restored_publications, transition
 from editorial.render_storage import attempt_path
 from editorial.render_worker import process_next
 from test_editorial import BASE, occurrences, review_action, staff, write  # noqa: F401
@@ -346,6 +349,63 @@ def test_competing_authorizations_and_grants_commit_once(approved, storage):
     race(grant)
     assert version.decisions.filter(action='authorize').count() == 1
     assert version.recipients.count() == DistributionEvent.objects.filter(action='grant', grant__version=version).count() == 1
+
+
+@pytest.mark.skipif(not REAL_IMAGE, reason='large transfer fixture runs in the isolated gateway workflow')
+@pytest.mark.parametrize('extra_bytes', [0, 1])
+def test_publication_exact_file_limit_and_one_byte_over(approved, storage, extra_bytes):
+    from PIL import Image
+
+    editor, _, issue_id, editorial, *_ = approved
+    client, token = credentials(editor)
+    path = collection(issue_id)
+    job_id = checked(write(client, token, 'post', path + 'renders/', binding(editorial)), 202)['id']
+    target_size = MAX_FILE_BYTES + extra_bytes
+    pdf = BytesIO()
+    Image.new('RGB', (64, 64), 'white').save(pdf, 'PDF')
+    head, tail = pdf.getvalue().rsplit(b'startxref', 1)
+    tail = b'startxref' + tail
+
+    def launch(*args, **kwargs):
+        fixture_renderer(*args, **kwargs)
+        destination = args[2] / 'artifacts'
+        manifest = destination / 'manifest.json'
+        description = json.loads(manifest.read_text())
+        digest = sha256()
+        with (destination / 'magazine.pdf').open('wb') as stream:
+            stream.write(head)
+            digest.update(head)
+            remaining = target_size - len(head) - len(tail)
+            while remaining:
+                chunk_size = min(remaining, 4096)
+                block = b'%' + b' ' * (chunk_size - 2) + b'\n' if chunk_size > 1 else b'\n'
+                stream.write(block)
+                digest.update(block)
+                remaining -= chunk_size
+            stream.write(tail)
+            digest.update(tail)
+        next(file for file in description['files'] if file['path'] == 'magazine.pdf').update(
+            size_bytes=target_size, sha256=digest.hexdigest())
+        manifest.write_text(json.dumps(description))
+
+    assert str(process_next(storage, RUNNER, IMAGE, launch=launch)) == job_id
+    job = RenderJob.objects.get(pk=job_id)
+    registered = write(client, token, 'post', path, confirmation(custody_id=str(job.attempt)))
+    if extra_bytes:
+        assert registered.status_code == 409 and not PublicationVersion.objects.filter(custody_id=job.attempt).exists()
+        return
+    version = path + checked(registered, 201)['id'] + '/'
+    checked(write(client, token, 'post', version, confirmation(action='request', evidence=EVIDENCE)))
+    publisher = staff('Publisher')
+    reviewer, csrf, _ = publisher
+    checked(write(reviewer, csrf, 'post', version, confirmation(action='authorize')))
+    checked(write(reviewer, csrf, 'post', version, confirmation(action='release')))
+    recipient, _, account = staff('Collector')
+    grant = grant_to(version, publisher, account)
+    started = monotonic()
+    _, content = read_artifact(recipient, attachment(grant))
+    assert len(content) == target_size and sha256(content).hexdigest() == job.artifacts.get(name='magazine.pdf').sha256
+    print(f'Synthetic exact-cap publication verified {target_size} bytes in {monotonic() - started:.3f}s')
 
 
 @pytest.mark.skipif(not REAL_IMAGE, reason='requires the isolated Chromium renderer image')

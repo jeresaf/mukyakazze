@@ -65,7 +65,7 @@ def request_label(method, path):
         target, 'publication_download' if target.startswith('/api/v1/magazine-receipts/') else 'other')
 
 
-def record_request(observations, method, path, elapsed, response):
+def record_request(observations, method, path, elapsed, response, *, first_byte):
     values = {}
     for key in ('wsgi-ms', 'sql-ms', 'sql-count', 'connect-ms', 'opened'):
         value = response.getheader('X-Fixture-' + key)
@@ -73,6 +73,9 @@ def record_request(observations, method, path, elapsed, response):
             return
         values[key] = float(value)
     values['wall-ms'] = elapsed
+    values['first-byte-ms'] = first_byte
+    values['body-read-ms'] = max(0, elapsed - first_byte)
+    values['before-headers-outside-wsgi-ms'] = max(0, first_byte - values['wsgi-ms'])
     values['outside-wsgi-ms'] = max(0, elapsed - values['wsgi-ms'])
     for key, value in values.items():
         observations[request_label(method, path)][key].append(value)
@@ -86,9 +89,14 @@ def request_evidence(clients):
         for label, metrics in client.diagnostics.items():
             for name, data in metrics.items():
                 values[label][name].extend(data)
-    return {label: {name: summarize([(200, sample) for sample in samples])['p95_ms'] for name, samples in metrics.items()}
-            | {'new_connections': sum(metrics['opened']), 'requests_observed': len(metrics['wall-ms'])}
-            for label, metrics in values.items()}
+    evidence = {}
+    for label, metrics in values.items():
+        tail = sorted(range(len(metrics['wall-ms'])), key=metrics['wall-ms'].__getitem__, reverse=True)[:5]
+        evidence[label] = {name: summarize([(200, sample) for sample in samples])['p95_ms']
+                           for name, samples in metrics.items()}
+        evidence[label].update(new_connections=sum(metrics['opened']), requests_observed=len(metrics['wall-ms']),
+                               slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()} for i in tail])
+    return evidence
 
 
 def system_counters():

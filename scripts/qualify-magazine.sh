@@ -37,13 +37,26 @@ services:
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: '5432'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready/', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
   admin:
-    ports: !override ['127.0.0.1:8085:80']
+    depends_on:
+      backend:
+        condition: service_healthy
 EOF
-compose=(docker compose --project-directory "$compose_root" -f "$compose_root/compose.yaml"
+compose=(docker compose --project-directory "$compose_root" --env-file "$compose_root/.env" -f "$compose_root/compose.yaml"
          -f "$compose_root/compose.render-gateway.yaml" -f "$root/qualification.yaml")
 dispatcher=''
 cleanup() {
+    local result=$?
+    if ((result != 0)); then
+        "${compose[@]}" ps -a || true
+        "${compose[@]}" logs --no-color --tail 35 backend admin || true
+        if [[ -f $root/dispatcher.log ]]; then tail -n 35 "$root/dispatcher.log"; fi
+    fi
     if [[ -n $dispatcher ]]; then
         kill "$dispatcher" 2>/dev/null || true
         wait "$dispatcher" 2>/dev/null || true
@@ -52,11 +65,12 @@ cleanup() {
 }
 trap cleanup EXIT
 "${compose[@]}" up --build -d
-for attempt in $(seq 1 100); do
-    if curl --fail --silent --max-time 3 http://localhost:8085/health/ready/ >/dev/null; then break; fi
+echo "Admin browser port: $( "${compose[@]}" port admin 80 )"
+for attempt in $(seq 1 25); do
+    if curl --noproxy '*' --fail --silent --max-time 3 http://127.0.0.1:8080/health/ready/ >/dev/null; then break; fi
     sleep 2
 done
-curl --fail --silent --max-time 3 http://localhost:8085/health/ready/ >/dev/null
+curl --noproxy '*' --fail --silent --show-error --max-time 3 http://127.0.0.1:8080/health/ready/ >/dev/null
 web=$("${compose[@]}" ps -q backend)
 test "$(docker inspect --format '{{.HostConfig.Privileged}} {{range .Mounts}}{{if eq .Destination "/run/muk-render-artifacts"}}{{.RW}}{{end}}{{end}}' "$web")" = 'false false'
 "${compose[@]}" exec -T backend sh -ec 'test ! -e /var/run/docker.sock && ! command -v docker && test ! -w /run/muk-render-artifacts'
