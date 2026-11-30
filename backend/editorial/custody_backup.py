@@ -12,8 +12,11 @@ from time import monotonic
 from uuid import UUID
 
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.db import connection, transaction
 
+from accounts.models import AuditEvent
+from accounts.services import audit
 from .custody import Lifecycle, custody_lock, expected_inventory, verify_version
 from .models import ArtifactVersion, RenderJob
 from .render_storage import (CHUNK, MAX_ATTEMPTS_SCAN, MAX_OUTPUT, RESTORE_MARKER, PosixCustody, artifact_mime,
@@ -217,6 +220,18 @@ def verify_recovery(storage, index):
     verify_storage(storage, rows, restoring=True)
 
 
+def activate_recovery(storage, root, index, digest):
+    with transaction.atomic(durable=True):
+        custody_lock()
+        verify_recovery(storage, index)
+        # Preserve job session-generation bindings, but require a fresh login.
+        Session.objects.all().delete()
+        if not AuditEvent.objects.filter(action='artifact_custody_restored', details__manifest_sha256=digest).exists():
+            audit(None, 'artifact_custody_restored', manifest_sha256=digest, versions=len(index['versions']))
+    os.unlink(RESTORE_MARKER, dir_fd=root)
+    os.fsync(root)
+
+
 def restore(source, *, restore_dump=restore_database):
     isolated_target()
     require(not connection.introspection.table_names(), 'Restore requires an empty database.')
@@ -251,9 +266,7 @@ def restore(source, *, restore_dump=restore_database):
                     and not any(padding),
                     'Unexpected data after the recovery inventory.')
             restore_dump(database)
-        verify_recovery(storage, index)
-        os.unlink(RESTORE_MARKER, dir_fd=root)
-        os.fsync(root)
+        activate_recovery(storage, root, index, digest)
     return {'versions': len(index['versions']), 'manifest_sha256': digest}
 
 
@@ -264,7 +277,5 @@ def verify_restored(source):
         index, digest, _ = read_index(archive)
         with open_regular(root, RESTORE_MARKER, 64) as marker:
             require(marker.read() == digest.encode('ascii'), 'Recovery identity differs from the pending restore.')
-        verify_recovery(storage, index)
-        os.unlink(RESTORE_MARKER, dir_fd=root)
-        os.fsync(root)
+        activate_recovery(storage, root, index, digest)
     return {'versions': len(index['versions']), 'manifest_sha256': digest}

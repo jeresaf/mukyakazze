@@ -269,6 +269,8 @@ def test_interruption_after_restore_keeps_downloads_quarantined(approved, storag
     path = job_url(job.issue_id) + f'{job.pk}/artifacts/magazine.pdf/'
     assert owner.get(path).status_code == 409 and (target / RESTORE_MARKER).is_file()
     assert verify_restored(archive)['versions'] == 1
+    assert owner.get(path).status_code == 403
+    owner, _ = credentials(approved[0])
     assert read_artifact(owner, path)[1] == PDF
 
 
@@ -344,7 +346,7 @@ def test_concurrent_hold_and_withdraw_require_current_revision(approved, storage
 @pytest.mark.skipif(os.getenv('MUK_CUSTODY_REAL_BACKUP') != '1', reason='requires isolated PostgreSQL clients, age and rclone')
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, settings, monkeypatch):
-    _, job = render(approved, storage)
+    original_session, job = render(approved, storage)
     version = job.custody
     fixture = storage / 'backup'
     fixture.mkdir(mode=0o700)
@@ -381,6 +383,7 @@ def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, set
         assert restored.manifest == version.manifest and restored.job_id == job.pk
         owner, _ = credentials(restored.job.requested_by)
         path = job_url(job.issue_id) + f'{job.pk}/artifacts/magazine.pdf/'
+        assert original_session.get(path).status_code == 403
         assert read_artifact(owner, path)[1] == PDF
         outsider, _ = credentials(approved[1])
         assert outsider.get(path).status_code == 404
