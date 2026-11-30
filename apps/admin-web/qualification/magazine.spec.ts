@@ -1,5 +1,5 @@
 import {expect,test,type Browser,type Page,type APIResponse} from '@playwright/test';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
@@ -14,19 +14,66 @@ async function body<T>(response:APIResponse,status=200):Promise<T>{
   expect(response.status()).toBe(status);
   return await response.json();
 }
-async function actor(browser:Browser,role:string){
+function authenticatorCode(seed:string,step:number){
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits=[...seed].map(character=>alphabet.indexOf(character).toString(2).padStart(5,'0')).join('');
+  const key=Buffer.from(bits.match(/.{8}/g)!.map(octet=>Number.parseInt(octet,2)));
+  const counter=Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const mac=createHmac('sha1',key).update(counter).digest();
+  return String((mac.readUInt32BE(mac[19]&15)&0x7fffffff)%1_000_000).padStart(6,'0');
+}
+
+async function actor(browser:Browser,role:string,authorization?:string){
   const context=await browser.newContext({baseURL:'http://127.0.0.1:8080',viewport:{width:980,height:820}});
   const page=await context.newPage();
+  const password=process.env.MUK_06G_PASSWORD!;
+  let seed='', lastStep=-1;
+  const freshCode=()=>{
+    lastStep=Math.max(Math.floor(Date.now()/30000),lastStep+1);
+    return authenticatorCode(seed,lastStep);
+  };
+  const passwordSignIn=async()=>{
+    await page.getByLabel('Email address').fill(role+'@magazine.example.test');
+    await page.getByLabel('Password',{exact:true}).fill(password);
+    await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  };
   await page.goto('/');
-  await page.getByLabel('Email address').fill(role+'@magazine.example.test');
-  await page.getByLabel('Password').fill(process.env.MUK_06G_PASSWORD!);
-  await page.getByRole('button',{name:'Sign in',exact:true}).click();
+  await passwordSignIn();
+  if(authorization){
+    await page.getByLabel('Enrollment authorization').fill(authorization);
+    await page.getByRole('button',{name:'Set up authenticator',exact:true}).click();
+    seed=(await page.getByLabel('Authenticator setup key').textContent())!.trim();
+    await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
+    await page.getByRole('button',{name:'Verify and save',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Save your recovery codes'})).toBeVisible();
+    await expect(page.locator('main li')).toHaveCount(8);
+    await page.getByRole('button',{name:'Done',exact:true}).click();
+  }
   await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
-  const {csrf_token}=await body<{csrf_token:string}>(await page.request.get(base+'auth/session/'));
-  const headers={'X-CSRFToken':csrf_token};
+  if(role==='approver'){
+    await page.getByRole('button',{name:'Sign out',exact:true}).click();
+    await passwordSignIn();
+    await expect(page.getByRole('button',{name:'Verify and sign in',exact:true})).toBeVisible();
+    expect((await page.request.get(base+'issues/')).status()).toBe(403);
+    await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
+    await page.getByRole('button',{name:'Verify and sign in',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Overview',exact:true})).toBeVisible();
+  }
+  const session=()=>page.request.get(base+'auth/session/').then(res=>body<{csrf_token:string;user:unknown;security:{step_up:boolean}}>(res));
+  const headers={'X-CSRFToken':(await session()).csrf_token};
   return {
     page,
     get:(url:string)=>page.request.get(url),
+    stepUp:async()=>{
+      if((await session()).security.step_up)return;
+      await nav(page,'Account security').click();
+      await page.getByLabel('Password',{exact:true}).fill(password);
+      await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
+      await page.getByRole('button',{name:'Verify',exact:true}).click();
+      await expect(page.getByText('Verification active.',{exact:true})).toBeVisible();
+      headers['X-CSRFToken']=(await session()).csrf_token;
+    },
     send:(method:string,url:string,data:unknown)=>page.request.fetch(url,{method,data,headers}),
     upload:(url:string,multipart:Record<string,string|{name:string;mimeType:string;buffer:Buffer}>)=>
       page.request.post(url,{multipart,headers}),
@@ -62,8 +109,10 @@ async function magazine(page:Page,number:number){
 
 test('committed workbook to corrected, independently released magazine through isolated renderer',async({browser})=>{
   const fixtures=JSON.parse(await readFile(join(root,'fixture.json'),'utf8'));
-  const admin=await actor(browser,'admin'), editor=await actor(browser,'editor'), approver=await actor(browser,'approver');
-  const publisher=await actor(browser,'publisher'), recipient=await actor(browser,'recipient'), outsider=await actor(browser,'outsider');
+  const auth=JSON.parse(await readFile(process.env.MUK_06G_MFA_FIXTURES!,'utf8')) as Record<string,string>;
+  const admin=await actor(browser,'admin',auth.admin), editor=await actor(browser,'editor',auth.editor);
+  const approver=await actor(browser,'approver',auth.approver), publisher=await actor(browser,'publisher',auth.publisher);
+  const recipient=await actor(browser,'recipient'), outsider=await actor(browser,'outsider');
   const city=(await body<{results:{id:string;name:string}[]}>(await admin.get(base+'cities/'))).results.find(row=>row.name==='Kampala')!;
   const area=await body<Row>(await admin.send('POST',base+'areas/',{name:'06G Market',city_id:city.id}),201);
   await body<Row>(await admin.send('POST',base+'venues/',{name:'06G Assembly Hall',area_id:area.id}),201);
@@ -188,6 +237,11 @@ test('committed workbook to corrected, independently released magazine through i
     expect((await publisher.get(base+'issues/'+randomUUID()+'/publications/'+version.id+'/')).status()).toBe(404);
     const readiness=await body<{current_approval:boolean}>(await publisher.get(path+'readiness/'));
     expect(readiness.current_approval).toBe(true);
+    if(!pass){
+      const denied=await body<{code:string}>(await publisher.send('POST',path,op('authorize')),403);
+      expect(denied.code).toBe('step_up_required');
+    }
+    await publisher.stepUp();
     const authorized=await body<{state:string}>(await publisher.send('POST',path,op('authorize')));
     expect(authorized.state).toBe('AUTHORIZED');
     expect((await recipient.get(receiptPath)).status()).toBe(200);
@@ -241,11 +295,21 @@ test('committed workbook to corrected, independently released magazine through i
   expect(custody).toHaveLength(2);
   const prior=custody.find(row=>row.job_id===editions[0].job);
   const custodyUrl=issue+'render-jobs/'+prior.job_id+'/custody/';
-  const hold=await body<{revision:number}>(await admin.send('POST',custodyUrl,
-    {operation:'hold',revision:prior.revision,request_id:randomUUID(),reason,confirmed:true}));
+  const holdInput={operation:'hold',revision:prior.revision,request_id:randomUUID(),reason,confirmed:true};
+  const denied=await body<{code:string}>(await admin.send('POST',custodyUrl,holdInput),403);
+  expect(denied.code).toBe('step_up_required');
+  const outsiderPath=base+'users/'+fixtures.actors.outsider+'/';
+  const outsiderVersion=(await body<{session_version:number}>(await admin.get(outsiderPath))).session_version;
+  const promotion={expected_version:outsiderVersion,roles:['Collector']};
+  expect((await body<{code:string}>(await admin.send('PATCH',outsiderPath,promotion),403)).code).toBe('step_up_required');
+  await admin.stepUp();
+  expect((await publisher.send('POST',custodyUrl,holdInput)).status()).toBe(403);
+  const hold=await body<{revision:number}>(await admin.send('POST',custodyUrl,holdInput));
   const withdrawn=await body<{revision:number}>(await admin.send('POST',custodyUrl,
     {operation:'withdraw',revision:hold.revision,request_id:randomUUID(),reason,confirmed:true}));
   expect((await admin.send('POST',custodyUrl,{operation:'schedule_delete',revision:withdrawn.revision,
     request_id:randomUUID(),reason,confirmed:true})).status()).toBe(409);
+  await body(await admin.send('PATCH',outsiderPath,promotion));
+  expect((await body<{user:unknown}>(await outsider.get(base+'auth/session/'))).user).toBeNull();
   await writeFile(join(root,'browser.json'),JSON.stringify({issue:record.id,editions}));
 });

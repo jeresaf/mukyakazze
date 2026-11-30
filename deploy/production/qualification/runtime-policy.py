@@ -2,9 +2,11 @@
 import os
 import sys
 from functools import partial
+from unittest.mock import patch
 from uuid import uuid4
 
 import django
+import pyotp
 
 if (os.environ.get('MUK_PRIVILEGE_FIXTURE') != '1' or
         os.environ.get('POSTGRES_DB') != 'muk_prod_fixture' or
@@ -21,6 +23,8 @@ READ = set('accounts_user accounts_user_groups accounts_user_user_permissions ac
 MUTABLE = set('accounts_user accounts_loginbucket catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence editorial_issue editorial_renderjob'.split())
 READ.update({'editorial_artifactversion', 'editorial_artifactreference'})
 MUTABLE.add('editorial_artifactversion')
+READ.update({'accounts_accountsecurity', 'accounts_accountrecovery'})
+MUTABLE.update({'accounts_accountsecurity', 'accounts_accountrecovery'})
 READ.update({'editorial_magazinepublication', 'editorial_publicationversion', 'editorial_publicationdecision',
              'editorial_publicationrecipient', 'editorial_distributionevent'})
 MUTABLE.update({'editorial_publicationversion', 'editorial_publicationrecipient'})
@@ -63,6 +67,8 @@ for statement in (
     'DELETE FROM events_verification WHERE false',
     'DELETE FROM events_occurrence WHERE false',
     'DELETE FROM accounts_user WHERE false',
+    'DELETE FROM accounts_accountsecurity WHERE false',
+    'DELETE FROM accounts_accountrecovery WHERE false',
     'UPDATE auth_permission SET codename=codename WHERE false',
     'DELETE FROM django_migrations WHERE false',
     'DELETE FROM editorial_renderjob WHERE false',
@@ -94,7 +100,10 @@ for statement in (
 sys.path.insert(0, '/app/tests')
 import test_editorial
 import test_weekly_acceptance
-from accounts.models import User
+from django.contrib.auth.models import Group
+from django.utils import timezone
+from accounts.models import AccountSecurity, User
+from accounts.strong_auth import authorize_enrollment
 from editorial.models import Issue
 from editorial.render_jobs import claim_job, fail_job
 
@@ -102,15 +111,53 @@ assert not User.objects.exists(), 'Fixture must start without users'
 secure_client = partial(Client, HTTP_HOST=os.environ['MUK_ADMIN_HOST'],
                         HTTP_X_FORWARDED_PROTO='https',
                         HTTP_REFERER='https://'+os.environ['MUK_ADMIN_HOST']+'/')
-test_editorial.Client = secure_client
+base = test_editorial.BASE
+password = test_editorial.PASSWORD
+seeds = {}
+
+
+def fixture_staff(role):
+    user = User.objects.create_user(role.lower()+'@example.test', password)
+    user.groups.add(Group.objects.get(name=role))
+    browser = secure_client(enforce_csrf_checks=True)
+    token = browser.get(base+'auth/session/').json()['csrf_token']
+    assert test_editorial.write(browser, token, 'post', base+'auth/login/',
+                                {'email': user.email, 'password': password}).status_code == 403
+    authorization = authorize_enrollment(user, AccountSecurity.objects.create(user=user))
+    stage = test_editorial.write(browser, token, 'post', base+'auth/login/',
+                                 {'email': user.email, 'password': password})
+    assert stage.status_code == 202 and stage.json()['stage'] == 'enrollment'
+    token = stage.json()['csrf_token']
+    assert browser.get(base+'auth/session/').json()['user'] is None
+    setup = test_editorial.write(browser, token, 'post', base+'auth/factor/', {'authorization': authorization})
+    assert setup.status_code == 200, setup.content
+    seed = seeds[role] = setup.json()['setup_key']
+    request_time = timezone.now()
+    code = pyotp.TOTP(seed).at(int(request_time.timestamp()) - 30)
+    with patch('django.utils.timezone.now', return_value=request_time):
+        enrolled = test_editorial.write(browser, token, 'put', base+'auth/factor/', {'code': code})
+    assert enrolled.status_code == 200 and len(enrolled.json()['recovery_codes']) == 8, enrolled.content
+    user.refresh_from_db()
+    return browser, enrolled.json()['csrf_token'], user
+
+
+test_weekly_acceptance.staff = fixture_staff
 test_weekly_acceptance.test_weekly_edition_from_collection_to_independent_approval()
 
 # Exercise ordinary staff administration, group replacement, session revocation
 # and logout under the restricted principal as well.
 c = secure_client(enforce_csrf_checks=True)
-base = test_editorial.BASE
 token = c.get(base+'auth/session/').json()['csrf_token']
-r = test_editorial.write(c, token, 'post', base+'auth/login/', {'email':'administrator@example.test','password':test_editorial.PASSWORD})
+r = test_editorial.write(c, token, 'post', base+'auth/login/', {'email':'administrator@example.test','password':password})
+assert r.status_code == 202 and r.json()['stage'] == 'challenge'
+code = pyotp.TOTP(seeds['Administrator'])
+request_time = timezone.now()
+current = int(request_time.timestamp())
+with patch('django.utils.timezone.now', return_value=request_time):
+    r = test_editorial.write(c, r.json()['csrf_token'], 'post', base+'auth/challenge/', {'code': code.at(current)})
+    assert r.status_code == 200, r.content
+    r = test_editorial.write(c, r.json()['csrf_token'], 'post', base+'auth/step-up/',
+                             {'password': password, 'code': code.at(current + 30)})
 assert r.status_code == 200, r.content
 token = r.json()['csrf_token']
 assert not c.get(base+'auth/session/').json()['permissions']['magazine_receipts']
@@ -152,4 +199,4 @@ with override_settings(RENDER_ARTIFACT_ROOT='/fixture-only/no-artifacts'):
     assert fail_job(render.pk, render.attempt, 'RENDER_FAILED')
     assert c.get(issue_path + f'render-jobs/{render.pk}/').json()['state'] == 'FAILED'
 assert test_editorial.write(c, token, 'post', base+'auth/logout/', {}).status_code == 204
-print('Runtime ACL inventory, 20 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')
+print('Runtime ACL inventory, 22 denied SQL operations, privileged MFA and step-up, and seven-event editorial acceptance passed.')

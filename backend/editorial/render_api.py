@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.serializers import StrictSerializer
+from accounts.strong_auth import require_step_up
 from .bundle_api import CompilationAccess
 from .custody import (PERMISSION, CustodyConflict, change_lifecycle, downloadable, expected_inventory,
                       open_download, reconcile, summary)
@@ -185,6 +186,7 @@ class CustodyDetail(CustodyAdmin):
         return Response(summary(get_object_or_404(self.versions(issue_id), job_id=job_id), administrative=True))
 
     def post(self, request, issue_id, job_id):
+        require_step_up(request)
         get_object_or_404(self.versions(issue_id), job_id=job_id)
         data = CustodyInput(data=request.data)
         data.is_valid(raise_exception=True)

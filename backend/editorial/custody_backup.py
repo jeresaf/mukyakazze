@@ -222,12 +222,17 @@ def verify_recovery(storage, index):
 
 
 def activate_recovery(storage, root, index, digest):
+    from accounts.strong_auth import quarantine_restored_security
+
     with transaction.atomic(durable=True):
         custody_lock()
         verify_recovery(storage, index)
         # Preserve job session-generation bindings, but require a fresh login.
         Session.objects.all().delete()
         if not AuditEvent.objects.filter(action='artifact_custody_restored', details__manifest_sha256=digest).exists():
+            # An archive predating the account security migration has no factors to quarantine.
+            if 'accounts_accountsecurity' in connection.introspection.table_names():
+                quarantine_restored_security()
             quarantine_restored_publications()
             audit(None, 'artifact_custody_restored', manifest_sha256=digest, versions=len(index['versions']))
     os.unlink(RESTORE_MARKER, dir_fd=root)

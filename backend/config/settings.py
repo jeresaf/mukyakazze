@@ -1,6 +1,7 @@
 import os
 from django.core.exceptions import ImproperlyConfigured
 from .security import validate_allowed_hosts, parse_trusted_login_proxies
+from .mfa import mfa_settings
 
 DEBUG = os.getenv('DJANGO_DEBUG', '0') == '1'
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
@@ -55,3 +56,4 @@ CUSTODY_RETENTION_DAYS = (render_limit('MUK_CUSTODY_RETENTION_DAYS', 1, 3650)
                           if os.getenv('MUK_CUSTODY_RETENTION_DAYS') else None)
 CUSTODY_CAPACITY_BYTES = render_limit('MUK_CUSTODY_CAPACITY_MIB', 10240, 262144) * 1024 * 1024
 MAGAZINE_SIMULATION = DEBUG and os.getenv('MUK_MAGAZINE_SIMULATION') == '1'
+MFA_MODE, MFA_KEYS = mfa_settings(os.environ)

@@ -35,12 +35,13 @@ chmod 755 "$MUK_DB_CA_DIR"; chmod 644 "$MUK_DB_CA_DIR/ca.crt"
 # The production check requires at least 16 distinct characters. A hex-only
 # fixture can randomly omit one of its 16 symbols despite having ample entropy.
 secret=$(openssl rand -base64 48)
+mfa_key=$(openssl rand -base64 32 | tr '+/' '-_')
 migration_password=$(openssl rand -hex 32)
 runtime_password=$(openssl rand -hex 32)
-for value in "$secret" "$migration_password" "$runtime_password"; do echo "::add-mask::$value"; done
+for value in "$secret" "$mfa_key" "$migration_password" "$runtime_password"; do echo "::add-mask::$value"; done
 for role in runtime migration; do
   if [[ $role == runtime ]]; then user=fixture_runtime; password=$runtime_password; envfile=$MUK_RUNTIME_ENV; else user=fixture_owner; password=$migration_password; envfile=$MUK_MIGRATION_ENV; fi
-  printf '%s\n' "DJANGO_SECRET_KEY=$secret" POSTGRES_DB=muk_prod_fixture POSTGRES_HOST=fixture-db POSTGRES_PORT=5432 "POSTGRES_USER=$user" "POSTGRES_PASSWORD=$password" > "$envfile"
+  printf '%s\n' "DJANGO_SECRET_KEY=$secret" MUK_MFA_MODE=enforced "MUK_MFA_KEYS=$mfa_key" POSTGRES_DB=muk_prod_fixture POSTGRES_HOST=fixture-db POSTGRES_PORT=5432 "POSTGRES_USER=$user" "POSTGRES_PASSWORD=$password" > "$envfile"
 done
 "${compose[@]}" config --quiet
 (
@@ -66,6 +67,13 @@ CREATE ROLE fixture_runtime LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCRE
 SQL
 "${compose[@]}" exec -T fixture-db psql -X -v ON_ERROR_STOP=1 -U fixture_owner -d muk_prod_fixture \
   -v database_name=muk_prod_fixture -v runtime_role=fixture_runtime < deploy/production/runtime-grants.sql
+for mode in off enroll; do
+  if "${compose[@]}" run --rm --no-deps -T -e MUK_MFA_MODE="$mode" backend python manage.py check > "$root/mfa-policy.log" 2>&1; then
+    echo 'Production accepted a non-enforcing MFA mode' >&2
+    exit 1
+  fi
+  grep -q 'Production requires privileged MFA and dedicated encryption keys' "$root/mfa-policy.log"
+done
 if "${compose[@]}" run --rm --no-deps -T -e MUK_MAGAZINE_SIMULATION=1 backend python manage.py check > "$root/simulation.log" 2>&1; then
   echo 'Production accepted the simulation flag' >&2
   exit 1

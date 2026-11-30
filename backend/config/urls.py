@@ -1,11 +1,24 @@
 from django.urls import path
-from accounts import views
+from accounts import security_views, views
 from catalog import views as catalog_views
 
 base = 'api/v1/admin/'
 urlpatterns = [path('health/live/', views.live), path('health/ready/', views.ready), path(base + 'auth/session/', views.Session.as_view()), path(base + 'auth/login/', views.Login.as_view()), path(base + 'auth/logout/', views.Logout.as_view()), path(base + 'roles/', views.Roles.as_view()), path(base + 'users/', views.Users.as_view()), path(base + 'users/<uuid:pk>/', views.UserDetail.as_view()), path(base + 'users/<uuid:pk>/revoke/', views.Revoke.as_view()), path(base + 'audit/', views.Audit.as_view()), path(base + 'categories/', catalog_views.Categories.as_view()), path(base + 'categories/<uuid:pk>/', catalog_views.CategoryDetail.as_view())]
 
 from catalog.directory import RESOURCES, DirectoryList, DirectoryDetail
+
+urlpatterns += [
+    path(base+'auth/challenge/', security_views.Challenge.as_view()),
+    path(base+'auth/factor/', security_views.Factor.as_view()),
+    path(base+'auth/step-up/', security_views.StepUp.as_view()),
+    path(base+'auth/recovery/', security_views.RecoveryStart.as_view()),
+    path(base+'auth/recovery-codes/', security_views.RecoveryCodes.as_view()),
+    path(base+'auth/password/', security_views.Password.as_view()),
+    path(base+'auth/notices/', security_views.Notices.as_view()),
+    path(base+'security/recovery/', security_views.RecoveryReview.as_view()),
+    path(base+'security/recovery/<uuid:pk>/', security_views.RecoveryApproval.as_view()),
+    path(base+'users/<uuid:pk>/enrollment/', security_views.EnrollmentAuthorization.as_view()),
+]
 
 for resource in RESOURCES:
     urlpatterns += [path(base + resource + "/", DirectoryList.as_view(resource=resource)), path(base + resource + "/<uuid:pk>/", DirectoryDetail.as_view(resource=resource))]

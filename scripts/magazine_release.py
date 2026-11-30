@@ -72,7 +72,9 @@ def qualification(details, refs, commit, attachment):
             and next(item['url'] for item in workflows if item['name'] == 'End-to-end magazine qualification')
             == details['hosted_run'], 'Hosted qualification provenance mismatch')
     acceptance = attachment(refs['acceptance'], machine_readable=True)
-    fields(acceptance, {'commit', 'renderer_image', 'verified_occurrences', 'editions', 'publication_downloads'})
+    fields(acceptance, {'commit', 'renderer_image', 'verified_occurrences', 'editions', 'publication_downloads',
+                       'privileged_mfa', 'sensitive_operation_step_up'})
+    checked(acceptance, {'privileged_mfa', 'sensitive_operation_step_up'})
     require(acceptance['commit'] == commit and isinstance(acceptance['renderer_image'], str)
             and IMAGE.fullmatch(acceptance['renderer_image']) and acceptance['verified_occurrences'] == 11
             and acceptance['publication_downloads'] == 4, 'Incomplete end-to-end acceptance')
@@ -105,13 +107,15 @@ def qualification(details, refs, commit, attachment):
             {'withdrawal', 'recipient_revocation', 'editorial_approval_change', 'account_session_change'},
             'Recovery reconciliation evidence is incomplete')
     checked(recovery, {'ciphertext_corruption_rejected', 'missing_artifact_rejected', 'cleared_sessions',
-                      'preserved_artifact_hashes', 'quarantine_and_interruption_confirmed'})
+                      'preserved_artifact_hashes', 'quarantine_and_interruption_confirmed',
+                      'authentication_state_quarantined'})
 
 
 def runtime(details, refs, commit, target, attachment):
     checks = {'web_custody_read_only', 'web_docker_unavailable', 'isolated_renderer', 'separate_operator',
               'restricted_runtime_database', 'https_verified', 'production_receipts_disabled',
-              'anonymous_access_denied', 'cross_account_access_denied', 'cold_start_probe_passed'}
+              'anonymous_access_denied', 'cross_account_access_denied', 'cold_start_probe_passed',
+              'privileged_mfa_enforced', 'sensitive_operation_step_up_verified'}
     images = {'web_image', 'admin_image', 'dispatcher_image', 'renderer_image'}
     fields(details, checks | images | {'mode', 'custody_capacity_mib', 'preview_retention_days'})
     checked(details, checks)

@@ -15,7 +15,6 @@ from django.utils import timezone
 from accounts.views import live, ready
 from config.magazine_operations import MIN_CUSTODY_BYTES, WEB_CUSTODY, validate
 from editorial.management.commands import magazine_health
-from editorial.models import RenderJob
 from editorial.render_jobs import claim_job
 from test_editorial import occurrences  # noqa: F401
 from test_magazine_compilation import approved  # noqa: F401
@@ -108,7 +107,8 @@ def test_local_probe_counts_real_jobs_and_only_aggregated_custody(approved, stor
     assert healthy['status'] == 'ok' and healthy['queue']['queued'] == 1 and healthy['custody']['stored_bytes'] == 0
     assert str(job.pk) not in out.getvalue() and settings.RENDER_ARTIFACT_ROOT not in out.getvalue()
     assert claim_job(RUNNER, IMAGE).pk == job.pk
-    RenderJob.objects.filter(pk=job.pk).update(started_at=timezone.now() - timedelta(minutes=16))
+    stale_at = timezone.now() + timedelta(minutes=16)
+    monkeypatch.setattr(magazine_health.timezone, 'now', lambda: stale_at)
     monkeypatch.setattr(magazine_health, 'read_only_mount', lambda root: False)
     out = StringIO()
     with pytest.raises(CommandError):

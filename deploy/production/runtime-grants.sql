@@ -28,7 +28,7 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, :"runtime_role";
 -- Read permission includes framework metadata needed by Django authorization.
 GRANT SELECT ON
  public.accounts_user, public.accounts_user_groups, public.accounts_user_user_permissions,
- public.accounts_auditevent, public.accounts_loginbucket,
+ public.accounts_auditevent, public.accounts_loginbucket, public.accounts_accountsecurity, public.accounts_accountrecovery,
  public.auth_group, public.auth_group_permissions, public.auth_permission,
  public.django_content_type, public.django_migrations, public.django_session,
  public.catalog_category, public.catalog_country, public.catalog_city, public.catalog_area,
@@ -42,6 +42,7 @@ GRANT SELECT ON
 
 -- Mutable business records are archived rather than deleted.
 GRANT INSERT, UPDATE ON public.accounts_user, public.accounts_loginbucket,
+ public.accounts_accountsecurity, public.accounts_accountrecovery,
  public.catalog_category, public.catalog_country, public.catalog_city, public.catalog_area,
  public.catalog_venue, public.catalog_promoter, public.catalog_sponsor, public.catalog_mediaasset,
  public.events_event, public.events_occurrence, public.editorial_issue, public.editorial_renderjob,

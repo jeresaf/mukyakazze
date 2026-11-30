@@ -16,6 +16,7 @@ host = os.getenv('MUK_ADMIN_HOST', '')
 require(len(host) <= 253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', host),
         'Set an exact lowercase administrative DNS hostname')
 require(not DEBUG and ALLOWED_HOSTS == [host], 'Production requires DEBUG off and exact allowed host')
+require(MFA_MODE == 'enforced' and bool(MFA_KEYS), 'Production requires privileged MFA and dedicated encryption keys')
 require(os.getenv('TRUST_HTTPS_PROXY') == '1' and os.getenv('TRUSTED_LOGIN_PROXY_CIDRS') == '172.29.73.2/32',
         'Production requires the isolated configured TLS proxy')
 require(not SECRET_KEY.startswith('REPLACE_') and len(set(SECRET_KEY)) >= 16,

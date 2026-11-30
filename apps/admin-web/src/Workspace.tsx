@@ -6,7 +6,7 @@ export const navigation = [
  {title:'Data collection',items:['Events','Event calendar','Verification','Excel import & export']},
  {title:'Editorial',items:['Weekly issues & picks','Magazine publications','Received editions']},
  {title:'Directories & media',items:['Categories','Locations','Venues','Promoters','Sponsors','Media library']},
- {title:'Administration',items:['Users & roles','Audit log']},
+ {title:'Administration',items:['Users & roles','Account security','Audit log']},
 ];
 const symbols:Record<string,string>={'Overview':'◫','Reports & analytics':'▥','Events':'＋','Event calendar':'▦','Verification':'✓','Excel import & export':'⇅','Weekly issues & picks':'▤','Categories':'◇','Locations':'⌖','Venues':'▣','Promoters':'♙','Sponsors':'◈','Media library':'▧','Users & roles':'♧','Audit log':'≡'};
 export function WorkspaceNav({permitted,screen,onNavigate,mobileOpen,onToggle}:{permitted:string[];screen:string;onNavigate:(screen:string)=>void;mobileOpen:boolean;onToggle:()=>void}){

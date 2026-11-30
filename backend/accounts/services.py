@@ -45,9 +45,11 @@ def provision_roles():
         group.permissions.set(list(editorial_permissions) + list(permissions) + list(catalog_permissions) + list(directory_permissions) + list(media_permissions) + list(event_permissions))
 
 @transaction.atomic
-def allow_login(email, remote_address):
+def allow_login(email, remote_address, *, namespace=''):
     now = timezone.now()
-    keys = sorted([(hashlib.sha256(('account:' + email).encode()).hexdigest(), 10), (hashlib.sha256(('address:' + remote_address).encode()).hexdigest(), 40)])
+    prefix = namespace + ':' if namespace else ''
+    keys = sorted([(hashlib.sha256((prefix + 'account:' + email).encode()).hexdigest(), 10),
+                   (hashlib.sha256((prefix + 'address:' + remote_address).encode()).hexdigest(), 40)])
     allowed = True
     for key, limit in keys:
         LoginBucket.objects.get_or_create(key=key)

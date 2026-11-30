@@ -21,17 +21,21 @@ export POSTGRES_DB=muk_06g_ci POSTGRES_USER=muk_06g_fixture POSTGRES_HOST=127.0.
 export POSTGRES_PASSWORD=$(openssl rand -hex 32)
 export MUK_06G_PASSWORD=$(openssl rand -hex 32)
 export MUK_06G_FIXTURES="$root/evidence"
+export MUK_06G_MFA_FIXTURES="$root/authentication.json"
+export MUK_MFA_MODE=enforced
+export MUK_MFA_KEYS=$(openssl rand -base64 32 | tr '+/' '-_')
 export MUK_RENDER_ARTIFACT_ROOT="$root/custody" MUK_RENDER_ARTIFACT_DIR="$root/custody"
 export MUK_RENDER_ARTIFACT_GID=$(id -g)
 export MUK_RENDER_SCRATCH="$root/scratch" MUK_RENDER_RUNNER=hosted-phase-06g
 export MUK_CUSTODY_RETENTION_DAYS=30
-for secret in "$POSTGRES_PASSWORD" "$DJANGO_SECRET_KEY" "$MUK_06G_PASSWORD"; do
+for secret in "$POSTGRES_PASSWORD" "$DJANGO_SECRET_KEY" "$MUK_06G_PASSWORD" "$MUK_MFA_KEYS"; do
     echo "::add-mask::$secret"
 done
 compose_root="$root/archive"
 printf '%s\n' "DJANGO_DEBUG=1" "DJANGO_SECRET_KEY=$DJANGO_SECRET_KEY" "DJANGO_ALLOWED_HOSTS=$DJANGO_ALLOWED_HOSTS" \
     "POSTGRES_DB=$POSTGRES_DB" "POSTGRES_USER=$POSTGRES_USER" "POSTGRES_PASSWORD=$POSTGRES_PASSWORD" \
-    "MUK_MAGAZINE_SIMULATION=1" "MUK_CUSTODY_RETENTION_DAYS=30" > "$compose_root/.env"
+    "MUK_MAGAZINE_SIMULATION=1" "MUK_CUSTODY_RETENTION_DAYS=30" \
+    "MUK_MFA_MODE=$MUK_MFA_MODE" "MUK_MFA_KEYS=$MUK_MFA_KEYS" > "$compose_root/.env"
 cat > "$root/qualification.yaml" <<'EOF'
 services:
   db:

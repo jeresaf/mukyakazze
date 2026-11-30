@@ -1,12 +1,19 @@
+from django.conf import settings
 from django.contrib.auth import logout
+
+from .strong_auth import privileged
 
 class SessionVersionMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.user.is_authenticated and request.session.get('account_version') != request.user.session_version:
-            logout(request)
+        if request.user.is_authenticated:
+            stale = request.session.get('account_version') != request.user.session_version
+            weak = (settings.MFA_MODE == 'enforced' and request.session.get('security_level') != 'mfa'
+                    and privileged(request.user))
+            if stale or weak:
+                logout(request)
         return self.get_response(request)
 
 

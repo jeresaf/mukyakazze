@@ -162,20 +162,22 @@ class MagazineGateTests(EvidenceFixture):
             job_state='EXPIRED' if i==1 else 'SUCCEEDED', custody_state='WITHDRAWN' if i==1 else 'AVAILABLE',
             publication_state='SUPERSEDED' if i==1 else 'RELEASED') for i in (1, 2)]
         self.add_attachment('qualification', 'acceptance', dict(commit=COMMIT, renderer_image='sha256:'+'a'*64,
-            verified_occurrences=11, editions=editions, publication_downloads=4))
+            verified_occurrences=11, editions=editions, publication_downloads=4, privileged_mfa=True,
+            sensitive_operation_step_up=True))
         self.add_attachment('qualification', 'visual', dict(dimensions_px=[1080,1350], dimensions_pt=[810,1012.5],
             over_roster_ceiling_rejected=True, browser_editions=[{'revision':i,'pages':6} for i in (1, 2)],
             profiles={'minimum':{'pages':5,'maximum_pixel_delta_fraction':0},'typical':{'pages':7},
                       'content_ceiling':{'pages':58}}))
         self.add_attachment('qualification', 'recovery', dict(restored_versions=2, ciphertext_corruption_rejected=True,
             missing_artifact_rejected=True, cleared_sessions=True, preserved_artifact_hashes=True,
-            quarantine_and_interruption_confirmed=True, post_snapshot_replayed=[
+            quarantine_and_interruption_confirmed=True, authentication_state_quarantined=True, post_snapshot_replayed=[
                 'withdrawal', 'recipient_revocation', 'editorial_approval_change', 'account_session_change']))
         current['runtime'].update(mode='preview', custody_capacity_mib=1024, preview_retention_days=30,
             **{name+'_image':'sha256:'+'b'*64 for name in ('admin','web','renderer','dispatcher')},
             **dict.fromkeys(('web_custody_read_only','web_docker_unavailable','isolated_renderer','separate_operator',
                 'restricted_runtime_database','https_verified','production_receipts_disabled','anonymous_access_denied',
-                'cross_account_access_denied','cold_start_probe_passed'), True))
+                'cross_account_access_denied','cold_start_probe_passed','privileged_mfa_enforced',
+                'sensitive_operation_step_up_verified'), True))
         self.add_attachment('runtime', 'target_performance', dict(source_commit=COMMIT, target=TARGET,
             seed_occurrences=50000, concurrent_sessions=50, duration_seconds=120, correctness_passed=True,
             administrative_p95_ms=dict.fromkeys(magazine.ADMIN_BUDGETS, 200)))

@@ -63,3 +63,44 @@ class LoginBucket(models.Model):
     key = models.CharField(max_length=64, primary_key=True)
     window_start = models.DateTimeField(default=timezone.now)
     attempts = models.PositiveIntegerField(default=0)
+
+
+class AccountSecurity(models.Model):
+    user = models.OneToOneField(User, primary_key=True, on_delete=models.PROTECT, related_name='security')
+    factor = models.BinaryField(default=bytes, blank=True)
+    pending_factor = models.BinaryField(default=bytes, blank=True)
+    pending_digest = models.CharField(max_length=64, blank=True)
+    pending_until = models.DateTimeField(null=True)
+    last_step = models.BigIntegerField(default=-1)
+    recovery_digests = models.JSONField(default=list)
+    challenge_digest = models.CharField(max_length=64, blank=True)
+    challenge_until = models.DateTimeField(null=True)
+    enrollment_digest = models.CharField(max_length=64, blank=True)
+    enrollment_until = models.DateTimeField(null=True)
+    restore_pending = models.BooleanField(default=False)
+
+
+class AccountRecovery(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING'
+        APPROVED = 'APPROVED'
+        CLOSED = 'CLOSED'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(User, on_delete=models.PROTECT, related_name='recovery_requests')
+    version = models.PositiveIntegerField()
+    claimant_digest = models.CharField(max_length=64)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    reviewer = models.ForeignKey(User, on_delete=models.PROTECT, related_name='+', null=True)
+    reviewer_version = models.PositiveIntegerField(null=True)
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['status', 'expires_at'], name='accounts_recovery_open_idx')]
+        constraints = [
+            models.UniqueConstraint(fields=['user'], condition=models.Q(status__in=('PENDING', 'APPROVED')),
+                                    name='accounts_one_open_recovery'),
+            models.CheckConstraint(condition=~models.Q(user=models.F('reviewer')),
+                                   name='accounts_independent_recovery'),
+        ]

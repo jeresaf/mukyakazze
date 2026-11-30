@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.serializers import StrictSerializer
+from accounts.strong_auth import require_step_up
 from .custody import custody_lock, open_download
 from .models import (ArtifactVersion, DistributionEvent, Issue, MagazinePublication, PublicationDecision,
                      PublicationRecipient, PublicationVersion, RenderArtifact, RenderJob)
@@ -171,6 +172,8 @@ class PublicationDetail(PublicationStaff):
     def post(self, request, issue_id, version_id):
         values = values_for(TransitionInput, request)
         action, evidence = values['action'], values['evidence']
+        if action in ('authorize', 'release', 'withdraw', 'reconcile'):
+            require_step_up(request)
         valid = {'request': {'media_rights', 'privacy', 'distribution_scope', 'release_evidence'},
                  'reconcile': {'reconciliation'}}.get(action, set())
         if set(evidence) != valid:
@@ -197,6 +200,7 @@ class PublicationRecipients(PublicationStaff):
         return paginate(request, version.recipients.order_by('-created_at', '-id'), GrantOutput)
 
     def post(self, request, issue_id, version_id):
+        require_step_up(request)
         return Response(GrantOutput(change_recipient(issue_id, version_id, request.user,
                                                      **values_for(RecipientInput, request))).data)
 

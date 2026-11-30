@@ -114,6 +114,14 @@ def system_counters():
                                                if line.startswith('MemAvailable:')).split()[1])
     except (OSError, StopIteration):
         pass
+    try:
+        names, counts = [line.split()[1:] for line in Path('/proc/net/netstat').read_text().splitlines()
+                         if line.startswith('TcpExt:')]
+        counters = dict(zip(names, counts, strict=True))
+        data['tcp_listen'] = {name: int(counters[name]) for name in
+                              ('ListenOverflows', 'ListenDrops', 'TCPReqQFullDrop') if name in counters}
+    except (OSError, ValueError):
+        pass
     return data
 
 

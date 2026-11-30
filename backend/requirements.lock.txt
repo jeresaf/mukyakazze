@@ -1,4 +1,6 @@
 asgiref==3.13.0
+cffi==2.1.1
+cryptography==50.0.2
 defusedxml==0.7.1
 Django==5.2.17
 djangorestframework==3.18.2
@@ -11,7 +13,9 @@ pillow==13.0.0
 pluggy==1.7.0
 psycopg==3.2.12
 psycopg-binary==3.2.12
+pycparser==3.12
 Pygments==2.21.0
+pyotp==2.12.2
 pytest==9.0.3
 pytest-django==4.11.1
 sqlparse==0.6.1

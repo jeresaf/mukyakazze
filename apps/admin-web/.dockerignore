@@ -3,3 +3,15 @@ dist
 playwright-report
 test-results
 .env
+.env.*
+.git
+.venv
+.phase07a-checkout
+private-workbooks
+**/*.xlsx
+**/*.xlsm
+**/*.pem
+**/*.key
+**/*.p12
+**/*.dump
+**/*.age

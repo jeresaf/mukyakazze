@@ -1,4 +1,15 @@
 .env
+.env.*
+!.env.example
+.phase07a-checkout/
+private-workbooks/
+*.xlsx
+*.xlsm
+*.pem
+*.key
+*.p12
+*.dump
+*.age
 .venv/
 __pycache__/
 *.pyc

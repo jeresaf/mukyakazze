@@ -17,19 +17,26 @@ def fixtures(root):
     from openpyxl import Workbook
     from PIL import Image, ImageDraw
 
-    from accounts.models import User
+    from accounts.models import AccountSecurity, User
     from accounts.services import provision_roles
+    from accounts.strong_auth import authorize_enrollment
     from catalog.models import Category
     from events.workbooks import HEADERS
 
     assert not User.objects.exists()
     provision_roles()
     actors = {}
+    authorizations = {}
+    assert settings.MFA_MODE == 'enforced'
     for name, role in ACCOUNT_ROLES.items():
         actor = User.objects.create_user(f'{name}@magazine.example.test', os.environ['MUK_06G_PASSWORD'])
         if role:
             actor.groups.add(Group.objects.get(name=role))
+            state = AccountSecurity.objects.create(user=actor)
+            authorizations[name] = authorize_enrollment(actor, state)
         actors[name] = str(actor.pk)
+    with open(os.environ['MUK_06G_MFA_FIXTURES'], 'x', encoding='utf-8') as handle:
+        json.dump(authorizations, handle)
     categories = dict(Category.objects.filter(is_active=True).values_list('label', 'pk')[:3])
     book = Workbook()
     sheet = book.active
@@ -106,8 +113,14 @@ def verify(root):
                          'bytes': custody.size, 'files': expected['downloads'], 'decisions': sorted(decisions),
                          'job_state': job.state, 'custody_state': custody.state, 'publication_state': version.state})
     assert AuditEvent.objects.filter(action='magazine_supersede', target_id=old.pk).count() == 1
+    privileged = [actors[name] for name, role in ACCOUNT_ROLES.items() if role]
+    for actor_id in privileged:
+        assert AuditEvent.objects.filter(actor_id=actor_id, action='login', details__authentication='mfa').exists()
+    for name in ('admin', 'publisher'):
+        assert AuditEvent.objects.filter(actor_id=actors[name], action='step_up_verified').exists()
     (root / 'acceptance.json').write_text(json.dumps({'commit': os.environ.get('GITHUB_SHA'),
         'renderer_image': os.environ['MUK_06G_IMAGE'], 'verified_occurrences': 11, 'editions': evidence,
+        'privileged_mfa': True, 'sensitive_operation_step_up': True,
         'publication_downloads': sum(len(item['files']) for item in evidence)}, indent=2))
 
 
@@ -118,11 +131,14 @@ def recovery(root):
     from unittest.mock import patch
     from uuid import uuid4
 
+    import pyotp
     from django.contrib.sessions.models import Session
     from django.db import connection
     from django.test import Client
+    from django.utils import timezone
 
-    from accounts.models import AuditEvent, User
+    from accounts.models import AccountRecovery, AccountSecurity, AuditEvent, User
+    from accounts.strong_auth import authorize_enrollment, cipher
     from editorial.custody_backup import pack, restore, verify_restored, versions, verify_storage
     from editorial.models import PublicationVersion
     from editorial.publication import PublicationConflict, change_recipient, transition
@@ -142,6 +158,38 @@ def recovery(root):
     destination = 'muk_custody_restore_06g_' + uuid4().hex[:10]
     report = {}
 
+    def authenticate_editor():
+        user = User.objects.get(pk=actors['editor'])
+        state = AccountSecurity.objects.get(user=user)
+        client = Client(enforce_csrf_checks=True)
+        base = '/api/v1/admin/auth/'
+        token = client.get(base + 'session/').json()['csrf_token']
+
+        def write(method, route, payload):
+            nonlocal token
+            response = getattr(client, method)(base + route, payload, content_type='application/json',
+                                               HTTP_X_CSRFTOKEN=token)
+            token = response.json().get('csrf_token', token)
+            return response
+
+        password = {'email': user.email, 'password': os.environ['MUK_06G_PASSWORD']}
+        if state.restore_pending:
+            assert write('post', 'login/', password).status_code == 403
+            authorization = authorize_enrollment(user, state)
+            assert write('post', 'login/', password).json()['stage'] == 'enrollment'
+            setup = write('post', 'factor/', {'authorization': authorization})
+            assert setup.status_code == 200
+            seed = setup.json()['setup_key']
+            assert write('put', 'factor/', {'code': pyotp.TOTP(seed).now()}).status_code == 200
+        else:
+            assert write('post', 'login/', password).json()['stage'] == 'challenge'
+            identity, seed = cipher().decrypt(bytes(state.factor)).decode('ascii').split(':', 1)
+            assert identity == str(user.pk)
+            step = max(state.last_step + 1, int(timezone.now().timestamp()) // 30)
+            assert write('post', 'challenge/', {'code': pyotp.TOTP(seed).generate_otp(step)}).status_code == 200
+        assert client.get(base + 'session/').json()['security']['strong']
+        return client, token
+
     def replay(current):
         issue_id = current.publication.issue_id
         change_recipient(issue_id, current.pk, publisher, account_id=grant.recipient_id, action='revoke',
@@ -149,16 +197,10 @@ def recovery(root):
         account = User.objects.get(pk=grant.recipient_id)
         account.session_version += 1
         account.save(update_fields=['session_version'])
-        editor = Client(enforce_csrf_checks=True)
-        session = '/api/v1/admin/auth/session/'
-        login = '/api/v1/admin/auth/login/'
-        token = editor.get(session).json()['csrf_token']
-        response = editor.post(login, {'email': 'editor@magazine.example.test', 'password': os.environ['MUK_06G_PASSWORD']},
-                               content_type='application/json', HTTP_X_CSRFTOKEN=token)
-        assert response.status_code == 200
+        editor, token = authenticate_editor()
         changed = editor.patch(f'/api/v1/admin/issues/{issue_id}/', {'expected_version': current.issue_version,
                               'picks_intro': 'Synthetic journal editorial change'}, content_type='application/json',
-                               HTTP_X_CSRFTOKEN=response.json()['csrf_token'])
+                              HTTP_X_CSRFTOKEN=token)
         assert changed.status_code == 200
         transition(issue_id, current.pk, publisher, action='withdraw', request_id=uuid4(),
                    reason='Synthetic journal withdrawal', evidence={})
@@ -188,6 +230,8 @@ def recovery(root):
         report['ciphertext_corruption_rejected'] = True
         before = versions()
         assert len(before) == 2 and Session.objects.exists()
+        active_factors = {state.user_id: bytes(state.factor) for state in AccountSecurity.objects.all()}
+        assert len(active_factors) == 4 and all(active_factors.values())
         candidate = attempt_path(version.custody.job) / 'page-01.png'
         absent = work / 'withheld.png'
         candidate.rename(absent)
@@ -224,6 +268,11 @@ def recovery(root):
             recovered = verify_restored(archive)
             report['isolated_restore_and_resume_seconds'] = round(monotonic() - started, 3)
             assert recovered['versions'] == 2 and not Session.objects.exists()
+            restored = list(AccountSecurity.objects.all())
+            assert {row.user_id: bytes(row.factor) for row in restored} == active_factors
+            assert all(row.restore_pending and not any((row.recovery_digests, row.pending_factor,
+                       row.challenge_digest, row.enrollment_digest)) for row in restored)
+            assert not AccountRecovery.objects.exclude(status=AccountRecovery.Status.CLOSED).exists()
             rows = versions()
             assert [(v.pk, v.manifest_sha256, v.size) for v in rows] == [(v.pk, v.manifest_sha256, v.size) for v in before]
             verify_storage(PosixCustody(), rows)
@@ -250,7 +299,8 @@ def recovery(root):
             assert AuditEvent.objects.filter(action='artifact_custody_restored').count() == 1
             assert copy.decisions.filter(action__in=('prepare', 'request', 'authorize', 'release', 'withdraw')).count() == 5
             report.update(restored_versions=2, cleared_sessions=True, preserved_artifact_hashes=True,
-                          quarantine_and_interruption_confirmed=True, post_snapshot_replayed=['withdrawal',
+                          quarantine_and_interruption_confirmed=True, authentication_state_quarantined=True,
+                          post_snapshot_replayed=['withdrawal',
                           'recipient_revocation', 'editorial_approval_change', 'account_session_change'])
         finally:
             connection.close()
