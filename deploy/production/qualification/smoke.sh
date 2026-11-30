@@ -32,7 +32,11 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fixture-db -addext '
 cp "$MUK_FIXTURE_DB_TLS/server.crt" "$MUK_DB_CA_DIR/ca.crt"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=admin.example.test -addext 'subjectAltName=DNS:admin.example.test' -keyout "$MUK_TLS_DIR/privkey.pem" -out "$MUK_TLS_DIR/fullchain.pem" 2>/dev/null
 chmod 755 "$MUK_DB_CA_DIR"; chmod 644 "$MUK_DB_CA_DIR/ca.crt"
-secret=$(openssl rand -hex 48); migration_password=$(openssl rand -hex 32); runtime_password=$(openssl rand -hex 32)
+# The production check requires at least 16 distinct characters. A hex-only
+# fixture can randomly omit one of its 16 symbols despite having ample entropy.
+secret=$(openssl rand -base64 48)
+migration_password=$(openssl rand -hex 32)
+runtime_password=$(openssl rand -hex 32)
 for value in "$secret" "$migration_password" "$runtime_password"; do echo "::add-mask::$value"; done
 for role in runtime migration; do
   if [[ $role == runtime ]]; then user=fixture_runtime; password=$runtime_password; envfile=$MUK_RUNTIME_ENV; else user=fixture_owner; password=$migration_password; envfile=$MUK_MIGRATION_ENV; fi
