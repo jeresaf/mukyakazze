@@ -78,9 +78,16 @@ web=$("${compose[@]}" ps -q backend)
 test "$(docker inspect --format '{{.HostConfig.Privileged}} {{range .Mounts}}{{if eq .Destination "/run/muk-render-artifacts"}}{{.RW}}{{end}}{{end}}' "$web")" = 'false false'
 "${compose[@]}" exec -T backend sh -ec 'test ! -e /var/run/docker.sock && ! command -v docker && test ! -w /run/muk-render-artifacts'
 python backend/qualification_magazine.py fixtures "$MUK_06G_FIXTURES"
-python backend/manage.py render_gateway run --watch --image-id "$MUK_06G_IMAGE" > "$root/dispatcher.log" 2>&1 &
+python -u backend/manage.py render_gateway run --watch --image-id "$MUK_06G_IMAGE" > "$root/dispatcher.log" 2>&1 &
 dispatcher=$!
-(cd apps/admin-web && npx playwright test --config qualification.config.ts --reporter=list)
+if ! (cd apps/admin-web && npx playwright test --config qualification.config.ts --reporter=list); then
+    if [[ -f $MUK_06G_FIXTURES/dispatcher-input.zip && -f $MUK_06G_FIXTURES/dispatcher-input.sha256 ]]; then
+        echo 'Reproduce the browser-approved synthetic bundle offline for page-fit diagnostics'
+        timeout 45 python backend/export_magazine.py "$MUK_06G_FIXTURES/dispatcher-input.zip" "$root/diagnostic-export" \
+            --bundle-sha256 "$(cat "$MUK_06G_FIXTURES/dispatcher-input.sha256")" --publication-candidate || true
+    fi
+    exit 1
+fi
 python backend/qualification_magazine.py verify "$MUK_06G_FIXTURES"
 kill "$dispatcher"
 wait "$dispatcher" || true

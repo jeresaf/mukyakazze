@@ -1,6 +1,8 @@
 """Pure caption and opt-in real browser export checks (synthetic input only)."""
+from copy import deepcopy
 from hashlib import sha256
 import os
+from uuid import UUID
 
 import pytest
 from PIL import Image
@@ -71,3 +73,25 @@ def test_overflow_fails_closed_without_partial_output(tmp_path):
         export(source,digest,tmp_path/'result')
     assert not (tmp_path/'result').exists()
     assert list(tmp_path.iterdir())==[source]
+
+
+@browser
+def test_week_continuation_with_unicode_titles_and_varied_listings(tmp_path):
+    doc, assets = fixture()
+    for index in range(7, 11):
+        event = deepcopy(doc['events'][0])
+        event.update(occurrence_id=str(UUID(int=600 + index)), rank=None, curator_playing=False, paid_feature=False)
+        doc['events'].append(event)
+    for index, event in enumerate(doc['events']):
+        event.update(title=f'06G Café Noël — program {index + 1:02}',
+                     venue={'name': '06G Assembly Hall', 'area': '06G Market'})
+        event['category']['name'] = ['Music', 'Food & Nightlife', 'Culture & Arts'][index % 3]
+        if index % 2:
+            event['description'] = ''
+    raw, digest = packed(doc, assets)
+    source = tmp_path / 'week.zip'
+    source.write_bytes(raw)
+    target = tmp_path / 'edition'
+    manifest = export(source, digest, target, publication_candidate=True)
+    assert manifest['page_count'] == 6
+    assert 'program 11' in (target / 'magazine.html').read_text(encoding='utf-8')

@@ -120,6 +120,13 @@ test('committed workbook to corrected, independently released magazine through i
       await magazine(editor.page,number);
     }
     const panel=editor.page.getByRole('region',{name:'Magazine publication'});
+    const frozen=await editor.send('POST',issue+'compile/',{...binding,format:'bundle'});
+    expect(frozen.status()).toBe(200);
+    const bundle=await frozen.body();
+    const bundleDigest=digest(bundle);
+    expect(frozen.headers()['x-bundle-sha256']).toBe(bundleDigest);
+    await writeFile(join(root,'dispatcher-input.zip'),bundle);
+    await writeFile(join(root,'dispatcher-input.sha256'),bundleDigest+'\n');
     const queued=editor.page.waitForResponse(r=>r.url().endsWith('/publications/renders/')&&r.request().method()==='POST');
     await panel.getByRole('button',{name:'Render publication candidate'}).press('Enter');
     const enqueue=await queued;
@@ -130,7 +137,12 @@ test('committed workbook to corrected, independently released magazine through i
     const repeated=await body<{id:string}>(await editor.send('POST',issue+'publications/renders/',replay),202);
     expect(repeated.id).toBe(requested.id);
     const jobs=async()=> (await body<{results:any[]}>(await editor.get(issue+'publications/renders/'))).results;
-    await expect.poll(async()=>(await jobs()).find(row=>row.id===requested.id)?.state,{timeout:100_000}).toBe('SUCCEEDED');
+    let finished:{state:string;failure_message:string}|undefined;
+    await expect.poll(async()=>{
+      finished=(await jobs()).find(row=>row.id===requested.id);
+      return finished?.state==='SUCCEEDED'||finished?.state==='FAILED';
+    },{timeout:100_000}).toBe(true);
+    expect(finished?.state,finished?.failure_message).toBe('SUCCEEDED');
     await panel.getByRole('button',{name:'Refresh publication renders'}).click();
     const row=panel.getByText(new RegExp('Candidate render.*Revision '+binding.expected_version+' .*succeeded')).locator('..');
     await row.getByRole('button',{name:'Select render for publication'}).click();

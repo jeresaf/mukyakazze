@@ -102,7 +102,11 @@ h1{font-size:92px;letter-spacing:-.045em}h2{font-size:42px}h3{font-size:28px}.ma
 .curator{display:grid;grid-template-columns:180px 1fr;gap:24px;margin:20px 0 28px}.curator img{width:180px;height:180px;object-fit:cover}
 .pick{display:grid;grid-template-columns:90px 1fr 255px;gap:16px;border-top:2px solid;padding:8px 0}.rank{font-size:56px;font-weight:900}.pick h3{font-size:25px;margin-bottom:5px}.pick p{margin:0;line-height:1.2}.pick .small{font-size:17px}.pick .chip{font-size:13px;margin-bottom:4px}.small{font-size:18px}.chip{display:inline-block;background:#FFD400;color:#0E0E0E;font:bold 15px monospace;padding:4px 8px;margin:0 5px 7px 0}
 .grid{display:grid;grid-template-columns:145px repeat(5,minmax(0,1fr));gap:6px;margin:24px 0}.grid>div{padding:10px;min-width:0;background:#202020}.grid .scene{background:#FFD400;color:#0E0E0E;font-weight:900}.grid .slot{border-bottom:2px solid #FFD400;background:none;color:#FFD400}.grid .cell{border-top:5px solid var(--category);font-size:18px}.grid .empty{border:1px dashed #444;background:none}.grid .star{color:#FFD400}
-.week{display:grid;grid-template-columns:1fr 1fr;gap:22px}.listing{border-top:2px solid;padding:14px 0}.partner{background:#FFF3B0}.tips,.teasers{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:24px 0}.tips article{border-top:3px solid;padding:16px 0}.teasers article{background:#1C1C1C;color:#F4F1EA;padding:16px}.sponsor{background:#0E0E0E;color:#FFD400;padding:20px;display:flex;gap:24px;align-items:center}.sponsor img{width:160px;height:100px;object-fit:contain}.warning{font:700 15px monospace}
+.week{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 22px}
+.listing{border-top:2px solid;padding:8px 0}.listing h3{font-size:25px;margin-bottom:6px}
+.listing .chip{margin-bottom:4px}.listing p{margin:0 0 6px;line-height:1.2}
+.listing p:empty{display:none}.listing p:last-child{margin-bottom:0}
+.partner{background:#FFF3B0}.tips,.teasers{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:24px 0}.tips article{border-top:3px solid;padding:16px 0}.teasers article{background:#1C1C1C;color:#F4F1EA;padding:16px}.sponsor{background:#0E0E0E;color:#FFD400;padding:20px;display:flex;gap:24px;align-items:center}.sponsor img{width:160px;height:100px;object-fit:contain}.warning{font:700 15px monospace}
 @page{size:1080px 1350px;margin:0}@media print{body{background:none}.page{margin:0}}
 '''
 
