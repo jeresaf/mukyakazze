@@ -1,4 +1,6 @@
 import importlib.util
+from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,6 +36,23 @@ class BackupTests(unittest.TestCase):
             path = Path(d)/'existing'; path.write_bytes(b'keep')
             with self.assertRaises(ValueError): backup.fetch_backup('vault:prefix', '20261129T000000Z-'+'a'*32, path)
             self.assertEqual(path.read_bytes(), b'keep')
+
+    def test_custody_receipt_requires_fresh_coordinated_backup(self):
+        now = datetime(2026, 11, 30, 12, 30, tzinfo=timezone.utc)
+        manifest = dict(format=1, backup_id='20261130T120000Z-'+'a'*32, sha256='b'*64, ciphertext_bytes=123)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'custody.json'
+            with self.assertRaises(ValueError):
+                backup.check_custody_receipt(path, 45, now)
+            backup.write_custody_receipt(path, manifest, now)
+            self.assertEqual(backup.check_custody_receipt(path, 30, now), {'status':'fresh', 'age_seconds':1800})
+            with self.assertRaises(ValueError):
+                backup.check_custody_receipt(path, 30, now + timedelta(seconds=1))
+            with self.assertRaises(ValueError):
+                backup.check_custody_receipt(path, 90, now - timedelta(seconds=1))
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                backup.check_custody_receipt(path, 90, now)
 
 
 if __name__ == '__main__':

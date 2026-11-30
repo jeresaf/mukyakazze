@@ -1,0 +1,15 @@
+# Optional operator overlay using reviewed, preloaded registry digests.
+# Use with compose.production.yaml only. The archived source fixture still builds.
+services:
+  backend:
+    build: !reset null
+    image: ${MUK_BACKEND_IMAGE_REPOSITORY:?set approved backend registry/repository}@sha256:${MUK_BACKEND_IMAGE_DIGEST:?set approved backend digest hex}
+    pull_policy: never
+  migrate:
+    build: !reset null
+    image: ${MUK_BACKEND_IMAGE_REPOSITORY:?set approved backend registry/repository}@sha256:${MUK_BACKEND_IMAGE_DIGEST:?set approved backend digest hex}
+    pull_policy: never
+  admin:
+    build: !reset null
+    image: ${MUK_ADMIN_IMAGE_REPOSITORY:?set approved admin registry/repository}@sha256:${MUK_ADMIN_IMAGE_DIGEST:?set approved admin digest hex}
+    pull_policy: never

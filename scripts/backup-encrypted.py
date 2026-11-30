@@ -17,6 +17,7 @@ import uuid
 
 TIMEOUT = 3600
 ID = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{32}')
+DIGEST = re.compile(r'[0-9a-f]{64}')
 
 
 def require(condition, message):
@@ -141,20 +142,85 @@ def fetch_backup(prefix, backup_id, destination):
     return evidence
 
 
+def receipt_age(receipt, now):
+    require(isinstance(receipt, dict) and set(receipt) == {
+        'format', 'kind', 'backup_id', 'ciphertext_bytes', 'sha256', 'verified_at',
+    } and type(receipt['format']) is int and receipt['format'] == 1 and receipt['kind'] == 'coordinated_custody',
+        'Expected a coordinated backup completion receipt')
+    require(isinstance(receipt['backup_id'], str) and ID.fullmatch(receipt['backup_id'])
+            and type(receipt['ciphertext_bytes']) is int and receipt['ciphertext_bytes'] > 0
+            and isinstance(receipt['sha256'], str) and DIGEST.fullmatch(receipt['sha256'])
+            and isinstance(receipt['verified_at'], str) and receipt['verified_at'].endswith('Z'),
+            'Invalid completion receipt')
+    started = datetime.strptime(receipt['backup_id'].split('-')[0], '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+    verified = datetime.fromisoformat(receipt['verified_at'])
+    require(started <= verified <= now, 'Completion receipt has an invalid timeline')
+    return (now - started).total_seconds()
+
+
+def read_receipt(path):
+    require(not path.is_symlink() and path.is_file(), 'Completion receipt is missing or unsafe')
+    with path.open('rb') as stream:
+        data = stream.read(4097)
+    require(len(data) <= 4096, 'Oversized completion receipt')
+    return json.loads(data.decode('utf-8'))
+
+
+def write_custody_receipt(path, evidence, now):
+    directory = path.parent
+    require(path.is_absolute() and directory.resolve(strict=True) == directory and not path.is_symlink(),
+            'Use a canonical private completion receipt path')
+    if os.name == 'posix':
+        require(not directory.stat().st_mode & 0o077, 'Completion receipt directory must be private')
+    receipt = {**evidence, 'kind': 'coordinated_custody', 'verified_at': now.isoformat().replace('+00:00', 'Z')}
+    receipt_age(receipt, now)
+    with tempfile.TemporaryDirectory(prefix='.receipt-', dir=directory) as scratch:
+        staged = Path(scratch) / 'receipt'
+        with staged.open('x', encoding='utf-8') as stream:
+            os.chmod(staged, 0o600)
+            json.dump(receipt, stream, sort_keys=True)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
+        if os.name == 'posix':
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+def check_custody_receipt(path, max_age_minutes, now):
+    require(type(max_age_minutes) is int and 1 <= max_age_minutes <= 525600, 'Invalid backup freshness limit')
+    age = receipt_age(read_receipt(path), now)
+    require(age <= max_age_minutes * 60, 'Coordinated backup is older than the approved freshness limit')
+    return {'status': 'fresh', 'age_seconds': int(age)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('backup')
-    commands.add_parser('backup-custody')
+    custody = commands.add_parser('backup-custody')
+    custody.add_argument('--completion-receipt', type=Path)
+    check = commands.add_parser('check-custody-receipt')
+    check.add_argument('path', type=Path)
+    check.add_argument('--max-age-minutes', type=int, required=True)
     fetch = commands.add_parser('fetch'); fetch.add_argument('backup_id'); fetch.add_argument('destination', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.command == 'check-custody-receipt':
+            print(json.dumps(check_custody_receipt(args.path, args.max_age_minutes, datetime.now(timezone.utc)), sort_keys=True))
+            return
         prefix = remote_prefix(os.getenv('MUK_BACKUP_REMOTE'))
         if args.command == 'backup':
             result = create_backup(prefix, os.getenv('PGDATABASE'), os.getenv('MUK_BACKUP_RECIPIENT'))
         elif args.command == 'backup-custody':
             result = create_backup(prefix, os.getenv('PGDATABASE'), os.getenv('MUK_BACKUP_RECIPIENT'), encrypt=encrypt_custody)
+            if args.completion_receipt:
+                write_custody_receipt(args.completion_receipt, result, datetime.now(timezone.utc))
         else:
             result = fetch_backup(prefix, args.backup_id, args.destination)
         print(json.dumps(result, sort_keys=True))

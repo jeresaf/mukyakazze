@@ -1,9 +1,11 @@
 """Synthetic evidence only. No deployment, Docker, network or real database."""
 import importlib.util
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import magazine_release as magazine
 
 spec = importlib.util.spec_from_file_location('release', Path(__file__).with_name('release-readiness.py'))
 release = importlib.util.module_from_spec(spec)
@@ -24,7 +26,7 @@ def measurements(n, mixed=False):
                 'budget_p95_ms': 1000 if k in ('create','verify') else 500} for k in keys}
 
 
-class GateTests(unittest.TestCase):
+class EvidenceFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -59,8 +61,10 @@ class GateTests(unittest.TestCase):
         write(self.root/'release.json', self.manifest)
 
     def verify(self):
-        return release.verify_bundle(self.root, COMMIT, TARGET, release.load_performance_evaluator())
+        return release.verify_bundle(self.root, COMMIT, TARGET, release.load_performance_evaluator(), profile='admin')
 
+
+class GateTests(EvidenceFixture):
     def test_complete_bundle_is_review_only(self):
         self.assertEqual(self.verify()['status'], 'READY_FOR_OWNER_REVIEW')
         self.assertIs(self.verify()['deployment_authorized'], False)
@@ -120,6 +124,168 @@ class GateTests(unittest.TestCase):
         path=self.root/'performance/summary.json'; summary=release.read_json(path); summary['results'].pop()
         write(path,summary); self.refresh()
         with self.assertRaises(ValueError): self.verify()
+
+
+class MagazineGateTests(EvidenceFixture):
+    def setUp(self):
+        super().setUp()
+        self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        self.date = '2026-11-29T10:00:00Z'
+        self.reviews = {}
+        self.manifest['format'] = 2
+        for name in release.MAGAZINE_GATES:
+            self.reviews[name] = dict(format=1, source_commit=COMMIT, target=TARGET,
+                scope={'magazine_qualification': 'synthetic', 'magazine_governance': 'governance'}.get(name, 'target-equivalent'),
+                reviewed_at=self.date, details={}, attachments={})
+            self.manifest['gates'][name] = dict(status='PASS', reviewer='fixture-reviewer', evidence=name+'.json', sha256='')
+        self.fill_reviews()
+        self.save()
+
+    def add_attachment(self, gate, name, body=None):
+        path = self.root / (gate + '-' + name + ('.json' if body is not None else '.txt'))
+        if body is None:
+            path.write_text('Synthetic evidence for policy tests', encoding='utf-8')
+        else:
+            write(path, body)
+        self.reviews['magazine_' + gate]['attachments'][name] = {'path': path.name, 'sha256': release.digest_file(path)}
+        return path
+
+    def fill_reviews(self):
+        current = {name.removeprefix('magazine_'): record['details'] for name, record in self.reviews.items()}
+        workflows = [dict(name=name, status='completed', conclusion='success', headSha=COMMIT,
+            url=f'https://github.com/jeresaf/mukyakazze/actions/runs/{i}') for i, name in enumerate(sorted(magazine.WORKFLOWS), 1)]
+        current['qualification']['hosted_run'] = next(item['url'] for item in workflows if item['name']=='End-to-end magazine qualification')
+        self.add_attachment('qualification', 'hosted_workflows', workflows)
+        editions = [dict(revision=i, pages=6, manifest=str(i)*64, bytes=2048,
+            files={'magazine.pdf':'a'*64, 'page-01.png':'b'*64},
+            decisions=['authorize', 'prepare', 'release', 'request'] + (['supersede'] if i==1 else []),
+            job_state='EXPIRED' if i==1 else 'SUCCEEDED', custody_state='WITHDRAWN' if i==1 else 'AVAILABLE',
+            publication_state='SUPERSEDED' if i==1 else 'RELEASED') for i in (1, 2)]
+        self.add_attachment('qualification', 'acceptance', dict(commit=COMMIT, renderer_image='sha256:'+'a'*64,
+            verified_occurrences=11, editions=editions, publication_downloads=4))
+        self.add_attachment('qualification', 'visual', dict(dimensions_px=[1080,1350], dimensions_pt=[810,1012.5],
+            over_roster_ceiling_rejected=True, browser_editions=[{'revision':i,'pages':6} for i in (1, 2)],
+            profiles={'minimum':{'pages':5,'maximum_pixel_delta_fraction':0},'typical':{'pages':7},
+                      'content_ceiling':{'pages':58}}))
+        self.add_attachment('qualification', 'recovery', dict(restored_versions=2, ciphertext_corruption_rejected=True,
+            missing_artifact_rejected=True, cleared_sessions=True, preserved_artifact_hashes=True,
+            quarantine_and_interruption_confirmed=True, post_snapshot_replayed=[
+                'withdrawal', 'recipient_revocation', 'editorial_approval_change', 'account_session_change']))
+        current['runtime'].update(mode='preview', custody_capacity_mib=1024, preview_retention_days=30,
+            **{name+'_image':'sha256:'+'b'*64 for name in ('admin','web','renderer','dispatcher')},
+            **dict.fromkeys(('web_custody_read_only','web_docker_unavailable','isolated_renderer','separate_operator',
+                'restricted_runtime_database','https_verified','production_receipts_disabled','anonymous_access_denied',
+                'cross_account_access_denied','cold_start_probe_passed'), True))
+        self.add_attachment('runtime', 'target_performance', dict(source_commit=COMMIT, target=TARGET,
+            seed_occurrences=50000, concurrent_sessions=50, duration_seconds=120, correctness_passed=True,
+            administrative_p95_ms=dict.fromkeys(magazine.ADMIN_BUDGETS, 200)))
+        current['backup_retention'].update(rpo_minutes=60,rto_minutes=120,backup_interval_minutes=30,observed_rpo_minutes=18,
+            observed_rto_minutes=20,offsite_retention_days=90,preview_retention_days=30,restore_tested_at=self.date,
+            **dict.fromkeys(('joint_encrypted_backup','immutability_tested','independent_restore_host','keys_separated',
+                'copied_sessions_cleared','publication_quarantine_verified','publication_references_preserved'), True))
+        current['monitoring'].update(dashboard='fixture-dashboard',incident_owner='fixture-on-call',
+            alerts={name:dict(threshold=1,unit=unit,owner='fixture-on-call',severity='page',tested_at=self.date)
+                    for name, unit in magazine.ALERT_UNITS.items()})
+        current['rollback'].update(operator='fixture-operations',tested_at=self.date,
+            **dict.fromkeys(('previous_images_pinned','application_rollback_rehearsed','joint_restore_rehearsed',
+                 'schema_compatibility_verified','release_abort_exercised','destructive_migration_reversal_disabled'), True))
+        current['governance'].update(delivery_policy='simulation_only',release_scope='private_preview_operations',
+            approvals={role:dict(principal=person,decision='approved_for_owner_review',approved_at=self.date)
+                for role, person in {'release_owner':'fixture-owner','security_reviewer':'fixture-security',
+                  'editorial_owner':'fixture-editor','infrastructure_operator':'fixture-operations'}.items()})
+        self.manifest['gates']['magazine_governance']['reviewer'] = 'fixture-owner'
+        self.manifest['gates']['magazine_runtime']['reviewer'] = 'fixture-security'
+        for gate, refs in {
+            'runtime': ('runtime_probe','image_provenance'),
+            'backup_retention': ('approved_retention_and_objectives','offsite_immutability_probe','independent_restore_report'),
+            'monitoring': ('alert_delivery_record','monitoring_and_incident_runbook'),
+            'rollback': ('rollback_runbook','rollback_rehearsal'), 'governance': magazine.APPROVERS,
+        }.items():
+            for name in refs:
+                self.add_attachment(gate, name)
+
+    def save(self):
+        for name, document in self.reviews.items():
+            write(self.root/(name+'.json'), document)
+        self.refresh()
+
+    def verify(self):
+        return release.verify_bundle(self.root, COMMIT, TARGET, release.load_performance_evaluator(), now=self.now)
+
+    def test_magazine_profile_extends_original_twelve_gates(self):
+        result = self.verify()
+        self.assertEqual(result['gate_count'], 18)
+        self.assertEqual(result['profile'], 'magazine')
+        self.assertIs(result['deployment_authorized'], False)
+
+    def test_legacy_bundle_is_insufficient_by_default(self):
+        self.manifest['format'] = 1
+        self.manifest['gates'] = {name:self.manifest['gates'][name] for name in release.GATES}
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'Release identity'):
+            self.verify()
+
+    def test_review_and_controls_reject_wrong_values(self):
+        changes = [
+            ('magazine_runtime', lambda doc: doc.update(scope='synthetic')),
+            ('magazine_runtime', lambda doc: doc.update(source_commit='b'*40)),
+            ('magazine_runtime', lambda doc: doc['details'].update(production_receipts_disabled=False)),
+            ('magazine_runtime', lambda doc: doc['details'].update(web_custody_read_only=False)),
+            ('magazine_runtime', lambda doc: doc['details'].update(renderer_image='renderer:latest')),
+            ('magazine_monitoring', lambda doc: doc['details']['alerts'].pop('monitor_silence')),
+            ('magazine_monitoring', lambda doc: doc['details']['alerts']['backup_freshness'].update(threshold=61)),
+            ('magazine_backup_retention', lambda doc: doc['details'].update(backup_interval_minutes=61)),
+            ('magazine_backup_retention', lambda doc: doc['details'].update(observed_rto_minutes=121)),
+            ('magazine_backup_retention', lambda doc: doc['details'].update(preview_retention_days=31)),
+            ('magazine_backup_retention', lambda doc: doc['details'].update(restore_tested_at='2026-09-01T00:00:00Z')),
+            ('magazine_rollback', lambda doc: doc['details'].update(operator='other')),
+            ('magazine_rollback', lambda doc: doc['details'].update(joint_restore_rehearsed=False)),
+            ('magazine_governance', lambda doc: doc['details'].update(delivery_policy='live')),
+            ('magazine_governance', lambda doc: doc['details']['approvals']['editorial_owner'].update(principal='FIXTURE-OWNER')),
+            ('magazine_governance', lambda doc: doc.update(reviewed_at='2026-12-10T12:00:00Z')),
+        ]
+        for gate, change in changes:
+            with self.subTest(gate=gate, check=changes.index((gate, change))):
+                before = json.loads(json.dumps(self.reviews[gate]))
+                change(self.reviews[gate])
+                self.save()
+                try:
+                    with self.assertRaises(ValueError):
+                        self.verify()
+                finally:
+                    self.reviews[gate] = before
+
+    def test_raw_report_flags_do_not_override_budget(self):
+        doc = self.reviews['magazine_runtime']
+        file = self.root/doc['attachments']['target_performance']['path']
+        body = release.read_json(file)
+        body['administrative_p95_ms']['listing'] = 500
+        self.add_attachment('runtime', 'target_performance', body)
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'original latency budgets'):
+            self.verify()
+
+    def test_hosted_workflow_requires_exact_commit_and_success(self):
+        ref = self.reviews['magazine_qualification']['attachments']['hosted_workflows']
+        runs = release.read_json(self.root/ref['path'])
+        runs[0]['headSha'] = 'b'*40
+        self.add_attachment('qualification', 'hosted_workflows', runs)
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'Unqualified hosted workflow'):
+            self.verify()
+
+    def test_modified_attachment_rejected(self):
+        ref = self.reviews['magazine_rollback']['attachments']['rollback_rehearsal']
+        (self.root/ref['path']).write_text('Modified evidence', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.verify()
+
+    def test_attachment_reuse_rejected(self):
+        refs = self.reviews['magazine_rollback']['attachments']
+        refs['rollback_rehearsal'] = refs['rollback_runbook']
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.verify()
 
 
 if __name__ == '__main__': unittest.main()

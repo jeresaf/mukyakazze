@@ -3,6 +3,8 @@ Admin-first modular monolith. **PARTIAL / NOT PRODUCTION QUALIFIED.** No public 
 
 For current magazine development, see the [end-to-end qualification and traceability matrix](docs/PHASE_06G_END_TO_END_QUALIFICATION.md), [publication and distribution runbook](docs/PHASE_06F_MAGAZINE_PUBLICATION.md), [rendering gateway runbook](docs/PHASE_06E3_RENDER_GATEWAY.md) and [custody and recovery runbook](docs/PHASE_06E4_ARTIFACT_CUSTODY.md).
 
+For release preparation, see the [Phase 07A operational readiness and governance guide](docs/PHASE_07A_OPERATIONAL_READINESS.md) and [deployment and rollback runbooks](docs/PHASE_07A_DEPLOYMENT_AND_ROLLBACK.md).
+
 ## Local startup (Docker required; not executed in the authoring environment)
 1. Copy `.env.example` to `.env`. Replace both placeholders with independently generated secrets (`python -c "import secrets; print(secrets.token_urlsafe(64))"`). Keep DEBUG=1 only for loopback development. Never commit .env.
 2. `docker compose up --build -d` and `docker compose logs backend`. Confirm migrations succeeded.

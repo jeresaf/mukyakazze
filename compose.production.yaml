@@ -9,6 +9,7 @@ x-backend: &backend
     MUK_ADMIN_HOST: ${MUK_ADMIN_HOST:?set administrative hostname}
     TRUST_HTTPS_PROXY: '1'
     TRUSTED_LOGIN_PROXY_CIDRS: 172.29.73.2/32
+    MUK_MAGAZINE_COMPONENT: web
     PYTHONDONTWRITEBYTECODE: '1'
   volumes:
     - ${MUK_DB_CA_DIR:?set absolute database CA directory}:/run/muk-db-ca:ro

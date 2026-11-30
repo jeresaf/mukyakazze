@@ -113,6 +113,9 @@ token = c.get(base+'auth/session/').json()['csrf_token']
 r = test_editorial.write(c, token, 'post', base+'auth/login/', {'email':'administrator@example.test','password':test_editorial.PASSWORD})
 assert r.status_code == 200, r.content
 token = r.json()['csrf_token']
+assert not c.get(base+'auth/session/').json()['permissions']['magazine_receipts']
+receipt = c.get('/api/v1/magazine-receipts/')
+assert receipt.status_code == 404 and 'no-store' in receipt['Cache-Control']
 r = test_editorial.write(c, token, 'post', base+'users/', {'email':'privilege-probe@example.test','display_name':'Fixture probe','password':'Fixture-only-privilege-57!','roles':['Collector']})
 assert r.status_code == 201, r.content
 user = r.json(); path = base+'users/'+user['id']+'/'

@@ -4,6 +4,7 @@ from time import sleep
 from uuid import UUID
 
 from django.core.management.base import BaseCommand, CommandError
+from django.conf import settings
 from django.db import DatabaseError, close_old_connections
 
 from editorial.models import RenderJob
@@ -21,6 +22,8 @@ class Command(BaseCommand):
         actions.add_parser('recover').add_argument('job_id', type=UUID)
 
     def handle(self, *args, **options):
+        if getattr(settings, 'MAGAZINE_COMPONENT', 'dispatcher') != 'dispatcher':
+            raise CommandError('Rendering is restricted to the dispatcher component.')
         if os.name != 'posix' or os.getuid() == 0:
             raise CommandError('Use the dedicated nonroot Linux dispatcher.')
         os.umask(0o027)

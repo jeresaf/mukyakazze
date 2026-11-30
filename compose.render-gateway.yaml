@@ -3,6 +3,7 @@
 services:
   backend:
     environment:
+      MUK_MAGAZINE_OPERATIONS: preview
       MUK_RENDER_ARTIFACT_ROOT: /run/muk-render-artifacts
     group_add:
       - "${MUK_RENDER_ARTIFACT_GID:?set the private artifact reader group ID}"

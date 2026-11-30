@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline admin release evidence preflight; never deploys or grants approval."""
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -20,6 +21,10 @@ GATES = (
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 MAX_JSON = 8 * 1024 * 1024
+MAGAZINE_GATES = (
+    'magazine_qualification', 'magazine_runtime', 'magazine_monitoring',
+    'magazine_backup_retention', 'magazine_rollback', 'magazine_governance',
+)
 
 
 def require(condition, message):
@@ -35,11 +40,16 @@ def unique_pairs(pairs):
     return result
 
 
-def read_json(path):
-    require(path.is_file() and path.stat().st_size <= MAX_JSON, 'Missing or oversized JSON evidence')
+def read_json(path, *, expected_digest=None):
+    require(path.is_file(), 'Missing JSON evidence')
+    with path.open('rb') as stream:
+        data = stream.read(MAX_JSON + 1)
+    require(0 < len(data) <= MAX_JSON, 'Missing or oversized JSON evidence')
+    if expected_digest is not None:
+        require(hashlib.sha256(data).hexdigest() == expected_digest, 'JSON evidence digest mismatch')
     def invalid_constant(_):
         raise ValueError('Non-finite JSON number')
-    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_pairs,
+    return json.loads(data.decode('utf-8'), object_pairs_hook=unique_pairs,
                       parse_constant=invalid_constant)
 
 
@@ -112,19 +122,22 @@ def verify_performance(root, commit, evaluate):
             'Mixed workload reconciliation mismatch')
 
 
-def verify_bundle(root, commit, target, evaluate):
+def verify_bundle(root, commit, target, evaluate, *, profile='magazine', now=None):
+    require(profile in ('admin', 'magazine'), 'Unknown release profile')
     require(isinstance(commit, str) and SHA.fullmatch(commit), 'Expected full release commit SHA')
     require(isinstance(target, str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', target),
             'Expected explicit environment identifier')
     root = root.resolve(strict=True)
     manifest = read_json(evidence_file(root, 'release.json'))
+    expected_gates = GATES + MAGAZINE_GATES if profile == 'magazine' else GATES
     require(isinstance(manifest, dict) and set(manifest) == {'format','source_commit','target','gates'} and
-            type(manifest['format']) is int and manifest['format'] == 1 and
+            type(manifest['format']) is int and manifest['format'] == (2 if profile == 'magazine' else 1) and
             manifest['source_commit'] == commit and manifest['target'] == target, 'Release identity mismatch')
     gates = manifest['gates']
-    require(isinstance(gates, dict) and set(gates) == set(GATES), 'Missing or unknown release gates')
-    seen = set()
-    for gate in GATES:
+    require(isinstance(gates, dict) and set(gates) == set(expected_gates), 'Missing or unknown release gates')
+    seen = {evidence_file(root, 'release.json')}
+    paths = {}
+    for gate in expected_gates:
         record = gates[gate]
         require(isinstance(record, dict) and set(record) == {'status','reviewer','evidence','sha256'} and
                 record['status'] == 'PASS' and isinstance(record['reviewer'], str) and
@@ -133,12 +146,37 @@ def verify_bundle(root, commit, target, evaluate):
         path = evidence_file(root, record['evidence'])
         require(path not in seen and path.name != 'release.json' and path.stat().st_size > 0,
                 'Evidence must be distinct and nonempty: '+gate)
+        if gate in MAGAZINE_GATES:
+            require(path.stat().st_size <= MAX_JSON, 'Oversized magazine review')
         seen.add(path)
         require(digest_file(path) == record['sha256'], 'Evidence digest mismatch: '+gate)
+        paths[gate] = path
     require(gates['controlled_performance']['evidence'] == 'performance/index.json',
             'Controlled performance review must bind the raw reports')
     verify_performance(root, commit, evaluate)
-    return {'source_commit': commit, 'target': target, 'gate_count': len(GATES),
+    if profile == 'magazine':
+        spec = importlib.util.spec_from_file_location('magazine_release', Path(__file__).with_name('magazine_release.py'))
+        policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(policy)
+        seen.update(evidence_file(root, f'performance/{path}') for path in
+                    ('summary.json', 'run-1.json', 'run-2.json', 'run-3.json'))
+
+        def attachment(record, *, machine_readable=False):
+            require(isinstance(record, dict) and set(record) == {'path', 'sha256'}
+                    and isinstance(record['sha256'], str) and DIGEST.fullmatch(record['sha256']),
+                    'Invalid attachment reference')
+            path = evidence_file(root, record['path'])
+            require(path not in seen and path.name != 'release.json' and 0 < path.stat().st_size <= MAX_JSON,
+                    'Attachment must be distinct and bounded')
+            seen.add(path)
+            if machine_readable:
+                return read_json(path, expected_digest=record['sha256'])
+            require(digest_file(path) == record['sha256'], 'Attachment digest mismatch')
+
+        reviews = {name: (read_json(paths[name], expected_digest=gates[name]['sha256']), gates[name]['reviewer'])
+                   for name in MAGAZINE_GATES}
+        policy.verify(reviews, commit=commit, target=target, now=now or datetime.now(timezone.utc), attachment=attachment)
+    return {'source_commit': commit, 'target': target, 'profile': profile, 'gate_count': len(expected_gates),
             'status': 'READY_FOR_OWNER_REVIEW', 'deployment_authorized': False}
 
 
@@ -147,10 +185,12 @@ def main():
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--commit', required=True)
     parser.add_argument('--target', required=True)
+    parser.add_argument('--profile', choices=('magazine', 'admin'), default='magazine',
+                        help='Use admin only for the legacy admin-only release scope.')
     args = parser.parse_args()
     try:
-        result = verify_bundle(args.bundle, args.commit, args.target, load_performance_evaluator())
-    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        result = verify_bundle(args.bundle, args.commit, args.target, load_performance_evaluator(), profile=args.profile)
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
         # Avoid dumping arbitrary evidence or paths into logs.
         print('BLOCKED: evidence missing, invalid or inconsistent. No deployment authorized.', file=sys.stderr)
         return 1

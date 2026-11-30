@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from .settings import *  # noqa: F403
+from .magazine_operations import read_only_mount, validate, web_docker_unavailable
 
 
 def require(condition, message):
@@ -29,3 +30,9 @@ DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 # Same-origin only; no wildcard or cross-origin trust exceptions.
 CSRF_TRUSTED_ORIGINS = []
 SECURE_REFERRER_POLICY = 'same-origin'
+
+MAGAZINE_OPERATIONS, MAGAZINE_COMPONENT = validate(os.environ, root=RENDER_ARTIFACT_ROOT,
+    retention_days=CUSTODY_RETENTION_DAYS, capacity_bytes=CUSTODY_CAPACITY_BYTES)
+require(MAGAZINE_COMPONENT != 'web' or web_docker_unavailable(), 'Docker access is forbidden in the production web process')
+require(MAGAZINE_COMPONENT != 'web' or MAGAZINE_OPERATIONS == 'disabled' or read_only_mount(RENDER_ARTIFACT_ROOT),
+        'The production preview custody mount must be read-only')

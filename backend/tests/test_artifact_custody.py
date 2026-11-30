@@ -370,7 +370,11 @@ def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, set
     subprocess.run(['rclone', 'config', 'create', 'fixture', 'local'], env=environment, check=True, capture_output=True)
     script = Path(__file__).resolve().parents[2] / 'scripts' / 'backup-encrypted.py'
     started = monotonic()
-    evidence = json.loads(subprocess.check_output([sys.executable, script, 'backup-custody'], env=environment, timeout=300))
+    receipt = fixture / 'custody-completion.json'
+    evidence = json.loads(subprocess.check_output([sys.executable, script, 'backup-custody', '--completion-receipt', receipt],
+                                                   env=environment, timeout=300))
+    checked = json.loads(subprocess.check_output([sys.executable, script, 'check-custody-receipt', receipt, '--max-age-minutes', '60']))
+    assert checked['status'] == 'fresh'
     ciphertext, archive = fixture / 'checked.age', fixture / 'recovery.tar'
     subprocess.run([sys.executable, script, 'fetch', evidence['backup_id'], ciphertext], env=environment, check=True, capture_output=True)
     subprocess.run(['age', '--decrypt', '-i', identity, '-o', archive, ciphertext], check=True, capture_output=True)

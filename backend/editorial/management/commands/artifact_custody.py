@@ -5,6 +5,7 @@ import subprocess
 import tarfile
 from uuid import UUID
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection
 
@@ -32,6 +33,9 @@ class Command(BaseCommand):
             actions.add_parser(action).add_argument('archive', type=Path)
 
     def handle(self, **options):
+        component = getattr(settings, 'MAGAZINE_COMPONENT', None)
+        if component == 'web' or (component == 'backup' and options['action'] != 'pack'):
+            raise CommandError('This custody operation requires its dedicated operator component.')
         if os.name != 'posix' or os.getuid() == 0:
             raise CommandError('Use a dedicated nonroot Linux operator.')
         os.umask(0o027 if options['action'] == 'restore' else 0o077)

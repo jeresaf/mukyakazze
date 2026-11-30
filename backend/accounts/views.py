@@ -5,6 +5,7 @@ from django.db import IntegrityError, connection, transaction
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 from django.utils.decorators import method_decorator
 from rest_framework import generics, permissions, serializers
@@ -132,10 +133,12 @@ class Audit(generics.ListAPIView):
     serializer_class = AuditOutput
     queryset = AuditEvent.objects.all()
 
+@never_cache
 @require_GET
 def live(request):
     return JsonResponse({'status': 'ok'})
 
+@never_cache
 @require_GET
 def ready(request):
     try:

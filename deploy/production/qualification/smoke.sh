@@ -43,6 +43,19 @@ for role in runtime migration; do
   printf '%s\n' "DJANGO_SECRET_KEY=$secret" POSTGRES_DB=muk_prod_fixture POSTGRES_HOST=fixture-db POSTGRES_PORT=5432 "POSTGRES_USER=$user" "POSTGRES_PASSWORD=$password" > "$envfile"
 done
 "${compose[@]}" config --quiet
+(
+  export MUK_BACKEND_IMAGE_REPOSITORY=registry.example.test/muk/backend MUK_ADMIN_IMAGE_REPOSITORY=registry.example.test/muk/admin
+  export MUK_BACKEND_IMAGE_DIGEST=$(printf '%064d' 1) MUK_ADMIN_IMAGE_DIGEST=$(printf '%064d' 2)
+  docker compose -f compose.production.yaml -f compose.production.images.yaml --profile ops config --format json |
+    python -c 'import json,os,sys
+services = json.load(sys.stdin)["services"]
+for service, variable in [("backend","BACKEND"),("migrate","BACKEND"),("admin","ADMIN")]:
+    entry = services[service]
+    digest = os.environ["MUK_"+variable+"_IMAGE_DIGEST"]
+    repository = os.environ["MUK_"+variable+"_IMAGE_REPOSITORY"]
+    assert entry["image"] == repository + "@sha256:" + digest
+    assert not entry.get("build") and entry["pull_policy"] == "never"'
+)
 "${compose[@]}" build backend admin migrate
 "${compose[@]}" up -d --wait fixture-db
 "${compose[@]}" run --rm migrate
@@ -53,7 +66,35 @@ CREATE ROLE fixture_runtime LOGIN PASSWORD :'fixture_password' NOSUPERUSER NOCRE
 SQL
 "${compose[@]}" exec -T fixture-db psql -X -v ON_ERROR_STOP=1 -U fixture_owner -d muk_prod_fixture \
   -v database_name=muk_prod_fixture -v runtime_role=fixture_runtime < deploy/production/runtime-grants.sql
+if "${compose[@]}" run --rm --no-deps -T -e MUK_MAGAZINE_SIMULATION=1 backend python manage.py check > "$root/simulation.log" 2>&1; then
+  echo 'Production accepted the simulation flag' >&2
+  exit 1
+fi
+grep -q 'Magazine simulation settings are forbidden in production' "$root/simulation.log"
+# Use the nonroot runner as the isolated custody reader for this access-mode probe.
+mkdir -m 750 "$root/custody"
+preview=(run --rm --no-deps -T --user "$(id -u):$(id -g)" -e MUK_MAGAZINE_OPERATIONS=preview
+  -e MUK_RENDER_ARTIFACT_ROOT=/run/muk-render-artifacts -e MUK_CUSTODY_RETENTION_DAYS=30
+  -e MUK_CUSTODY_CAPACITY_MIB=1024)
+"${compose[@]}" "${preview[@]}" -v "$root/custody:/run/muk-render-artifacts:ro" backend \
+  python manage.py magazine_health --inventory > "$root/magazine-preview.json"
+python - "$root/magazine-preview.json" <<'PY'
+import json,sys
+data = json.load(open(sys.argv[1]))
+assert data['status'] == 'ok' and data['problems'] == [] and data['custody']['stored_bytes'] == 0
+PY
+if "${compose[@]}" "${preview[@]}" -v "$root/custody:/run/muk-render-artifacts:rw" backend \
+    python manage.py check > "$root/magazine-writable.log" 2>&1; then
+  echo 'Production accepted writable web custody' >&2
+  exit 1
+fi
+grep -q 'The production preview custody mount must be read-only' "$root/magazine-writable.log"
 "${compose[@]}" up -d --wait backend admin
+"${compose[@]}" exec -T backend python manage.py magazine_health > "$root/magazine-disabled.json"
+python - "$root/magazine-disabled.json" <<'PY'
+import json,sys
+assert json.load(open(sys.argv[1])) == {'component':'web','mode':'disabled','problems':[],'status':'disabled'}
+PY
 # Verify the actual trusted proxy address and the distinct backend address.
 for pair in admin:172.29.73.2 backend:172.29.73.3; do
   service=${pair%%:*}; expected=${pair#*:}
@@ -87,6 +128,7 @@ assert any(line.startswith('set-cookie: csrftoken=') and 'secure' in line and 's
 assert json.load(open(sys.argv[2]))['user'] is None
 PY
 [[ $(curl "${curl_args[@]}" -o /dev/null -w '%{http_code}' "$url/api/v1/admin/events/") == 403 ]]
+[[ $(curl "${curl_args[@]}" -o /dev/null -w '%{http_code}' "$url/api/v1/magazine-receipts/") == 403 ]]
 [[ $(curl --noproxy '*' --connect-to "admin.example.test:80:127.0.0.1:$http_port" --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' http://admin.example.test/) == 308 ]]
 # Verify forged protocol header cannot trigger an HTTPS redirect loop.
 curl "${curl_args[@]}" --fail -H 'X-Forwarded-Proto: http' "$url/health/ready/" >/dev/null
@@ -94,4 +136,4 @@ curl "${curl_args[@]}" --fail -H 'X-Forwarded-Proto: http' "$url/health/ready/" 
 wrong=$(curl "${curl_args[@]}" -H 'Host: invalid.example.test' -o /dev/null -w '%{http_code}' "$url/" 2>/dev/null || true)
 [[ $wrong == 000 || $wrong == 400 || $wrong == 421 || $wrong == 444 ]]
 "${compose[@]}" exec -T -e MUK_PRIVILEGE_FIXTURE=1 backend python - < deploy/production/qualification/runtime-policy.py
-echo 'Synthetic HTTPS, migration, restricted runtime role, PostgreSQL TLS, health, anonymous access and proxy smoke checks passed.'
+echo 'Synthetic HTTPS, migration, restricted runtime role, PostgreSQL TLS, health, magazine isolation and proxy smoke checks passed.'
