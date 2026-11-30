@@ -2,6 +2,7 @@
 import os
 import sys
 from functools import partial
+from uuid import uuid4
 
 import django
 
@@ -14,13 +15,13 @@ if (os.environ.get('MUK_PRIVILEGE_FIXTURE') != '1' or
 
 django.setup()
 from django.db import connection, transaction, DatabaseError
-from django.test import Client
+from django.test import Client, override_settings
 
-READ = set('accounts_user accounts_user_groups accounts_user_user_permissions accounts_auditevent accounts_loginbucket auth_group auth_group_permissions auth_permission django_content_type django_migrations django_session catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence events_price events_verification events_eventattachment editorial_issue editorial_issueevent editorial_comingup'.split())
-MUTABLE = set('accounts_user accounts_loginbucket catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence editorial_issue'.split())
+READ = set('accounts_user accounts_user_groups accounts_user_user_permissions accounts_auditevent accounts_loginbucket auth_group auth_group_permissions auth_permission django_content_type django_migrations django_session catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence events_price events_verification events_eventattachment editorial_issue editorial_issueevent editorial_comingup editorial_renderjob editorial_renderartifact'.split())
+MUTABLE = set('accounts_user accounts_loginbucket catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence editorial_issue editorial_renderjob'.split())
 REPLACE = set('django_session events_price editorial_issueevent'.split())
 REINSERT = set('accounts_user_groups events_eventattachment editorial_comingup'.split())
-APPEND = {'accounts_auditevent', 'events_verification'}
+APPEND = {'accounts_auditevent', 'events_verification', 'editorial_renderartifact'}
 
 with connection.cursor() as cur:
     cur.execute("SELECT current_user, current_database(), ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
@@ -58,6 +59,9 @@ for statement in (
     'DELETE FROM accounts_user WHERE false',
     'UPDATE auth_permission SET codename=codename WHERE false',
     'DELETE FROM django_migrations WHERE false',
+    'DELETE FROM editorial_renderjob WHERE false',
+    'UPDATE editorial_renderartifact SET name=name WHERE false',
+    'DELETE FROM editorial_renderartifact WHERE false',
     'TRUNCATE accounts_auditevent',
     'ALTER TABLE events_verification DISABLE TRIGGER ALL',
     'CREATE TABLE public.privilege_probe (id integer)',
@@ -80,6 +84,8 @@ sys.path.insert(0, '/app/tests')
 import test_editorial
 import test_weekly_acceptance
 from accounts.models import User
+from editorial.models import Issue
+from editorial.render_jobs import claim_job, fail_job
 
 assert not User.objects.exists(), 'Fixture must start without users'
 secure_client = partial(Client, HTTP_HOST=os.environ['MUK_ADMIN_HOST'],
@@ -118,5 +124,18 @@ for tiers in ([{'tier':'VIP','kind':'PAID','amount_ugx':20000}], []):
     assert r.status_code == 200, r.content
     row = r.json()
     assert len(c.get(event_path+'ticket-tiers/').json()['tiers']) == len(tiers)
+issue_path = base + f'issues/{Issue.objects.get().pk}/'
+decision = c.get(issue_path + 'review/').json()
+assert decision['state'] == 'APPROVED'
+with override_settings(RENDER_ARTIFACT_ROOT='/fixture-only/no-artifacts'):
+    r = test_editorial.write(c, token, 'post', issue_path + 'render-jobs/', {
+        'expected_version': decision['version'], 'fingerprint': decision['fingerprint'],
+        'decision_id': decision['decision_id'], 'request_id': str(uuid4()),
+    })
+    assert r.status_code == 202, r.content
+    render = claim_job('synthetic-privilege-fixture', 'sha256:' + 'a' * 64)
+    assert str(render.pk) == r.json()['id']
+    assert fail_job(render.pk, render.attempt, 'RENDER_FAILED')
+    assert c.get(issue_path + f'render-jobs/{render.pk}/').json()['state'] == 'FAILED'
 assert test_editorial.write(c, token, 'post', base+'auth/logout/', {}).status_code == 204
-print('Runtime ACL inventory, 12 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket writes passed.')
+print('Runtime ACL inventory, 15 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')

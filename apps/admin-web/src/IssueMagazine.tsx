@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,magazineDownload,type MagazineBinding,type MagazineFormat} from './api';
+import {MagazineRenderJobs} from './MagazineRenderJobs';
 
 type Approval={version:number;state:string;ready:boolean;fingerprint:string;decision_id:string|null};
 type Pick={occurrence_id:string;rank:number|null;title:string;why_go:string;editorial_date:string;venue:{name:string};curator_playing:boolean;paid_feature:boolean};
@@ -49,7 +50,8 @@ export function IssueMagazine({id,number,version,canManage,onBusyChange}:{id:str
  <p>Cover: {preview.snapshot.cover.name} · Feature: {preview.snapshot.feature.title}</p><h3>{preview.snapshot.picks.title}</h3><p>{preview.snapshot.picks.byline}</p><p className="break-words">{preview.snapshot.picks.intro}</p>
  <ol className="space-y-2">{preview.snapshot.picks.occurrence_ids.map(key=>{const e=preview.snapshot.events.find(x=>x.occurrence_id===key)!;return <li key={key} className="border-b pb-2 break-words"><strong>{e.rank}. {e.title}</strong> · {e.editorial_date} · {e.venue.name}<p>{e.why_go}</p>{e.curator_playing&&<span>Curator involved. </span>}{e.paid_feature&&<span>Paid feature.</span>}</li>;})}</ol>
  <div className="flex flex-wrap gap-2"><button type="button" disabled={!binding||busy} onClick={()=>download('html')}>Download HTML preview</button><button type="button" disabled={!binding||busy} onClick={()=>download('bundle')}>Download verified ZIP bundle</button></div>
- <p>Open the downloaded HTML locally to see the magazine layout. Fixed-page PNG, PDF and captions are produced using the isolated offline exporter. The HTML preview does not guarantee page fit.</p></div>}
+ <p>Open the downloaded HTML locally to see the magazine layout. Use a rendering job to qualify fixed-page fit and generate PDF, PNG and caption files.</p></div>}
  {receipt&&<div className="space-y-2"><h3>Bundle integrity receipt</h3><p className="break-all">{receipt.filename} · SHA-256: <code>{receipt.sha256}</code></p><button type="button" disabled={busy} onClick={()=>saveFile(new Blob([JSON.stringify({...receipt,purpose:'INTERNAL_EDITORIAL_PREVIEW'},null,2)+'\n'],{type:'application/json'}),receipt.filename+'.receipt.json')}>Download integrity receipt</button><p>Retain the ZIP and receipt in protected custody. A previously downloaded copy is not revoked by changes to the issue.</p></div>}
+ {canManage&&<MagazineRenderJobs key={id} path={path+'render-jobs/'} binding={binding} busy={busy} task={task} saveFile={saveFile}/>}
  </section>;
 }

@@ -6,6 +6,15 @@ jobs:
   isolated-job:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: muk_gateway_ci
+          POSTGRES_USER: muk_gateway_ci
+          POSTGRES_PASSWORD: disposable-gateway-ci-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,3 +75,16 @@ jobs:
           assert all('container_id' not in s for s in states)
           print('Isolated five-page export and fail-closed overflow passed.')
           PY
+      - name: Qualify the authenticated gateway with the real isolated renderer
+        working-directory: backend
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_SECRET_KEY: disposable-gateway-ci-key-not-for-deployment-0123456789012345
+          POSTGRES_DB: muk_gateway_ci
+          POSTGRES_USER: muk_gateway_ci
+          POSTGRES_PASSWORD: disposable-gateway-ci-password
+          POSTGRES_HOST: 127.0.0.1
+        run: |
+          export MUK_GATEWAY_REAL_RENDER_IMAGE=$(cat "$RUNNER_TEMP/muk-render-image")
+          [[ $MUK_GATEWAY_REAL_RENDER_IMAGE =~ ^sha256:[0-9a-f]{64}$ ]]
+          python -m pytest -q tests/test_render_gateway.py

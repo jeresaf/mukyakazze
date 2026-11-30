@@ -70,3 +70,65 @@ class ComingUp(models.Model):
     class Meta:
         ordering = ['position', 'id']
         constraints = [models.UniqueConstraint(fields=['issue', 'position'], name='editorial_teaser_position_unique'), models.CheckConstraint(condition=Q(position__gte=1, position__lte=30), name='editorial_teaser_position_range')]
+
+
+class RenderJob(models.Model):
+    class State(models.TextChoices):
+        QUEUED = 'QUEUED'
+        RUNNING = 'RUNNING'
+        SUCCEEDED = 'SUCCEEDED'
+        FAILED = 'FAILED'
+        EXPIRED = 'EXPIRED'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    issue = models.ForeignKey(Issue, on_delete=models.PROTECT, related_name='+')
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    request_id = models.UUIDField()
+    session_version = models.PositiveIntegerField()
+    issue_version = models.PositiveIntegerField()
+    decision = models.ForeignKey('accounts.AuditEvent', on_delete=models.PROTECT, related_name='+')
+    fingerprint = models.CharField(max_length=64)
+    snapshot_sha256 = models.CharField(max_length=64)
+    bundle_sha256 = models.CharField(max_length=64, blank=True, default='')
+    bundle_size = models.PositiveIntegerField(null=True)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.QUEUED)
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    attempt = models.UUIDField(null=True, unique=True)
+    runner = models.CharField(max_length=64, blank=True, default='')
+    image_id = models.CharField(max_length=71, blank=True, default='')
+    failure = models.CharField(max_length=32, blank=True, default='')
+    manifest_sha256 = models.CharField(max_length=64, blank=True, default='')
+    page_count = models.PositiveSmallIntegerField(null=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['state', 'created_at'], name='render_job_queue_idx'),
+            models.Index(fields=['requested_by', 'issue', '-created_at'], name='render_job_history_idx'),
+            models.Index(fields=['requested_by', 'created_at'], name='render_job_quota_idx'),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['requested_by', 'issue', 'request_id'], name='render_job_request_unique'),
+            models.CheckConstraint(condition=(
+                Q(state='QUEUED', attempt__isnull=True, started_at__isnull=True, finished_at__isnull=True)
+                | Q(state='RUNNING', attempt__isnull=False, started_at__isnull=False, finished_at__isnull=True)
+                | Q(state__in=['SUCCEEDED', 'FAILED', 'EXPIRED'], attempt__isnull=False,
+                    started_at__isnull=False, finished_at__isnull=False)
+            ), name='render_job_lifecycle'),
+        ]
+
+
+class RenderArtifact(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    job = models.ForeignKey(RenderJob, on_delete=models.PROTECT, related_name='artifacts')
+    name = models.CharField(max_length=32)
+    mime = models.CharField(max_length=32)
+    sha256 = models.CharField(max_length=64)
+    size = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['job', 'name'], name='render_artifact_name_unique'),
+            models.CheckConstraint(condition=Q(size__gt=0), name='render_artifact_nonempty'),
+        ]

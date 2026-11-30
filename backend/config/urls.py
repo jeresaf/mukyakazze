@@ -42,3 +42,9 @@ urlpatterns += [path(base+'reports/', OperationalReports.as_view()), path(base+'
 
 from editorial.bundle_api import MagazineCompilation
 urlpatterns += [path(base+'issues/<uuid:pk>/compile/', MagazineCompilation.as_view())]
+
+from editorial.render_api import RenderDownload, RenderJobs, RenderStatus
+render_jobs = base + 'issues/<uuid:issue_id>/render-jobs/'
+urlpatterns += [path(render_jobs, RenderJobs.as_view()),
+                path(render_jobs+'<uuid:job_id>/', RenderStatus.as_view()),
+                path(render_jobs+'<uuid:job_id>/artifacts/<str:name>/', RenderDownload.as_view())]

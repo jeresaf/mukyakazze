@@ -1,6 +1,8 @@
 # MUKYAKAZZE platform — Phase 01 candidate
 Admin-first modular monolith. **PARTIAL / NOT PRODUCTION QUALIFIED.** No public frontend, no sample events seeded, no data collection modules yet. Original upload is unchanged and remains separate; its checksum is in `reference/SHA256SUMS`. Keep the original archive beside the repository if you want to run `sha256sum -c reference/SHA256SUMS` from the repository root. Approved Phase 00 specs in `docs/`.
 
+For current magazine rendering development, see the [Phase 06E.3 gateway and operator runbook](docs/PHASE_06E3_RENDER_GATEWAY.md).
+
 ## Local startup (Docker required; not executed in the authoring environment)
 1. Copy `.env.example` to `.env`. Replace both placeholders with independently generated secrets (`python -c "import secrets; print(secrets.token_urlsafe(64))"`). Keep DEBUG=1 only for loopback development. Never commit .env.
 2. `docker compose up --build -d` and `docker compose logs backend`. Confirm migrations succeeded.

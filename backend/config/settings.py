@@ -36,3 +36,18 @@ X_FRAME_OPTIONS = 'DENY'
 # Enable only behind a trusted proxy that overwrites this header.
 if os.getenv('TRUST_HTTPS_PROXY') == '1':
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+
+def render_limit(name, default, maximum):
+    value = os.getenv(name, str(default))
+    if not value.isascii() or not value.isdecimal() or len(value) > 6 or not 1 <= int(value) <= maximum:
+        raise ImproperlyConfigured(f'{name} must be between 1 and {maximum}')
+    return int(value)
+
+
+RENDER_ARTIFACT_ROOT = os.getenv('MUK_RENDER_ARTIFACT_ROOT', '')
+RENDER_QUEUE_LIMIT = render_limit('MUK_RENDER_QUEUE_LIMIT', 20, 200)
+RENDER_WORKER_LIMIT = render_limit('MUK_RENDER_WORKER_LIMIT', 1, 8)
+RENDER_USER_ACTIVE_LIMIT = render_limit('MUK_RENDER_USER_ACTIVE_LIMIT', 2, 20)
+RENDER_USER_HOURLY_LIMIT = render_limit('MUK_RENDER_USER_HOURLY_LIMIT', 8, 100)
+RENDER_RETAINED_LIMIT = render_limit('MUK_RENDER_RETAINED_LIMIT', 40, 1000)

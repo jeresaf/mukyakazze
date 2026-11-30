@@ -1,0 +1,15 @@
+# Opt-in overlay for the production candidate's web service.
+# The Linux dispatcher runs separately and owns the artifact store.
+services:
+  backend:
+    environment:
+      MUK_RENDER_ARTIFACT_ROOT: /run/muk-render-artifacts
+    group_add:
+      - "${MUK_RENDER_ARTIFACT_GID:?set the private artifact reader group ID}"
+    volumes:
+      - type: bind
+        source: ${MUK_RENDER_ARTIFACT_DIR:?set the absolute artifact custody directory}
+        target: /run/muk-render-artifacts
+        read_only: true
+        bind:
+          create_host_path: false

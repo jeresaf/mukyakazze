@@ -3,8 +3,8 @@ export type Session={user:User|null;csrf_token:string;permissions:{manage_accoun
 export type Page<T>={count:number;next:string|null;previous:string|null;results:T[]};
 export type Audit={id:string;actor_id:string|null;action:string;target_id:string|null;created_at:string;details:Record<string,unknown>};
 let token='';
-export async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
-  const res=await fetch('/api/v1/admin/'+path,{method,credentials:'same-origin',headers:{'Accept':'application/json',...(method!=='GET'?{...(body instanceof FormData?{}:{'Content-Type':'application/json'}),'X-CSRFToken':token}:{})},...(body!==undefined?{body:body instanceof FormData?body:JSON.stringify(body)}:{})});
+export async function api<T>(path:string,method='GET',body?:unknown,signal?:AbortSignal):Promise<T>{
+  const res=await fetch('/api/v1/admin/'+path,{method,signal,credentials:'same-origin',headers:{'Accept':'application/json',...(method!=='GET'?{...(body instanceof FormData?{}:{'Content-Type':'application/json'}),'X-CSRFToken':token}:{})},...(body!==undefined?{body:body instanceof FormData?body:JSON.stringify(body)}:{})});
   if(res.status===204)return undefined as T;
   const data=await res.json().catch(()=>null);
   if(!res.ok){const msg=data?.message||'Request failed';const fields=data?.fields;throw new Error(`${msg}${fields?' '+JSON.stringify(fields):''}`);}
@@ -24,8 +24,28 @@ export async function magazineDownload(path:string,binding:MagazineBinding,forma
   if(!response.ok){await response.body?.cancel();throw new Error(response.status===409?'Approval or content changed, or export limits were exceeded. Refresh approval before retrying.':`Magazine download refused (${response.status}).`);}
   const mime=format==='bundle'?'application/zip':'text/html';
   const digest=response.headers.get(format==='bundle'?'X-Bundle-SHA256':'X-HTML-SHA256')??'';
+  const blob=await verifyMagazineResponse(response,mime,digest,expectedSnapshot,(format==='bundle'?74:32)*1024*1024);
+  return {blob,digest};
+}
+
+export type RenderArtifact={name:string;mime:string;size:number;sha256:string};
+export type RenderJob={
+  id:string;issue_version:number;decision_id:string;fingerprint:string;snapshot_sha256:string;
+  state:'QUEUED'|'RUNNING'|'SUCCEEDED'|'FAILED'|'EXPIRED';created_at:string;
+  failure_message:string;artifacts:RenderArtifact[];page_count:number|null;
+};
+
+export async function renderArtifactDownload(path:string,job:RenderJob,artifact:RenderArtifact,signal:AbortSignal){
+  if(!globalThis.crypto?.subtle)throw new Error('A secure HTTPS or localhost session is required for verified downloads.');
+  if(!Number.isSafeInteger(artifact.size)||artifact.size<1||artifact.size>256*1024*1024)throw new Error('Invalid artifact size.');
+  const response=await fetch('/api/v1/admin/'+path,{credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{Accept:'application/json'}});
+  if(!response.ok){await response.body?.cancel();throw new Error(response.status===409?'Approval changed or the artifact failed verification. Check the current approval.':`Artifact download refused (${response.status}).`);}
+  if(response.headers.get('X-Artifact-SHA256')!==artifact.sha256){await response.body?.cancel();throw new Error('Artifact response does not match the job.');}
+  return verifyMagazineResponse(response,artifact.mime,artifact.sha256,job.snapshot_sha256,artifact.size,artifact.size);
+}
+
+async function verifyMagazineResponse(response:Response,mime:string,digest:string,expectedSnapshot:string,limit:number,exactSize?:number){
   const snapshot=response.headers.get('X-Snapshot-SHA256');
-  const limit=(format==='bundle'?74:32)*1024*1024;
   const length=response.headers.get('Content-Length');
   if(response.headers.get('Content-Type')?.split(';')[0]!==mime||!sha256Pattern.test(digest)||!sha256Pattern.test(expectedSnapshot)||snapshot!==expectedSnapshot||!response.body||(length!==null&&(!/^\d+$/.test(length)||Number(length)>limit))){await response.body?.cancel();throw new Error('Magazine response does not match the approved preview.');}
   const reader=response.body.getReader();
@@ -33,9 +53,10 @@ export async function magazineDownload(path:string,binding:MagazineBinding,forma
   try{
     while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>limit)throw new Error('Magazine download exceeds the size limit.');chunks.push(new Uint8Array(value));}
     if(!total)throw new Error('Empty magazine download.');
+    if(exactSize!==undefined&&total!==exactSize)throw new Error('Magazine download size does not match the job.');
     const blob=new Blob(chunks,{type:mime});
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
     if(hash!==digest)throw new Error('Magazine download integrity check failed.');
-    return {blob,digest};
+    return blob;
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
 }

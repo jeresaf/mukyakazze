@@ -12,11 +12,13 @@ import subprocess
 import sys
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+from isolated_renderer import IMAGE_ID, render_container as launch_container
+
 MAX_BUNDLE = 74 * 1024 * 1024
 MAX_OUTPUT = 256 * 1024 * 1024
 MAX_JOBS = 20
 DIGEST = re.compile(r'[0-9a-f]{64}')
-IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}')
 
 
 def require(ok, message):
@@ -109,48 +111,16 @@ def verify_output(job, state):
     return {'manifest_sha256':manifest_hash,'snapshot_sha256':manifest['snapshot_sha256'],'page_count':count,'output_bytes':total}
 
 
-def docker(*args, timeout=30):
-    return subprocess.run(['docker',*args], check=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
-
-
-def verify_local_engine():
-    require(not os.getenv('DOCKER_HOST') and not os.getenv('DOCKER_CONTEXT'), 'Use a selected local Docker context, without overrides')
-    endpoint = json.loads(docker('context','inspect',docker('context','show')))[0]['Endpoints']['docker']['Host']
-    require(endpoint.startswith('unix://') and docker('info','--format','{{.OSType}}') == 'linux', 'Linux local Docker engine required')
-    require(os.getuid() != 0, 'Run queue as a dedicated nonroot operator')
-
-
 def render_container(job, state, image):
-    require(IMAGE_ID.fullmatch(image), 'Use an exact local image ID, not a mutable tag')
-    require(',' not in str(job) and '\n' not in str(job), 'Unsupported queue path')
-    verify_local_engine()
-    require(docker('image','inspect','--format','{{.Id}}',image)==image, 'Local renderer image not found')
-    # A unique CID is persisted before starting; no automatic retry after interruption.
-    # Only the frozen file and private output directory are mounted, never the queue root.
-    state['container_id'] = 'UNKNOWN'; write_state(job,state)
-    cid = docker('create','--pull','never','--name','muk-render-'+job.name,
-        '--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
-        '--user',f'{os.getuid()}:{os.getgid()}','--init','--cpus','2','--memory','2g','--memory-swap','2g',
-        '--pids-limit','256','--shm-size','256m','--tmpfs','/tmp:rw,nosuid,nodev,size=768m',
-        '--mount',f'type=bind,src={job/"input.zip"},dst=/input.zip,readonly',
-        '--mount',f'type=bind,src={job/"output"},dst=/output',image,
-        '/input.zip','/output/artifacts','--bundle-sha256',state['bundle_sha256'])
-    require(DIGEST.fullmatch(cid), 'Invalid container identifier')
-    state['container_id'] = cid; write_state(job,state)
-    try:
-        inspect = json.loads(docker('inspect',cid))[0]
-        cfg = inspect['HostConfig']
-        require(cfg['NetworkMode']=='none' and cfg['ReadonlyRootfs'] and not cfg['Privileged']
-                and cfg['Memory']==2*1024**3 and cfg['NanoCpus']==2_000_000_000
-                and cfg['PidsLimit']==256 and inspect['Image']==image, 'Unexpected renderer isolation configuration')
-        # Discard renderer stdout/stderr, which may contain internal content or paths.
-        subprocess.run(['docker','start','-a',cid],check=True,timeout=360,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        result = json.loads(docker('inspect',cid))[0]['State']
-        require(result['ExitCode']==0 and not result['OOMKilled'] and not result['Running'], 'Renderer failed')
-    finally:
-        # If cleanup fails, preserve RUNNING and CID for manual investigation.
-        docker('rm','-f','-v',cid)
-        state.pop('container_id'); write_state(job,state)
+    def container_changed(cid):
+        if cid is None:
+            state.pop('container_id')
+        else:
+            state['container_id'] = cid
+        write_state(job, state)
+
+    launch_container('muk-render-' + job.name, job/'input.zip', job/'output',
+                     state['bundle_sha256'], image, container_changed)
 
 
 def run_next(root, image, renderer=render_container):
