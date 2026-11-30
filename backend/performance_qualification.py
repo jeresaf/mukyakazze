@@ -483,6 +483,9 @@ def main():
         if os.getenv('PERF_PUBLICATION_MIXED') == '1':
             require(report['publication_mixed']['correctness_passed'] and report['publication_mixed']['latency_targets_met'],
                     'Sustained publication workload qualification failed; see retained evidence')
+        if os.getenv('PERF_PUBLICATION_ENDURANCE') == '1':
+            require(report['publication_endurance']['correctness_passed'] and report['publication_endurance']['latency_targets_met'],
+                    'Publication endurance qualification failed; see retained evidence')
 
 
 def serve():

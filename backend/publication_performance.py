@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+from shutil import disk_usage
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -50,7 +51,7 @@ def seed_publication(clients):
     request = collection(job.issue_id) + 'renders/'
     jobs = [checked(write(browser, csrf, 'post', request, binding(fixture[3])), 202)['id']
             for _ in range(2)]
-    return fleet, routes, expected, jobs, root, REAL_IMAGE, edition['id']
+    return fleet, routes, expected, jobs, root, REAL_IMAGE, edition['id'], fixture, publisher
 
 
 def run_publication_workload(clients, total, report):
@@ -64,7 +65,7 @@ def run_publication_workload(clients, total, report):
     require(total == 50000 and len(clients) == 50, 'Sustained profile must preserve the scale cohort')
     data = report['publication_mixed'] = {'correctness_passed': False, 'waves': 12,
                                          'concurrent_http_sessions': len(clients)}
-    fleet, receipts, expected, jobs, root, image, edition = seed_publication(clients)
+    fleet, receipts, expected, jobs, root, image, edition, fixture, publisher = seed_publication(clients)
     data['measurements'] = {}
     outcomes = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'publication_download')}
     started, overlap = monotonic(), 0
@@ -120,3 +121,109 @@ def run_publication_workload(clients, total, report):
             len(outcomes['create']), 'Administrative write reconciliation mismatch')
     data['correctness_passed'] = True
     data['latency_targets_met'] = all(data['measurements'][key]['budget_met'] for key in outcomes if key in BUDGET_MS)
+    if os.getenv('PERF_PUBLICATION_ENDURANCE') == '1':
+        run_endurance(fleet, root, fixture, publisher, report)
+
+
+def run_endurance(fleet, root, fixture, publisher, report):
+    from django.conf import settings
+    from django.db import connections
+
+    from accounts.models import User
+    from editorial.models import DistributionEvent, PublicationVersion, RenderJob
+    from events.models import Occurrence
+    from test_publication import RECEIPTS, corrected, grant_to, publish
+
+    waves, interval = 24, 5
+    data = report['publication_endurance'] = {'correctness_passed': False, 'waves': waves, 'interval_seconds': interval,
+        'concurrent_http_sessions': len(fleet), 'filesystem_before': disk_usage(settings.RENDER_ARTIFACT_ROOT)._asdict()}
+    for client in fleet:
+        client.diagnostics.clear()
+    samples = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'compile', 'publication_download')}
+    recipient_indexes = {client.user_id: i for i, client in enumerate(fleet[:4])}
+    indexes = {client.user_id: i for i, client in enumerate(fleet)}
+    routes = {}
+    expected_downloads = 0
+    started = monotonic()
+
+    def corrected_publication():
+        tick = monotonic()
+        try:
+            approved = corrected(fixture)
+            job, path, edition, _ = publish(approved, root, publisher, real=True)
+            files = list(job.artifacts.exclude(name='caption.txt').order_by('size').values('name', 'sha256', 'size'))
+            receipts = {key: grant_to(path, publisher, User.objects.get(pk=key))['id'] for key in recipient_indexes}
+            timings = {'deployment_seconds': round(monotonic() - tick, 3),
+                       'queue_seconds': (job.started_at - job.created_at).total_seconds(),
+                       'render_and_registration_seconds': (job.finished_at - job.started_at).total_seconds()}
+            return receipts, files, edition, approved[3], timings
+        finally:
+            connections.close_all()
+
+    def operation(client):
+        index = indexes[client.user_id]
+        if index == 49:
+            label = 'custody'
+            status, elapsed, raw = client.request('GET', 'artifact-custody/usage/')
+            require(status == 200 and json.loads(raw)['stored_bytes'] > 0, 'Custody inspection failed')
+        elif index == 47 and routes:
+            label = 'compile'
+            status, elapsed, raw = client.request('POST', f'issues/{edition["issue_id"]}/compile/', {
+                'expected_version': editorial['version'], 'fingerprint': editorial['fingerprint'],
+                'decision_id': editorial['decision_id'], 'format': 'snapshot'})
+            require(status == 200 and json.loads(raw)['snapshot']['issue']['version'] == edition['issue_version'],
+                    'Compilation returned the wrong revision')
+        elif client.user_id in routes and wave % 2 == 0:
+            label = 'publication_download'
+            record = files[-1 if wave % 4 else 0]
+            url = f'{RECEIPTS}{routes[client.user_id]}/artifacts/{record["name"]}/'
+            status, elapsed, raw = client.request('GET', url)
+            require(status == 200 and len(raw) == record['size'] and sha256(raw).hexdigest() == record['sha256'],
+                    'Endurance download integrity failure')
+        elif index % 12 == 0:
+            label = 'create'
+            status, elapsed, raw = client.request('POST', 'events/',
+                {'title': f'Synthetic publication endurance {wave:02d} {index:02d}'})
+            require(status == 201 and json.loads(raw)['version'] == 1, 'Endurance write failed')
+        else:
+            day = DAY.isoformat()
+            label, path = [('listing', 'events/'), ('date_filter', f'events/?from={day}&to={day}'),
+                           ('report', f'reports/?from={day}&to={day}')][index % 3]
+            status, elapsed, raw = client.request('GET', path)
+            require(status == 200 and isinstance(json.loads(raw), dict), 'Endurance administrative read failed')
+        return label, status, elapsed
+
+    with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(corrected_publication)
+        for wave in range(waves):
+            if not routes and (future.done() or wave == waves // 2):
+                routes, files, edition, editorial, timings = future.result(timeout=180)
+            if routes and wave % 2 == 0:
+                expected_downloads += len(routes)
+            for label, status, elapsed in cohort(fleet, operation):
+                samples[label].append((status, elapsed))
+            data['waves_completed'] = wave + 1
+            sleep(max(0, started + (wave + 1) * interval - monotonic()))
+    data['duration_seconds'] = round(monotonic() - started, 2)
+    data['measurements'] = {name: summarize(rows, BUDGET_MS.get(name)) for name, rows in samples.items()}
+    data['diagnostics']['request_p95'] = request_evidence(fleet)
+    data['filesystem_after'] = disk_usage(settings.RENDER_ARTIFACT_ROOT)._asdict()
+    data['throughput_per_second'] = round(sum(map(len, samples.values())) / data['duration_seconds'], 2)
+    data['edition_lifecycle'] = timings
+    data['download_bytes_smallest_and_largest'] = [files[0]['size'], files[-1]['size']]
+    data['download_count'] = len(samples['publication_download'])
+    data['write_count'] = len(samples['create'])
+    require(sum(map(len, samples.values())) == waves * len(fleet), 'Endurance request count mismatch')
+    require(DistributionEvent.objects.filter(grant__version_id=edition['id'], action='stream_started').count() ==
+            data['download_count'] == expected_downloads, 'Endurance delivery ledger mismatch')
+    from accounts.models import AuditEvent
+    written = Occurrence.objects.filter(event__title__startswith='Synthetic publication endurance ')
+    require(written.count() == written.order_by().values('event__title').distinct().count() == data['write_count'] ==
+            AuditEvent.objects.filter(action='event_created', target_id__in=written.values('pk')).count(),
+            'Endurance database write ledger mismatch')
+    version = PublicationVersion.objects.get(pk=edition['id'])
+    require(version.decisions.filter(action='authorize').count() == version.decisions.filter(action='release').count() == 1
+            and version.supersedes.state == PublicationVersion.State.SUPERSEDED
+            and version.custody.job.state == RenderJob.State.SUCCEEDED, 'Endurance edition lifecycle mismatch')
+    data['correctness_passed'] = True
+    data['latency_targets_met'] = all(data['measurements'][name]['budget_met'] for name in samples if name in BUDGET_MS)

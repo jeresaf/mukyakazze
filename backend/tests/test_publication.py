@@ -14,7 +14,7 @@ from django.utils import timezone
 from accounts.models import User
 from editorial.custody import CustodyConflict, change_lifecycle
 from editorial.models import ArtifactReference, DistributionEvent, Issue, PublicationVersion, RenderJob
-from editorial.publication import PublicationConflict, State, quarantine_restored_publications, transition
+from editorial.publication import PublicationConflict, State, change_recipient, quarantine_restored_publications, transition
 from editorial.render_storage import attempt_path
 from editorial.render_worker import process_next
 from test_editorial import BASE, occurrences, review_action, staff, write  # noqa: F401
@@ -307,6 +307,45 @@ def test_restore_quarantine_requires_reconciliation(approved, storage):
     assert write(reviewer, csrf, 'post', path, confirmation(action='reconcile')).status_code == 409
     checked(write(reviewer, csrf, 'post', path, confirmation(action='reconcile', evidence={'reconciliation': 'synthetic-log-reviewed'})))
     assert read_artifact(recipient, attachment(receipt))[1] == PDF
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_competing_authorizations_and_grants_commit_once(approved, storage):
+    editor, token, job, path = prep(approved, storage)
+    checked(write(editor, token, 'post', path, confirmation(action='request', evidence=EVIDENCE)))
+    _, _, publisher = staff('Publisher')
+    _, _, recipient = staff('Collector')
+    version = PublicationVersion.objects.get(custody_id=job.attempt)
+
+    def race(operation):
+        gate = Barrier(2)
+
+        def invoke(_):
+            try:
+                gate.wait(timeout=20)
+                operation()
+                return 'committed'
+            except PublicationConflict:
+                return 'conflict'
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(invoke, range(2))) == ['committed', 'conflict']
+
+    def decide(action):
+        return transition(job.issue_id, version.pk, publisher, action=action, request_id=uuid4(),
+                          reason='Synthetic competing decision', evidence={})
+
+    def grant():
+        return change_recipient(job.issue_id, version.pk, publisher, account_id=recipient.pk,
+                                action='grant', days=7, request_id=uuid4(), reason='Synthetic competing grant')
+
+    race(lambda: decide('authorize'))
+    decide('release')
+    race(grant)
+    assert version.decisions.filter(action='authorize').count() == 1
+    assert version.recipients.count() == DistributionEvent.objects.filter(action='grant', grant__version=version).count() == 1
 
 
 @pytest.mark.skipif(not REAL_IMAGE, reason='requires the isolated Chromium renderer image')

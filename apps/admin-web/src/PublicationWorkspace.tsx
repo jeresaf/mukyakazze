@@ -31,7 +31,20 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
   const [busy,setBusy]=useState(false),[pending,setPending]=useState<{operation:Operation;key:string;target?:string}|null>(null);
   const active=useRef<AbortController|null>(null);
   const renderRequest=useRef<{binding:string;key:string}|null>(null);
+  const confirmation=useRef<HTMLFormElement>(null);
+  const confirmationTrigger=useRef<HTMLElement|null>(null);
+  const versionButton=useRef<HTMLButtonElement>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
+  useEffect(()=>{
+    if(pending){
+      confirmation.current?.querySelector<HTMLElement>('input, textarea')?.focus();
+    }else if(confirmationTrigger.current){
+      const trigger=confirmationTrigger.current;
+      confirmationTrigger.current=null;
+      if(trigger.isConnected&&!trigger.matches(':disabled'))trigger.focus();
+      else versionButton.current?.focus();
+    }
+  },[pending]);
   const entitled=Object.values(permissions).some(Boolean);
   if(!entitled)return null;
   const path=issuePath?issuePath+'publications/':'magazine-publications/';
@@ -48,7 +61,10 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
   async function detail(edition:Edition,signal:AbortSignal){const data=await api<Edition&{history:Decision[]}>(url(edition),'GET',undefined,signal);setSelected(data);setDecisions(data.history);}
   async function recipients(edition:Edition,target:number,signal:AbortSignal){setGrants(await api<Page<Grant>>(url(edition)+`recipients/?page=${target}`,'GET',undefined,signal));setGrantPage(target);}
   async function deliveries(edition:Edition,target:number,signal:AbortSignal){setHistory(await api<Page<Delivery>>(url(edition)+`distribution/?page=${target}`,'GET',undefined,signal));setHistoryPage(target);}
-  function start(operation:Operation,target?:string){setPending({operation,target,key:crypto.randomUUID()});}
+  function start(operation:Operation,target?:string){
+    confirmationTrigger.current=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    setPending({operation,target,key:crypto.randomUUID()});
+  }
   function render(){
     if(!binding)return;
     work(async signal=>{
@@ -80,7 +96,7 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
   return <section className="space-y-4 border-t pt-4" aria-label="Magazine publication">
     <h2>{issuePath?'Magazine publication':'Magazine publications'}</h2>
     <div className="flex flex-wrap gap-2">
-      <button disabled={disabled||busy} onClick={()=>work(signal=>loadVersions(1,signal))}>Show publication versions</button>
+      <button ref={versionButton} disabled={disabled||busy} onClick={()=>work(signal=>loadVersions(1,signal))}>Show publication versions</button>
       {issuePath&&permissions.prepare_magazine&&<><button disabled={disabled||busy||!binding} onClick={render}>Render publication candidate</button>
         <button disabled={disabled||busy} onClick={()=>work(signal=>loadJobs(1,signal))}>Refresh publication renders</button></>}
     </div>
@@ -121,7 +137,8 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
       {history?.results.map(item=><p key={item.id}>{item.action} · {new Date(item.created_at).toLocaleString()}</p>)}
       <Paging data={history} page={historyPage} busy={disabled||busy} load={target=>work(signal=>deliveries(selected,target,signal))}/>
     </article>}
-    {pending&&<form key={pending.key} className="panel space-y-3" aria-label="Confirm publication operation" onSubmit={confirm}>
+    {pending&&<form key={pending.key} ref={confirmation} className="panel space-y-3" aria-label="Confirm publication operation"
+      onSubmit={confirm} onKeyDown={event=>{if(event.key==='Escape'&&!busy){event.preventDefault();setPending(null);}}}>
       <h3>{actions[pending.operation]}</h3>
       {pending.operation==='authorize'&&<p>Confirm you independently reviewed the media rights, privacy, distribution scope and release evidence.</p>}
       {pending.operation==='release'&&<p>This enables simulated delivery to explicitly granted accounts. A correction supersedes its preceding released edition.</p>}
@@ -151,6 +168,7 @@ export function ReceivedEditions(){
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(object),1000);
   });}
   return <section className="panel space-y-3"><h1>Received editions</h1><button disabled={busy} onClick={()=>load(1)}>Check received editions</button>
+    {busy&&<p role="status">Checking publication access and verifying any requested download.</p>}
     {error&&<p role="alert" className="error">{error}</p>}{data?.count===0&&<p>No editions are available for your account.</p>}
     {data?.results.map(receipt=><article key={receipt.id} className="border-t pt-2 space-y-2"><h2>Issue {receipt.issue_number} · Revision {receipt.issue_version}</h2>
       <p>Access expires {new Date(receipt.expires_at).toLocaleString()}</p><div className="flex flex-wrap gap-2">{receipt.files.map(file=><button key={file.name} disabled={busy} onClick={()=>download(receipt,file)}>Download {file.name}</button>)}</div></article>)}

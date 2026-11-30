@@ -64,6 +64,7 @@ jobs:
           mkdir -m 700 "$root/custody" "$root/scratch"
           {
             echo 'PERF_PUBLICATION_MIXED=1'
+            echo 'PERF_PUBLICATION_ENDURANCE=1'
             echo 'MUK_MAGAZINE_SIMULATION=1'
             echo "MUK_GATEWAY_REAL_RENDER_IMAGE=$(docker image inspect --format '{{.Id}}' muk-publication-perf)"
             echo "MUK_RENDER_ARTIFACT_ROOT=$root/custody"
