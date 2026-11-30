@@ -114,7 +114,7 @@ test('magazine publication requests evidence, records an allowlist release and v
   if(action==='POST')expect(route.request().headers()['x-csrftoken']).toBeTruthy();
   if(path.endsWith('/renders/')){
    if(action==='POST')expect(route.request().postDataJSON()).toMatchObject({expected_version:3,fingerprint,decision_id:decision});
-   const job={id:renderId,issue_version:3,state:jobState,custody:{state:'AVAILABLE',version_id:custody,expired:false},artifacts:[]};
+   const job={id:renderId,issue_version:3,decision_id:decision,state:jobState,custody:{state:'AVAILABLE',version_id:custody,expired:false},artifacts:[]};
    return action==='POST'?route.fulfill({status:202,json:job}):route.fulfill({json:paging([job])});
   }
   if(path.endsWith('/readiness/'))return route.fulfill({json:{current_approval:true,artifact_integrity:true,fixed_page_fit:true,

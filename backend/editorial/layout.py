@@ -103,6 +103,7 @@ h1{font-size:92px;letter-spacing:-.045em}h2{font-size:42px}h3{font-size:28px}.ma
 .pick{display:grid;grid-template-columns:90px 1fr 255px;gap:16px;border-top:2px solid;padding:8px 0}.rank{font-size:56px;font-weight:900}.pick h3{font-size:25px;margin-bottom:5px}.pick p{margin:0;line-height:1.2}.pick .small{font-size:17px}.pick .chip{font-size:13px;margin-bottom:4px}.small{font-size:18px}.chip{display:inline-block;background:#FFD400;color:#0E0E0E;font:bold 15px monospace;padding:4px 8px;margin:0 5px 7px 0}
 .grid{display:grid;grid-template-columns:145px repeat(5,minmax(0,1fr));gap:6px;margin:24px 0}.grid>div{padding:10px;min-width:0;background:#202020}.grid .scene{background:#FFD400;color:#0E0E0E;font-weight:900}.grid .slot{border-bottom:2px solid #FFD400;background:none;color:#FFD400}.grid .cell{border-top:5px solid var(--category);font-size:18px}.grid .empty{border:1px dashed #444;background:none}.grid .star{color:#FFD400}
 .week{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 22px}
+.week-continuation h1{font-size:72px}
 .listing{border-top:2px solid;padding:8px 0}.listing h3{font-size:25px;margin-bottom:6px}
 .listing .chip{margin-bottom:4px}.listing p{margin:0 0 6px;line-height:1.2}
 .listing p:empty{display:none}.listing p:last-child{margin-bottom:0}
@@ -195,7 +196,7 @@ def render_html(compiled, assets, *, publication_candidate=False):
             listings=[]
             for e in events[offset:offset+10]:
                 listings.append('<article class="listing'+(' partner' if e['paid_feature'] else '')+'">'+badges(e)+'<h3>'+esc(e['title'])+(' ★' if e['rank'] else '')+'</h3><p class="small">'+event_meta(e)+'</p><p class="small">'+esc(e['description'])+'</p></article>')
-            page('<h1>THE FULL WEEK'+(' · CONT.' if offset else '')+'</h1>','<p>PRICES IN UGX</p><div class="week">'+''.join(listings)+'</div><p class="small">GET LISTED · '+esc(doc['contacts']['submission_contact'])+'</p>')
+            page('<h1>THE FULL WEEK'+(' · CONT.' if offset else '')+'</h1>','<p>PRICES IN UGX</p><div class="week">'+''.join(listings)+'</div><p class="small">GET LISTED · '+esc(doc['contacts']['submission_contact'])+'</p>', 'week-continuation' if offset else '')
         tips=''.join('<article><h3>'+esc(t['title'])+'</h3><p>'+esc(t['body'])+'</p></article>' for t in feature['tips'])
         sponsor=feature['sponsor']; sponsor_html='<div class="sponsor">'+img(sponsor['logo_id'])+'<span>SPONSOR · '+esc(sponsor['name'])+'</span></div>' if sponsor else ''
         teasers=doc['coming_up']; require(len(teasers)<=30 and all(t['verification_status']=='UNVERIFIED_EDITORIAL_TEASER' for t in teasers),'Invalid teaser contract.')

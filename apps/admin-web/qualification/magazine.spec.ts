@@ -112,6 +112,8 @@ test('committed workbook to corrected, independently released magazine through i
   let originalReceipt='';
   for(let pass=0;pass<2;pass++){
     const binding=await approve(editor,approver,issue);
+    expect(binding.expected_version).toBe(state.version);
+    if(pass)expect(binding.decision_id).not.toBe(editions[0].decision);
     if(pass===0){
       await magazine(editor.page,number);
     }else{
@@ -143,8 +145,15 @@ test('committed workbook to corrected, independently released magazine through i
       return finished?.state==='SUCCEEDED'||finished?.state==='FAILED';
     },{timeout:100_000}).toBe(true);
     expect(finished?.state,finished?.failure_message).toBe('SUCCEEDED');
+    const job=(await jobs()).find(row=>row.id===requested.id);
+    expect(job.issue_version).toBe(binding.expected_version);
     await panel.getByRole('button',{name:'Refresh publication renders'}).click();
-    const row=panel.getByText(new RegExp('Candidate render.*Revision '+binding.expected_version+' .*succeeded')).locator('..');
+    const row=panel.locator('[data-render-job="'+job.id+'"]');
+    await expect(row.getByText(new RegExp('Candidate render.*Revision '+binding.expected_version+' .*succeeded'))).toBeVisible();
+    if(pass){
+      const prior=panel.locator('[data-render-job="'+editions[0].job+'"]');
+      await expect(prior.getByRole('button',{name:'Select render for publication'})).toHaveCount(0);
+    }
     await row.getByRole('button',{name:'Select render for publication'}).click();
     const form=panel.getByRole('form',{name:'Confirm publication operation'});
     await expect(form.getByLabel('Reason')).toBeFocused();
@@ -156,7 +165,11 @@ test('committed workbook to corrected, independently released magazine through i
       await choose.press('Enter');
     }
     await form.getByLabel('Reason').fill(reason);
+    const preparation=editor.page.waitForResponse(res=>res.url().endsWith(issue+'publications/')&&res.request().method()==='POST');
     await form.getByRole('button',{name:'Confirm publication operation'}).press('Enter');
+    const registered=await preparation;
+    expect(registered.request().postDataJSON().custody_id).toBe(job.custody.version_id);
+    expect(registered.status(),await registered.text()).toBe(201);
     await expect(form).toBeHidden();
     await panel.getByRole('button',{name:'Request authorization'}).click();
     for(const label of ['Media rights reference','Privacy review reference','Audience scope reference','Release evidence reference']){
@@ -205,7 +218,6 @@ test('committed workbook to corrected, independently released magazine through i
       expect(bytes.subarray(0,name.endsWith('.pdf')?5:4)).toEqual(name.endsWith('.pdf')?Buffer.from('%PDF-'):Buffer.from([137,80,78,71]));
       downloads[name]=digest(bytes);
     }
-    const job=(await jobs()).find(row=>row.id===requested.id);
     editions.push({id:version.id,job:job.id,custody:job.custody.version_id,decision:binding.decision_id,
       revision:binding.expected_version,snapshot:job.snapshot_sha256,manifest:version.manifest_sha256,downloads});
     if(!pass){

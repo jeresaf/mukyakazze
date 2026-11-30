@@ -39,13 +39,15 @@ def inspect_png(path):
         return data
 
 
-def generate(work, name, count):
+def generate(work, name, count, *, teasers=1):
     doc, media = fixture()
     for index in range(len(doc['events']), count):
         item = deepcopy(doc['events'][0])
         item.update(occurrence_id=str(UUID(int=10000 + index)), rank=None,
                     title=f'Café Noël — programme {index + 1:03}', why_go='')
         doc['events'].append(item)
+    upcoming = doc['coming_up'][0]
+    doc['coming_up'] = [{**upcoming, 'name': f'Après minuit — programme {index + 1:02}'} for index in range(teasers)]
     raw, digest = packed(doc, media)
     bundle, target = work / f'{name}.zip', work / name
     bundle.write_bytes(raw)
@@ -69,8 +71,8 @@ def qualify(root):
     with TemporaryDirectory(prefix='visual-', dir=root.parent) as temp:
         work = Path(temp)
         first, _, _ = generate(work, 'reference', 7)
-        for name, events, pages in [('minimum', 7, 5), ('typical', 24, 7), ('renderer_ceiling', 560, 60)]:
-            target, manifest, seconds = generate(work, name, events)
+        for name, events, teasers, pages in [('minimum', 7, 1, 5), ('typical', 24, 1, 7), ('content_ceiling', 500, 30, 58)]:
+            target, manifest, seconds = generate(work, name, events, teasers=teasers)
             assert manifest['page_count'] == pages
             text = inspect_pdf(target / 'magazine.pdf', pages)
             assert events == 7 or f'programme {events:03}' in text
@@ -94,12 +96,12 @@ def qualify(root):
                 'pdf_size': (target / 'magazine.pdf').stat().st_size, 'total_artifact_bytes': sum(f['size_bytes'] for f in manifest['files']),
                 'cover_sha256': sha256((target / 'page-01.png').read_bytes()).hexdigest(), 'maximum_pixel_delta_fraction': max_difference}
         try:
-            generate(work, 'over_ceiling', 561)
+            generate(work, 'over_ceiling', 501, teasers=30)
         except SnapshotConflict:
             assert not (work / 'over_ceiling').exists()
-            report['over_ceiling_rejected'] = True
+            report['over_roster_ceiling_rejected'] = True
         else:
-            raise AssertionError('A 61-page archive was accepted')
+            raise AssertionError('A 501-event archive was accepted')
     (root / 'visual.json').write_text(json.dumps(report, indent=2))
 
 

@@ -102,9 +102,10 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
     </div>
     {error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {versions&&!versions.simulation_enabled&&<p>Simulated release and recipient delivery are disabled in this environment.</p>}
-    {jobs?.results.map(job=><div key={job.id} className="flex flex-wrap items-center gap-2"><span>Candidate render · Revision {job.issue_version} · {job.state.toLowerCase()}</span>
+    {jobs?.results.map(job=><div key={job.id} data-render-job={job.id} className="flex flex-wrap items-center gap-2"><span>Candidate render · Revision {job.issue_version} · {job.state.toLowerCase()}</span>
       {job.failure_message&&<span>{job.failure_message}</span>}
-      {job.state==='SUCCEEDED'&&job.custody?.state==='AVAILABLE'&&!job.custody.expired&&<button disabled={disabled||busy} onClick={()=>start('prepare',job.custody?.version_id)}>Select render for publication</button>}</div>)}
+      {job.state==='SUCCEEDED'&&job.issue_version===binding?.expected_version&&job.decision_id===binding.decision_id&&
+        job.custody?.state==='AVAILABLE'&&!job.custody.expired&&<button disabled={disabled||busy} onClick={()=>start('prepare',job.custody?.version_id)}>Select render for publication</button>}</div>)}
     <Paging data={jobs} page={jobPage} busy={disabled||busy} load={target=>work(signal=>loadJobs(target,signal))}/>
     {versions?.results.length===0&&<p>No publication versions.</p>}
     {versions?.results.map(edition=><div key={edition.id} className="flex flex-wrap items-center gap-2"><span>Issue {edition.issue_number} · Revision {edition.issue_version} · {states[edition.state]}</span>
