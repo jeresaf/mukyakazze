@@ -33,7 +33,7 @@ def verify_local_engine():
     require(os.getuid() != 0, 'Run rendering as a dedicated nonroot user')
 
 
-def render_container(name, input_path, output, digest, image, container_changed, before_start=None):
+def render_container(name, input_path, output, digest, image, container_changed, before_start=None, *, publication_candidate=False):
     require(IMAGE_ID.fullmatch(image), 'Use an exact local image ID, not a mutable tag')
     require(NAME.fullmatch(name) and all(',' not in str(path) and '\n' not in str(path)
                                         for path in (input_path, output)), 'Unsupported renderer name or path')
@@ -48,7 +48,8 @@ def render_container(name, input_path, output, digest, image, container_changed,
                  '--tmpfs', '/tmp:rw,nosuid,nodev,size=768m',
                  '--mount', f'type=bind,src={input_path},dst=/input.zip,readonly',
                  '--mount', f'type=bind,src={output},dst=/output', image,
-                 '/input.zip', '/output/artifacts', '--bundle-sha256', digest)
+                 '/input.zip', '/output/artifacts', '--bundle-sha256', digest,
+                 *(['--publication-candidate'] if publication_candidate else []))
     require(CONTAINER_ID.fullmatch(cid), 'Invalid container identifier')
     container_changed(cid)
     try:

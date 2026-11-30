@@ -55,6 +55,21 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install -r requirements.lock.txt
       - run: python manage.py migrate --noinput
+      - name: Build pinned isolated renderer for sustained publication cohort
+        if: matrix.replicate == 1 && (inputs.profile || 'scale') == 'scale'
+        working-directory: .
+        run: |
+          git archive HEAD | docker build --pull -f deploy/renderer/Dockerfile -t muk-publication-perf -
+          root=$(mktemp -d "$RUNNER_TEMP/publication-performance.XXXXXXXX")
+          mkdir -m 700 "$root/custody" "$root/scratch"
+          {
+            echo 'PERF_PUBLICATION_MIXED=1'
+            echo 'MUK_MAGAZINE_SIMULATION=1'
+            echo "MUK_GATEWAY_REAL_RENDER_IMAGE=$(docker image inspect --format '{{.Id}}' muk-publication-perf)"
+            echo "MUK_RENDER_ARTIFACT_ROOT=$root/custody"
+            echo "PERF_PUBLICATION_SCRATCH=$root/scratch"
+            echo "PYTHONPATH=$PWD/backend:$PWD/backend/tests"
+          } >> "$GITHUB_ENV"
       - name: Execute isolated HTTP workload
         run: python performance_qualification.py
       - name: Publish sanitized performance evidence

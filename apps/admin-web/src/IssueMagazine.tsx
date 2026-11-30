@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {api,magazineDownload,type MagazineBinding,type MagazineFormat} from './api';
 import {MagazineRenderJobs} from './MagazineRenderJobs';
 import {MagazineCustody} from './MagazineCustody';
+import {PublicationWorkspace} from './PublicationWorkspace';
 
 type Approval={version:number;state:string;ready:boolean;fingerprint:string;decision_id:string|null};
 type Pick={occurrence_id:string;rank:number|null;title:string;why_go:string;editorial_date:string;venue:{name:string};curator_playing:boolean;paid_feature:boolean};
@@ -39,7 +40,7 @@ export function IssueMagazine({id,number,version,canManage,canManageCustody,onBu
   saveFile(blob,filename);if(format==='bundle')setReceipt({filename,sha256:digest,snapshot_sha256:preview.sha256});
   setNotice('Verified '+(format==='bundle'?'bundle':'HTML preview')+' download started. Keep the files private.');
  });}
- return <section className="panel space-y-4"><h2>Magazine preview &amp; exports</h2><p className="muted">Internal editorial preview only. Independent approval is required; no action here publishes or distributes an edition.</p>
+ return <section className="panel space-y-4"><h2>Magazine preview &amp; exports</h2><p className="muted">Preview actions are internal. Publication requires a separate render and independent authorization.</p>
  <button type="button" disabled={busy} onClick={refresh}>Check current approval</button>
  {approval&&<p role="status"><strong>{approval.state}</strong> · Revision {approval.version}</p>}
  {approval&&!binding&&<p>Compilation is unavailable. Refresh the issue if its revision changed, or return to Approval to resolve blockers and obtain independent approval.</p>}
@@ -55,5 +56,6 @@ export function IssueMagazine({id,number,version,canManage,canManageCustody,onBu
  {receipt&&<div className="space-y-2"><h3>Bundle integrity receipt</h3><p className="break-all">{receipt.filename} · SHA-256: <code>{receipt.sha256}</code></p><button type="button" disabled={busy} onClick={()=>saveFile(new Blob([JSON.stringify({...receipt,purpose:'INTERNAL_EDITORIAL_PREVIEW'},null,2)+'\n'],{type:'application/json'}),receipt.filename+'.receipt.json')}>Download integrity receipt</button><p>Retain the ZIP and receipt in protected custody. A previously downloaded copy is not revoked by changes to the issue.</p></div>}
  {canManage&&<MagazineRenderJobs key={id} path={path+'render-jobs/'} binding={binding} busy={busy} task={task} saveFile={saveFile}/>}
  {canManageCustody&&<MagazineCustody path={path} busy={busy} task={task}/>}
+ <PublicationWorkspace issuePath={path} binding={binding} disabled={busy}/>
  </section>;
 }

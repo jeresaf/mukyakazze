@@ -108,7 +108,8 @@ def process_next(root, runner, image, *, launch=render_container):
             output = scratch / 'output'
             output.mkdir(mode=0o700)
             try:
-                launch(container_name(job), input_path, output, digest, image, container_changed, before_start)
+                options = {'publication_candidate': True} if job.purpose == RenderJob.Purpose.PUBLICATION else {}
+                launch(container_name(job), input_path, output, digest, image, container_changed, before_start, **options)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 if uncertain:
                     flag_interruption(job.pk, job.attempt)

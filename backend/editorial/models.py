@@ -73,6 +73,10 @@ class ComingUp(models.Model):
 
 
 class RenderJob(models.Model):
+    class Purpose(models.TextChoices):
+        PREVIEW = 'PREVIEW'
+        PUBLICATION = 'PUBLICATION'
+
     class State(models.TextChoices):
         QUEUED = 'QUEUED'
         RUNNING = 'RUNNING'
@@ -84,6 +88,7 @@ class RenderJob(models.Model):
     issue = models.ForeignKey(Issue, on_delete=models.PROTECT, related_name='+')
     requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
     request_id = models.UUIDField()
+    purpose = models.CharField(max_length=11, choices=Purpose.choices, default=Purpose.PREVIEW)
     session_version = models.PositiveIntegerField()
     issue_version = models.PositiveIntegerField()
     decision = models.ForeignKey('accounts.AuditEvent', on_delete=models.PROTECT, related_name='+')
@@ -169,3 +174,93 @@ class ArtifactReference(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['version', 'purpose', 'reference_id'], name='custody_reference_unique')]
+
+
+class MagazinePublication(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    issue = models.OneToOneField(Issue, on_delete=models.PROTECT, related_name='publication')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        permissions = [
+            ('prepare_magazine', 'Prepare controlled magazine editions'),
+            ('authorize_magazine', 'Independently authorize controlled magazine editions'),
+            ('release_magazine', 'Release and withdraw controlled magazine editions'),
+            ('distribute_magazine', 'Manage magazine recipient access'),
+        ]
+
+
+class PublicationVersion(models.Model):
+    class State(models.TextChoices):
+        PREPARED = 'PREPARED'
+        REQUESTED = 'REQUESTED'
+        AUTHORIZED = 'AUTHORIZED'
+        RELEASED = 'RELEASED'
+        WITHDRAWN = 'WITHDRAWN'
+        SUPERSEDED = 'SUPERSEDED'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    publication = models.ForeignKey(MagazinePublication, on_delete=models.PROTECT, related_name='versions')
+    custody = models.OneToOneField(ArtifactVersion, on_delete=models.PROTECT)
+    prepared_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    supersedes = models.ForeignKey('self', null=True, on_delete=models.PROTECT, related_name='+')
+    issue_version = models.PositiveIntegerField()
+    decision = models.ForeignKey('accounts.AuditEvent', on_delete=models.PROTECT, related_name='+')
+    manifest_sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    state = models.CharField(max_length=10, choices=State.choices, default=State.PREPARED)
+    released_at = models.DateTimeField(null=True)
+    quarantined = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['publication', 'issue_version'], name='magazine_unique_revision'),
+            models.UniqueConstraint(fields=['publication'], condition=Q(state='RELEASED'), name='magazine_one_release'),
+            models.CheckConstraint(condition=(Q(state__in=['PREPARED', 'REQUESTED', 'AUTHORIZED'], released_at__isnull=True)
+                                              | Q(state__in=['RELEASED', 'SUPERSEDED'], released_at__isnull=False)
+                                              | Q(state='WITHDRAWN')), name='magazine_release_timestamp'),
+        ]
+
+
+class PublicationDecision(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(PublicationVersion, on_delete=models.PROTECT, related_name='decisions')
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    session_version = models.PositiveIntegerField()
+    request_id = models.UUIDField()
+    action = models.CharField(max_length=24)
+    reason = models.CharField(max_length=500)
+    evidence = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['version', 'request_id'], name='magazine_decision_replay')]
+        indexes = [models.Index(fields=['version', '-created_at'], name='magazine_decision_history')]
+
+
+class PublicationRecipient(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(PublicationVersion, on_delete=models.PROTECT, related_name='recipients')
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    session_version = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['version', 'recipient'], name='magazine_recipient_unique')]
+
+
+class DistributionEvent(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    grant = models.ForeignKey(PublicationRecipient, on_delete=models.PROTECT, related_name='history')
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    request_id = models.UUIDField(default=uuid.uuid4)
+    action = models.CharField(max_length=20)
+    details = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['grant', 'request_id'], name='magazine_distribution_replay')]
+        indexes = [models.Index(fields=['action', '-created_at'], name='magazine_download_budget'),
+                   models.Index(fields=['grant', '-created_at'], name='magazine_delivery_history')]

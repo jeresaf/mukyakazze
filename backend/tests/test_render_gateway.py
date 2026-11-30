@@ -77,7 +77,7 @@ def submit(approved, **changes):
     return client, RenderJob.objects.get(pk=response.json()['id'])
 
 
-def fixture_renderer(name, bundle, output, digest, image, container_changed, before_start):
+def fixture_renderer(name, bundle, output, digest, image, container_changed, before_start, *, publication_candidate=False):
     before_start()
     with ZipFile(bundle) as archive:
         snapshot = json.loads(archive.read('snapshot.json'))
@@ -89,7 +89,8 @@ def fixture_renderer(name, bundle, output, digest, image, container_changed, bef
     for path, payload in files.items():
         (destination / path).write_bytes(payload)
     (destination / 'manifest.json').write_text(json.dumps({
-        'schema': 'mukyakazze.magazine.export/1', 'purpose': 'INTERNAL_EDITORIAL_PREVIEW',
+        'schema': 'mukyakazze.magazine.export/1',
+        'purpose': 'CONTROLLED_PUBLICATION_CANDIDATE' if publication_candidate else 'INTERNAL_EDITORIAL_PREVIEW',
         'bundle_sha256': digest, 'snapshot_sha256': snapshot['sha256'], 'page_count': 5,
         'files': [{'path': path, 'sha256': sha256(payload).hexdigest(), 'size_bytes': len(payload)}
                   for path, payload in files.items()],

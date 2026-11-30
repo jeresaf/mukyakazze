@@ -7,7 +7,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, time as clock
 from http.client import HTTPConnection, HTTPException
@@ -16,6 +16,8 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
+
+from performance_diagnostics import record_request, request_evidence, sample_resources
 
 PROFILES = {'smoke': (5000, 10, 3), 'scale': (50000, 50, 2)}
 DAY = date(2027, 1, 1)
@@ -86,6 +88,7 @@ class BrowserlessClient:
         self.user_id = str(user_id)
         self.cookies = {'sessionid': session_key}
         self.csrf = None
+        self.diagnostics = defaultdict(lambda: defaultdict(list))
 
     def request(self, method, path, payload=None, multipart=None):
         headers = {'Accept': 'application/json',
@@ -107,10 +110,12 @@ class BrowserlessClient:
         connection = HTTPConnection(HOST, PORT, timeout=180)
         started = time.perf_counter()
         try:
-            connection.request(method, BASE + path, body=body, headers=headers)
+            connection.request(method, path if path.startswith('/api/v1/magazine-receipts/') else BASE + path,
+                               body=body, headers=headers)
             response = connection.getresponse()
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
+            record_request(self.diagnostics, method, path, elapsed, response)
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     cookie = SimpleCookie(); cookie.load(value)
@@ -446,12 +451,20 @@ def main():
                     time.sleep(1)
                 else:
                     raise RuntimeError('HTTP server did not become ready')
-                run_workload(clients,category,venue,promoter,total,rounds,report)
-                report['correctness_passed'] = True
-                report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
-                if profile == 'scale':
-                    from mixed_performance import run_mixed
-                    run_mixed(clients, category, venue, total, report)
+                with sample_resources(report.setdefault('legacy_diagnostics', {})):
+                    run_workload(clients,category,venue,promoter,total,rounds,report)
+                    report['correctness_passed'] = True
+                    report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
+                    report['legacy_diagnostics']['request_p95'] = request_evidence(clients)
+                    if profile == 'scale':
+                        from mixed_performance import run_mixed
+                        for client in clients:
+                            client.diagnostics.clear()
+                        run_mixed(clients, category, venue, total, report)
+                        report['legacy_diagnostics']['mixed_request_p95'] = request_evidence(clients)
+                if profile == 'scale' and os.getenv('PERF_PUBLICATION_MIXED') == '1':
+                    from publication_performance import run_publication_workload
+                    run_publication_workload(clients, total, report)
                 report['gin_index']['after_workload'] = gin_snapshot()
             finally:
                 report['server_exit_before_cleanup'] = server.poll()
@@ -467,6 +480,9 @@ def main():
         require(report['latency_targets_met'], 'Scale latency budget exceeded; see retained evidence')
         require(report['mixed']['correctness_passed'] and report['mixed']['latency_targets_met'],
                 'Mixed workload qualification failed; see retained evidence')
+        if os.getenv('PERF_PUBLICATION_MIXED') == '1':
+            require(report['publication_mixed']['correctness_passed'] and report['publication_mixed']['latency_targets_met'],
+                    'Sustained publication workload qualification failed; see retained evidence')
 
 
 def serve():

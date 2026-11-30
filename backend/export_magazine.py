@@ -82,13 +82,13 @@ def check_outputs(stage):
     return geometry, files
 
 
-def export(bundle, expected_digest, destination):
+def export(bundle, expected_digest, destination, *, publication_candidate=False):
     # The caller supplies a digest from trusted custody. No server data is accessed.
     if destination.exists():
         raise FileExistsError('Output directory already exists')
     with bundle.open('rb') as stream:
         compiled, assets = read_bundle(stream, expected_digest)
-    html = render_html(compiled, assets)
+    html = render_html(compiled, assets, publication_candidate=publication_candidate)
     with tempfile.TemporaryDirectory(prefix='muk-export-', dir=destination.parent) as tmp:
         stage = Path(tmp)
         (stage/'magazine.html').write_bytes(html)
@@ -100,7 +100,8 @@ def export(bundle, expected_digest, destination):
             fit = re.search(r'Page-fit gate failed: page \d+, [\d.]+x[\d.]+',exc.stderr or '')
             raise SnapshotConflict(fit[0] if fit else 'Offline browser export failed.') from None
         geometry, files = check_outputs(stage)
-        manifest = {'schema':'mukyakazze.magazine.export/1','purpose':'INTERNAL_EDITORIAL_PREVIEW',
+        purpose = 'CONTROLLED_PUBLICATION_CANDIDATE' if publication_candidate else 'INTERNAL_EDITORIAL_PREVIEW'
+        manifest = {'schema':'mukyakazze.magazine.export/1','purpose':purpose,
                     'bundle_sha256':expected_digest,'snapshot_sha256':compiled['sha256'],
                     'page_count':len(geometry['pages']),'browser':geometry['browser'],'files':files}
         (stage/'manifest.json').write_bytes(canonical_bytes(manifest))
@@ -121,10 +122,11 @@ def main():
     parser.add_argument('bundle',type=Path)
     parser.add_argument('destination',type=Path)
     parser.add_argument('--bundle-sha256',required=True)
+    parser.add_argument('--publication-candidate', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        manifest = export(args.bundle,args.bundle_sha256,args.destination)
+        manifest = export(args.bundle,args.bundle_sha256,args.destination, publication_candidate=args.publication_candidate)
         print(json.dumps({'page_count':manifest['page_count'],'snapshot_sha256':manifest['snapshot_sha256'],'browser':manifest['browser']}))
     except SnapshotConflict as exc:
         parser.exit(1,'Export refused: '+str(exc)+'\n')

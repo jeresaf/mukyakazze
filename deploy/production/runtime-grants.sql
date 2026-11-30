@@ -36,20 +36,25 @@ GRANT SELECT ON
  public.events_event, public.events_occurrence, public.events_price, public.events_verification,
  public.events_eventattachment, public.editorial_issue, public.editorial_issueevent,
  public.editorial_comingup, public.editorial_renderjob, public.editorial_renderartifact,
- public.editorial_artifactversion, public.editorial_artifactreference TO :"runtime_role";
+ public.editorial_artifactversion, public.editorial_artifactreference, public.editorial_magazinepublication,
+ public.editorial_publicationversion, public.editorial_publicationdecision, public.editorial_publicationrecipient,
+ public.editorial_distributionevent TO :"runtime_role";
 
 -- Mutable business records are archived rather than deleted.
 GRANT INSERT, UPDATE ON public.accounts_user, public.accounts_loginbucket,
  public.catalog_category, public.catalog_country, public.catalog_city, public.catalog_area,
  public.catalog_venue, public.catalog_promoter, public.catalog_sponsor, public.catalog_mediaasset,
  public.events_event, public.events_occurrence, public.editorial_issue, public.editorial_renderjob,
- public.editorial_artifactversion TO :"runtime_role";
+ public.editorial_artifactversion, public.editorial_publicationversion, public.editorial_publicationrecipient TO :"runtime_role";
 -- Replaced child collections and sessions need deletion; keep parent rows protected.
 GRANT INSERT, UPDATE, DELETE ON public.django_session, public.events_price,
  public.editorial_issueevent TO :"runtime_role";
 GRANT INSERT, DELETE ON public.accounts_user_groups, public.events_eventattachment,
  public.editorial_comingup TO :"runtime_role";
 -- Append-only tables have no UPDATE, DELETE, TRUNCATE or DDL authority.
-GRANT INSERT ON public.accounts_auditevent, public.events_verification, public.editorial_renderartifact TO :"runtime_role";
-GRANT USAGE ON SEQUENCE public.accounts_user_groups_id_seq, public.events_eventattachment_id_seq TO :"runtime_role";
+GRANT INSERT ON public.accounts_auditevent, public.events_verification, public.editorial_renderartifact,
+ public.editorial_magazinepublication, public.editorial_publicationdecision, public.editorial_distributionevent,
+ public.editorial_artifactreference TO :"runtime_role";
+GRANT USAGE ON SEQUENCE public.accounts_user_groups_id_seq, public.events_eventattachment_id_seq,
+ public.editorial_artifactreference_id_seq TO :"runtime_role";
 COMMIT;

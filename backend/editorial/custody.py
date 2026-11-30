@@ -32,7 +32,7 @@ def make_manifest(job):
     items = [{**row, 'id': str(row['id'])} for row in job.artifacts.order_by('name').values(
         'id', 'name', 'mime', 'size', 'sha256')]
     require(bool(items) and sum(item['size'] for item in items) <= MAX_OUTPUT, 'Invalid custody inventory.')
-    return {
+    manifest = {
         'schema': 'mukyakazze.artifact-custody/1', 'job_id': str(job.pk), 'attempt_id': str(job.attempt),
         'issue_id': str(job.issue_id), 'issue_version': job.issue_version, 'decision_id': str(job.decision_id),
         'approval_fingerprint': job.fingerprint, 'snapshot_sha256': job.snapshot_sha256,
@@ -40,6 +40,9 @@ def make_manifest(job):
         'runner': job.runner, 'completed_at': job.finished_at.isoformat(),
         'renderer_manifest_sha256': job.manifest_sha256, 'page_count': job.page_count, 'artifacts': items,
     }
+    if job.purpose == RenderJob.Purpose.PUBLICATION:
+        manifest['render_purpose'] = 'CONTROLLED_PUBLICATION_CANDIDATE'
+    return manifest
 
 
 def manifest_digest(manifest):
@@ -112,11 +115,13 @@ class LockedDownload:
         self.resources.close()
 
 
-def open_download(job, artifact):
+def open_download(job, artifact, *, inventory=None):
     storage = PosixCustody()
     storage.assert_ready()
     with ExitStack() as resources:
         version = resources.enter_context(storage.open_version(job.pk, job.attempt))
+        if inventory is not None:
+            require(set(version.names()) == inventory, 'Custody inventory mismatch.')
         stream = verified_download(version, artifact)
         resources.callback(stream.close)
         return LockedDownload(stream, resources.pop_all())

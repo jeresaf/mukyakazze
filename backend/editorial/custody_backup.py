@@ -19,6 +19,7 @@ from accounts.models import AuditEvent
 from accounts.services import audit
 from .custody import Lifecycle, custody_lock, expected_inventory, verify_version
 from .models import ArtifactVersion, RenderJob
+from .publication import quarantine_restored_publications
 from .render_storage import (CHUNK, MAX_ATTEMPTS_SCAN, MAX_OUTPUT, RESTORE_MARKER, PosixCustody, artifact_mime,
                              bounded_names, copy_digest, open_directory, open_regular, require)
 from .snapshot_contract import canonical_bytes
@@ -227,6 +228,7 @@ def activate_recovery(storage, root, index, digest):
         # Preserve job session-generation bindings, but require a fresh login.
         Session.objects.all().delete()
         if not AuditEvent.objects.filter(action='artifact_custody_restored', details__manifest_sha256=digest).exists():
+            quarantine_restored_publications()
             audit(None, 'artifact_custody_restored', manifest_sha256=digest, versions=len(index['versions']))
     os.unlink(RESTORE_MARKER, dir_fd=root)
     os.fsync(root)

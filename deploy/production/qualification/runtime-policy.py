@@ -21,9 +21,13 @@ READ = set('accounts_user accounts_user_groups accounts_user_user_permissions ac
 MUTABLE = set('accounts_user accounts_loginbucket catalog_category catalog_country catalog_city catalog_area catalog_venue catalog_promoter catalog_sponsor catalog_mediaasset events_event events_occurrence editorial_issue editorial_renderjob'.split())
 READ.update({'editorial_artifactversion', 'editorial_artifactreference'})
 MUTABLE.add('editorial_artifactversion')
+READ.update({'editorial_magazinepublication', 'editorial_publicationversion', 'editorial_publicationdecision',
+             'editorial_publicationrecipient', 'editorial_distributionevent'})
+MUTABLE.update({'editorial_publicationversion', 'editorial_publicationrecipient'})
 REPLACE = set('django_session events_price editorial_issueevent'.split())
 REINSERT = set('accounts_user_groups events_eventattachment editorial_comingup'.split())
-APPEND = {'accounts_auditevent', 'events_verification', 'editorial_renderartifact'}
+APPEND = {'accounts_auditevent', 'events_verification', 'editorial_renderartifact', 'editorial_artifactreference',
+          'editorial_magazinepublication', 'editorial_publicationdecision', 'editorial_distributionevent'}
 
 with connection.cursor() as cur:
     cur.execute("SELECT current_user, current_database(), ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()")
@@ -45,7 +49,7 @@ with connection.cursor() as cur:
             assert cur.fetchone()[0] == (privilege in expected), (table, privilege)
     cur.execute("SELECT c.relname, has_sequence_privilege(current_user,c.oid,'USAGE'), has_sequence_privilege(current_user,c.oid,'SELECT'), has_sequence_privilege(current_user,c.oid,'UPDATE') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='S'")
     sequences = cur.fetchall()
-    writable_sequences = {'accounts_user_groups_id_seq', 'events_eventattachment_id_seq'}
+    writable_sequences = {'accounts_user_groups_id_seq', 'events_eventattachment_id_seq', 'editorial_artifactreference_id_seq'}
     assert writable_sequences <= {r[0] for r in sequences}
     for name, usage, select, update in sequences:
         assert (usage, select, update) == (name in writable_sequences, False, False), name
@@ -66,6 +70,9 @@ for statement in (
     'DELETE FROM editorial_renderartifact WHERE false',
     'DELETE FROM editorial_artifactversion WHERE false',
     'DELETE FROM editorial_artifactreference WHERE false',
+    'UPDATE editorial_publicationdecision SET reason=reason WHERE false',
+    'DELETE FROM editorial_publicationversion WHERE false',
+    'DELETE FROM editorial_distributionevent WHERE false',
     'TRUNCATE accounts_auditevent',
     'ALTER TABLE events_verification DISABLE TRIGGER ALL',
     'CREATE TABLE public.privilege_probe (id integer)',
@@ -142,4 +149,4 @@ with override_settings(RENDER_ARTIFACT_ROOT='/fixture-only/no-artifacts'):
     assert fail_job(render.pk, render.attempt, 'RENDER_FAILED')
     assert c.get(issue_path + f'render-jobs/{render.pk}/').json()['state'] == 'FAILED'
 assert test_editorial.write(c, token, 'post', base+'auth/logout/', {}).status_code == 204
-print('Runtime ACL inventory, 17 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')
+print('Runtime ACL inventory, 20 denied SQL operations, seven-event editorial acceptance and account/session/attachment/ticket/render-job writes passed.')

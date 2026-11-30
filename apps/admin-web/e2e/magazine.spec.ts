@@ -95,6 +95,106 @@ async function compile(page:Page){
  await expect(page.getByRole('heading',{name:'Compiled edition 701'})).toBeVisible();
 }
 
+test('magazine publication requests evidence, records an allowlist release and verifies recipient downloads',async({page})=>{
+ const fixture=await setup(page);
+ const version='00000000-0000-4000-8000-000000000201';
+ const custody='00000000-0000-4000-8000-000000000202';
+ const grant='00000000-0000-4000-8000-000000000203';
+ const account='00000000-0000-4000-8000-000000000204';
+ const evidence={media_rights:'Synthetic rights review',privacy:'Synthetic privacy review',
+  distribution_scope:'Synthetic allowlist review',release_evidence:'Synthetic release review'};
+ let jobState='QUEUED',state='',badHash=false,granted=false;
+ const file=renderFiles['magazine.pdf'];
+ const edition=()=>({id:version,issue_id:id,issue_number:701,issue_version:3,state,supersedes_id:null,
+  quarantined:false,manifest_sha256:snapshotHash});
+ const paging=(results:unknown[])=>({count:results.length,next:null,previous:null,results});
+ const art={name:'magazine.pdf',mime:file.mime,size:file.bytes.length,sha256:digest(file.bytes)};
+ await page.route('**/publications/**',async route=>{
+  const path=new URL(route.request().url()).pathname,action=route.request().method();
+  if(action==='POST')expect(route.request().headers()['x-csrftoken']).toBeTruthy();
+  if(path.endsWith('/renders/')){
+   if(action==='POST')expect(route.request().postDataJSON()).toMatchObject({expected_version:3,fingerprint,decision_id:decision});
+   const job={id:renderId,issue_version:3,state:jobState,custody:{state:'AVAILABLE',version_id:custody,expired:false},artifacts:[]};
+   return action==='POST'?route.fulfill({status:202,json:job}):route.fulfill({json:paging([job])});
+  }
+  if(path.endsWith('/readiness/'))return route.fulfill({json:{current_approval:true,artifact_integrity:true,fixed_page_fit:true,
+   audience:'AUTHENTICATED_ACCOUNT_ALLOWLIST',evidence_references:evidence,simulation_enabled:true}});
+  if(action==='POST'){
+   const body=route.request().postDataJSON();
+   expect(body).toMatchObject({confirmed:true,reason:'Synthetic browser decision',request_id:expect.stringMatching(/^[0-9a-f-]{36}$/)});
+   if(path.endsWith('/recipients/')){
+    expect(body).toMatchObject({action:'grant',account_id:account,days:7});granted=true;
+   }else if(path.endsWith('/publications/')){
+    expect(body.custody_id).toBe(custody);state='PREPARED';
+   }else{
+    if(body.action==='request')expect(body.evidence).toEqual(evidence);
+    state=({request:'REQUESTED',authorize:'AUTHORIZED',release:'RELEASED',withdraw:'WITHDRAWN'} as Record<string,string>)[body.action];
+    expect(state).toBeTruthy();
+   }
+  }
+  if(path.endsWith('/recipients/')){
+   const row={id:grant,recipient_id:account,expires_at:'2027-01-01T00:00:00Z',revoked_at:null};
+   return route.fulfill({json:action==='POST'?row:paging(granted?[row]:[])});
+  }
+  if(path.endsWith('/publications/')&&action==='GET')return route.fulfill({json:{...paging(state?[edition()]:[]),simulation_enabled:true}});
+  return route.fulfill({json:{...edition(),history:[]}});
+ });
+ await page.route('**/magazine-receipts/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path.endsWith('/magazine-receipts/'))return route.fulfill({json:paging(state==='RELEASED'&&granted?
+   [{id:grant,version_id:version,issue_number:701,issue_version:3,expires_at:'2027-01-01T00:00:00Z',files:[art]}]:[])});
+  expect(path).toContain(grant);
+  return route.fulfill({body:badHash?Buffer.alloc(file.bytes.length):file.bytes,contentType:art.mime,
+   headers:{'X-Publication-Version':version,'X-Artifact-SHA256':art.sha256}});
+ });
+ const panel=page.getByRole('region',{name:'Magazine publication'});
+ const render=panel.getByRole('button',{name:'Render publication candidate'});
+ await expect(render).toBeDisabled();
+ fixture.approve();await page.getByRole('button',{name:'Check current approval'}).click();
+ await render.click();
+ await expect(panel.getByText(/Candidate render.*queued/)).toBeVisible();
+ jobState='SUCCEEDED';
+ await panel.getByRole('button',{name:'Refresh publication renders'}).click();
+ await panel.getByRole('button',{name:'Show publication versions'}).click();
+ const form=panel.getByRole('form',{name:'Confirm publication operation'});
+ async function confirm(label:string,fill?:()=>Promise<void>){
+  await panel.getByRole('button',{name:label,exact:true}).click();
+  await expect(form.getByRole('heading')).toBeVisible();
+  await fill?.();
+  await form.getByLabel('Reason').fill('Synthetic browser decision');
+  await form.getByRole('button',{name:'Confirm publication operation'}).click();
+  await expect(form).toBeHidden();
+ }
+ await confirm('Select render for publication');
+ await confirm('Request authorization',async()=>{
+  await form.getByLabel('Media rights reference').fill(evidence.media_rights);
+  await form.getByLabel('Privacy review reference').fill(evidence.privacy);
+  await form.getByLabel('Audience scope reference').fill(evidence.distribution_scope);
+  await form.getByLabel('Release evidence reference').fill(evidence.release_evidence);
+ });
+ await panel.getByRole('button',{name:'Check publication readiness'}).click();
+ await expect(panel.getByText(/fixed-page fit verified/)).toBeVisible();
+ await confirm('Authorize edition');
+ await confirm('Simulate release');
+ await expect(panel.getByText('Released to recipient allowlist',{exact:true})).toBeVisible();
+ await confirm('Grant recipient access',async()=>{await form.getByLabel('Authorized recipient account UUID').fill(account);});
+ await expect(panel.getByText(new RegExp('Account '+account))).toBeVisible();
+ const nav=page.getByRole('navigation',{name:'Admin navigation'});
+ await nav.getByRole('button',{name:'Received editions',exact:true}).click();
+ await page.getByRole('button',{name:'Check received editions'}).click();
+ const downloadButton=page.getByRole('button',{name:'Download magazine.pdf',exact:true});
+ const pending=page.waitForEvent('download');
+ await downloadButton.click();
+ const download=await pending;
+ expect(download.suggestedFilename()).toBe('mukyakazze-701-v3-magazine.pdf');
+ expect(await readFile((await download.path())!)).toEqual(file.bytes);
+ badHash=true;await downloadButton.click();
+ await expect(page.getByRole('alert')).toContainText('integrity check failed');
+ state='WITHDRAWN';
+ await page.getByRole('button',{name:'Check received editions'}).click();
+ await expect(page.getByText('No editions are available for your account.')).toBeVisible();
+});
+
 test('magazine workspace gates compilation and verifies HTML and bundle downloads',async({page})=>{
  const fixture=await setup(page);
  await page.getByRole('button',{name:'Check current approval'}).click();

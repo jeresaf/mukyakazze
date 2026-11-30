@@ -82,7 +82,7 @@ class RenderView(APIView):
             raise GatewayUnavailable
 
     def jobs(self, request, issue_id):
-        return RenderJob.objects.filter(issue_id=issue_id, requested_by=request.user)
+        return RenderJob.objects.filter(issue_id=issue_id, requested_by=request.user, purpose=RenderJob.Purpose.PREVIEW)
 
 
 class RenderJobs(RenderView):

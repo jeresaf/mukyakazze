@@ -51,3 +51,16 @@ urlpatterns += [path(render_jobs, RenderJobs.as_view()),
                 path(render_jobs+'<uuid:job_id>/custody/', CustodyDetail.as_view()),
                 path(base+'issues/<uuid:issue_id>/artifact-custody/', CustodyList.as_view()),
                 path(base+'artifact-custody/usage/', CustodyUsage.as_view())]
+
+from editorial.publication_api import (IssuePublications, PublicationDetail, PublicationHistory, PublicationIndex,
+                                       PublicationReadiness, PublicationRecipients, PublicationRenders,
+                                       ReceivedArtifact, ReceivedEditions)
+editions = base + 'issues/<uuid:issue_id>/publications/'
+edition = editions + '<uuid:version_id>/'
+receipts = 'api/v1/magazine-receipts/'
+urlpatterns += [path(base+'magazine-publications/', PublicationIndex.as_view()),
+                path(editions, IssuePublications.as_view()), path(editions+'renders/', PublicationRenders.as_view()),
+                path(edition, PublicationDetail.as_view()), path(edition+'readiness/', PublicationReadiness.as_view()),
+                path(edition+'recipients/', PublicationRecipients.as_view()), path(edition+'distribution/', PublicationHistory.as_view()),
+                path(receipts, ReceivedEditions.as_view()),
+                path(receipts+'<uuid:grant_id>/artifacts/<str:name>/', ReceivedArtifact.as_view())]

@@ -73,7 +73,7 @@ def test_upgrade_adopts_retained_bytes_and_ids(approved, storage):
     # Simulate a legacy success using the 06E.3 schema under a rolled-back
     # migration. The physical file and original artifact rows stay in place.
     call_command('migrate', 'editorial', '0004', interactive=False, verbosity=0)
-    call_command('migrate', 'editorial', '0005', interactive=False, verbosity=0)
+    call_command('migrate', 'editorial', '0006', interactive=False, verbosity=0)
     path = job_url(job.issue_id) + f'{job.pk}/artifacts/magazine.pdf/'
     assert owner.get(path).status_code == 404
     original = job.artifacts.get(name='magazine.pdf')
@@ -346,8 +346,17 @@ def test_concurrent_hold_and_withdraw_require_current_revision(approved, storage
 @pytest.mark.skipif(os.getenv('MUK_CUSTODY_REAL_BACKUP') != '1', reason='requires isolated PostgreSQL clients, age and rclone')
 @pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, settings, monkeypatch):
+    from editorial.models import PublicationVersion
+    from test_editorial import staff, write
+    from test_publication import attachment, confirmation, grant_to, publish
+
+    settings.DEBUG = settings.MAGAZINE_SIMULATION = True
     original_session, job = render(approved, storage)
     version = job.custody
+    _, publication_path, edition, publisher = publish(approved, storage)
+    recipient, _, account = staff('Collector')
+    receipt_path = attachment(grant_to(publication_path, publisher, account))
+    assert read_artifact(recipient, receipt_path)[1] == PDF
     fixture = storage / 'backup'
     fixture.mkdir(mode=0o700)
     remote, identity = fixture / 'remote', fixture / 'identity'
@@ -378,7 +387,7 @@ def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, set
         monkeypatch.setenv('MUK_CUSTODY_RESTORE', 'isolated')
         connection.close()
         cfg['NAME'] = database_name
-        assert restore(archive)['versions'] == 1
+        assert restore(archive)['versions'] == 2
         restored = ArtifactVersion.objects.get(pk=version.pk)
         assert restored.manifest == version.manifest and restored.job_id == job.pk
         owner, _ = credentials(restored.job.requested_by)
@@ -387,6 +396,16 @@ def test_real_joint_encrypted_backup_and_isolated_restore(approved, storage, set
         assert read_artifact(owner, path)[1] == PDF
         outsider, _ = credentials(approved[1])
         assert outsider.get(path).status_code == 404
+        assert recipient.get(receipt_path).status_code == 403
+        fresh_recipient, _ = credentials(account)
+        recovered = PublicationVersion.objects.get(pk=edition['id'])
+        assert recovered.quarantined and recovered.state == PublicationVersion.State.RELEASED
+        assert fresh_recipient.get(receipt_path).status_code == 404
+        reviewer, token = credentials(publisher[2])
+        decision = confirmation(action='reconcile', evidence={'reconciliation': 'Synthetic isolated journal comparison'})
+        result = write(reviewer, token, 'post', publication_path, decision)
+        assert result.status_code == 200, result.content
+        assert read_artifact(fresh_recipient, receipt_path)[1] == PDF
     finally:
         connection.close()
         cfg['NAME'] = old_name

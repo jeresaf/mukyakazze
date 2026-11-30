@@ -37,6 +37,10 @@ def provision_roles():
         editorial_codes = ['view_issue', 'change_issue'] if name in ('Administrator', 'Editor') else []
         if name == 'Administrator':
             editorial_codes.append('manage_artifact_custody')
+        if name == 'Editor':
+            editorial_codes.append('prepare_magazine')
+        if name == 'Publisher':
+            editorial_codes.extend(('authorize_magazine', 'release_magazine', 'distribute_magazine'))
         editorial_permissions = Permission.objects.filter(content_type__app_label='editorial', codename__in=editorial_codes)
         group.permissions.set(list(editorial_permissions) + list(permissions) + list(catalog_permissions) + list(directory_permissions) + list(media_permissions) + list(event_permissions))
 

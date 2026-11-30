@@ -1,5 +1,5 @@
 export type User={id:string;email:string;display_name:string;is_active:boolean;roles:string[];date_joined:string;session_version:number};
-export type Session={user:User|null;csrf_token:string;permissions:{manage_accounts:boolean;view_audit:boolean;view_categories:boolean;manage_categories:boolean;view_directory:boolean;manage_directory:boolean;view_private_contacts:boolean;view_media:boolean;manage_media:boolean;view_events:boolean;create_events:boolean;review_events:boolean;manage_events:boolean;view_issues:boolean;manage_issues:boolean;manage_custody:boolean}};
+export type Session={user:User|null;csrf_token:string;permissions:{manage_accounts:boolean;view_audit:boolean;view_categories:boolean;manage_categories:boolean;view_directory:boolean;manage_directory:boolean;view_private_contacts:boolean;view_media:boolean;manage_media:boolean;view_events:boolean;create_events:boolean;review_events:boolean;manage_events:boolean;view_issues:boolean;manage_issues:boolean;manage_custody:boolean;prepare_magazine:boolean;authorize_magazine:boolean;release_magazine:boolean;distribute_magazine:boolean;magazine_receipts:boolean}};
 export type Page<T>={count:number;next:string|null;previous:string|null;results:T[]};
 export type Audit={id:string;actor_id:string|null;action:string;target_id:string|null;created_at:string;details:Record<string,unknown>};
 let token='';
@@ -46,10 +46,10 @@ export async function renderArtifactDownload(path:string,job:RenderJob,artifact:
   return verifyMagazineResponse(response,artifact.mime,artifact.sha256,job.snapshot_sha256,artifact.size,artifact.size);
 }
 
-async function verifyMagazineResponse(response:Response,mime:string,digest:string,expectedSnapshot:string,limit:number,exactSize?:number){
-  const snapshot=response.headers.get('X-Snapshot-SHA256');
+async function verifyMagazineResponse(response:Response,mime:string,digest:string,expectedSnapshot:string,limit:number,exactSize?:number,bindingHeader='X-Snapshot-SHA256'){
+  const snapshot=response.headers.get(bindingHeader);
   const length=response.headers.get('Content-Length');
-  if(response.headers.get('Content-Type')?.split(';')[0]!==mime||!sha256Pattern.test(digest)||!sha256Pattern.test(expectedSnapshot)||snapshot!==expectedSnapshot||!response.body||(length!==null&&(!/^\d+$/.test(length)||Number(length)>limit))){await response.body?.cancel();throw new Error('Magazine response does not match the approved preview.');}
+  if(response.headers.get('Content-Type')?.split(';')[0]!==mime||!sha256Pattern.test(digest)||(bindingHeader==='X-Snapshot-SHA256'&&!sha256Pattern.test(expectedSnapshot))||snapshot!==expectedSnapshot||!response.body||(length!==null&&(!/^\d+$/.test(length)||Number(length)>limit))){await response.body?.cancel();throw new Error('Magazine response does not match the verified edition.');}
   const reader=response.body.getReader();
   const chunks:Uint8Array<ArrayBuffer>[]=[];let total=0;
   try{
@@ -61,4 +61,21 @@ async function verifyMagazineResponse(response:Response,mime:string,digest:strin
     if(hash!==digest)throw new Error('Magazine download integrity check failed.');
     return blob;
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+
+export type Receipt={id:string;version_id:string;issue_number:number;issue_version:number;expires_at:string;files:RenderArtifact[]};
+
+const receiptsPath='/api/v1/magazine-receipts/';
+export async function magazineReceipts(page:number,signal?:AbortSignal):Promise<Page<Receipt>>{
+  const response=await fetch(`${receiptsPath}?page=${page}`,{credentials:'same-origin',cache:'no-store',redirect:'error',signal});
+  if(!response.ok)throw new Error('Received editions are unavailable.');
+  return response.json();
+}
+
+export async function receiptDownload(receipt:Receipt,file:RenderArtifact,signal?:AbortSignal){
+  if(!crypto.subtle||!Number.isSafeInteger(file.size)||file.size<1||file.size>64*1024*1024)throw new Error('Cannot verify this download.');
+  const response=await fetch(`${receiptsPath}${encodeURIComponent(receipt.id)}/artifacts/${encodeURIComponent(file.name)}/`,
+    {credentials:'same-origin',cache:'no-store',redirect:'error',signal});
+  if(!response.ok||response.headers.get('X-Artifact-SHA256')!==file.sha256){await response.body?.cancel();throw new Error(response.status===429?'Download limit reached. Try again shortly.':'This edition download is unavailable.');}
+  return verifyMagazineResponse(response,file.mime,file.sha256,receipt.version_id,file.size,file.size,'X-Publication-Version');
 }

@@ -271,8 +271,9 @@ def import_artifacts(job, output):
         manifest = json.loads(raw)
         require(isinstance(manifest, dict), 'Invalid export manifest.')
         pages = manifest.get('page_count')
+        purpose = 'CONTROLLED_PUBLICATION_CANDIDATE' if job.purpose == 'PUBLICATION' else 'INTERNAL_EDITORIAL_PREVIEW'
         require(manifest.get('schema') == 'mukyakazze.magazine.export/1'
-                and manifest.get('purpose') == 'INTERNAL_EDITORIAL_PREVIEW'
+                and manifest.get('purpose') == purpose
                 and manifest.get('bundle_sha256') == job.bundle_sha256
                 and manifest.get('snapshot_sha256') == job.snapshot_sha256
                 and type(pages) is int and 5 <= pages <= 60, 'Export manifest does not match the render job.')

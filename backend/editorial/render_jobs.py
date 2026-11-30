@@ -39,14 +39,15 @@ def record(job, action, actor=None, **details):
 
 
 @transaction.atomic
-def submit_job(*, actor, issue_id, request_id, expected_version, fingerprint, decision_id):
+def submit_job(*, actor, issue_id, request_id, expected_version, fingerprint, decision_id, purpose=RenderJob.Purpose.PREVIEW):
     admission_lock()
     user = User.objects.select_for_update().get(pk=actor.pk)
-    if user.session_version != actor.session_version:
+    if (user.session_version != actor.session_version or purpose not in RenderJob.Purpose.values
+            or (purpose == RenderJob.Purpose.PUBLICATION and not user.has_perm('editorial.prepare_magazine'))):
         raise PermissionDenied
     existing = RenderJob.objects.filter(requested_by=user, issue_id=issue_id, request_id=request_id).first()
-    if existing and (existing.issue_version, existing.fingerprint, existing.decision_id, existing.session_version) != (
-            expected_version, fingerprint, decision_id, user.session_version):
+    if existing and (existing.issue_version, existing.fingerprint, existing.decision_id, existing.session_version, existing.purpose) != (
+            expected_version, fingerprint, decision_id, user.session_version, purpose):
         raise SnapshotConflict('This request ID is bound to a different revision or session.')
     if existing is None:
         active = RenderJob.objects.filter(state__in=ACTIVE)
@@ -64,7 +65,8 @@ def submit_job(*, actor, issue_id, request_id, expected_version, fingerprint, de
         return existing
     job = RenderJob.objects.create(issue_id=issue_id, requested_by=user, request_id=request_id,
                                    session_version=user.session_version, issue_version=expected_version,
-                                   decision_id=decision_id, fingerprint=fingerprint, snapshot_sha256=compiled['sha256'])
+                                   decision_id=decision_id, fingerprint=fingerprint, snapshot_sha256=compiled['sha256'],
+                                   purpose=purpose)
     record(job, 'submitted', user, snapshot_sha256=job.snapshot_sha256)
     return job
 
@@ -72,7 +74,8 @@ def submit_job(*, actor, issue_id, request_id, expected_version, fingerprint, de
 def check_revision(job):
     """Call inside an atomic transaction to retain the existing approval locks."""
     user = User.objects.select_for_update().get(pk=job.requested_by_id)
-    if user.session_version != job.session_version:
+    if (user.session_version != job.session_version
+            or (job.purpose == RenderJob.Purpose.PUBLICATION and not user.has_perm('editorial.prepare_magazine'))):
         raise PermissionDenied
     compiled = compile_snapshot(actor=user, issue_id=job.issue_id, expected_version=job.issue_version,
                                 fingerprint=job.fingerprint, decision_id=job.decision_id)

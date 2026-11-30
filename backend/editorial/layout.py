@@ -144,7 +144,7 @@ def schedule(event):
     return esc(editorial.isoformat()+' · '+label(start)+('–'+label(end) if end else ''))
 
 
-def render_html(compiled, assets):
+def render_html(compiled, assets, *, publication_candidate=False):
     """Render only verified bundle data. Dynamic content is never raw HTML/CSS."""
     try:
         doc = compiled['snapshot']; issue = doc['issue']; cover = doc['cover']; picks = doc['picks']; feature = doc['feature']
@@ -162,7 +162,8 @@ def render_html(compiled, assets):
             return schedule(e)+'<br>'+esc(e['venue']['name'])+' · '+esc(e['venue']['area'])+'<br>'+price_text(e)
         pages=[]; week=esc(issue['week_start']+' – '+issue['week_end'])
         def page(title, body, theme='', style=''):
-            pages.append(f'<section class="page {theme}" style="{style}"><header class="strip"><span>MUKYAKAZZE · {week}</span><span>ISSUE {esc(issue["number"])} · {len(pages)+1:02}</span></header><main class="content">{title}{body}</main><footer><span>INTERNAL EDITORIAL PREVIEW · NOT FOR DISTRIBUTION</span><span>{len(pages)+1:02}</span></footer></section>')
+            footer = 'CONTROLLED MAGAZINE EDITION' if publication_candidate else 'INTERNAL EDITORIAL PREVIEW · NOT FOR DISTRIBUTION'
+            pages.append(f'<section class="page {theme}" style="{style}"><header class="strip"><span>MUKYAKAZZE · {week}</span><span>ISSUE {esc(issue["number"])} · {len(pages)+1:02}</span></header><main class="content">{title}{body}</main><footer><span>{footer}</span><span>{len(pages)+1:02}</span></footer></section>')
         headlines=''.join('<article><h3>'+esc(x['title'])+'</h3><p>'+esc(x['body'])+'</p></article>' for x in cover['lines'])
         page('<h1 class="masthead">MUKYAKAZZE</h1><p class="tagline">WHAT’S ON · WHERE · WHEN</p>', '<div class="cover-body"><div><h2>INSIDE THIS WEEK</h2>'+headlines+'</div><div>'+img(cover['photo_id'])+'<h2>'+esc(cover['name'])+'</h2><p>'+esc(cover['subtitle'])+'</p></div></div><p class="small">'+esc(doc['contacts']['website_label'])+' · '+esc(doc['contacts']['whatsapp_label'])+'</p>', 'dark','--accent:'+colour(cover['accent']))
         rows=[]
@@ -200,7 +201,8 @@ def render_html(compiled, assets):
         for offset in range(4,len(teasers),8):
             page('<h1>COMING UP · CONT.</h1>',upcoming(teasers[offset:offset+8], heading=False),'feature')
         # No dynamic text in CSS or script; style attributes contain only validated colours and integer spans.
-        html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=1080"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><title>MUKYAKAZZE internal preview</title><style>'+CSS+'</style></head><body>'+''.join(pages)+'</body></html>'
+        title = 'MUKYAKAZZE controlled edition' if publication_candidate else 'MUKYAKAZZE internal preview'
+        html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=1080"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'"><title>'+title+'</title><style>'+CSS+'</style></head><body>'+''.join(pages)+'</body></html>'
         result=html.encode('utf-8'); require(len(result)<=MAX_HTML_BYTES,'HTML layout exceeds size limit.')
         return result
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

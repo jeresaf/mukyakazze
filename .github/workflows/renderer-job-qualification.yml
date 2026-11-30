@@ -87,4 +87,4 @@ jobs:
         run: |
           export MUK_GATEWAY_REAL_RENDER_IMAGE=$(cat "$RUNNER_TEMP/muk-render-image")
           [[ $MUK_GATEWAY_REAL_RENDER_IMAGE =~ ^sha256:[0-9a-f]{64}$ ]]
-          python -m pytest -q -s tests/test_render_gateway.py
+          python -m pytest -q -s tests/test_render_gateway.py tests/test_publication.py
