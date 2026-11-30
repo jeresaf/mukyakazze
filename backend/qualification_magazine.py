@@ -138,7 +138,7 @@ def recovery(root):
     from django.utils import timezone
 
     from accounts.models import AccountRecovery, AccountSecurity, AuditEvent, User
-    from accounts.strong_auth import authorize_enrollment, cipher
+    from accounts.strong_auth import authorize_enrollment, cipher as factor_cipher
     from editorial.custody_backup import pack, restore, verify_restored, versions, verify_storage
     from editorial.models import PublicationVersion
     from editorial.publication import PublicationConflict, change_recipient, transition
@@ -183,7 +183,7 @@ def recovery(root):
             assert write('put', 'factor/', {'code': pyotp.TOTP(seed).now()}).status_code == 200
         else:
             assert write('post', 'login/', password).json()['stage'] == 'challenge'
-            identity, seed = cipher().decrypt(bytes(state.factor)).decode('ascii').split(':', 1)
+            identity, seed = factor_cipher().decrypt(bytes(state.factor)).decode('ascii').split(':', 1)
             assert identity == str(user.pk)
             step = max(state.last_step + 1, int(timezone.now().timestamp()) // 30)
             assert write('post', 'challenge/', {'code': pyotp.TOTP(seed).generate_otp(step)}).status_code == 200

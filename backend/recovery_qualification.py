@@ -99,6 +99,17 @@ def seed(password):
     return client.cookies['sessionid'].value
 
 
+def canonical_check(cursor, table, definition):
+    from psycopg import sql
+
+    cursor.execute(sql.SQL('CREATE TEMP TABLE recovery_check (LIKE public.{}) ON COMMIT DROP').format(sql.Identifier(table)))
+    cursor.execute(sql.SQL('ALTER TABLE recovery_check ADD CONSTRAINT recovery_probe {}').format(sql.SQL(definition)))
+    cursor.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='pg_temp.recovery_check'::regclass AND conname='recovery_probe'")
+    parsed = cursor.fetchone()[0]
+    cursor.execute('DROP TABLE pg_temp.recovery_check')
+    return parsed
+
+
 def snapshot(database):
     import psycopg
     from psycopg import sql
@@ -121,8 +132,24 @@ def snapshot(database):
             for definition in cur.fetchall():
                 cur.execute(sql.SQL('SELECT last_value, is_called FROM public.{}').format(sql.Identifier(definition[0])))
                 sequences.append((*definition, *cur.fetchone()))
-            cur.execute("SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY tablename,indexname")
-            indexes = cur.fetchall()
+            cur.execute("""
+                SELECT listing.tablename, listing.indexname, listing.indexdef, pg_get_expr(idx.indpred, idx.indrelid)
+                FROM pg_indexes listing
+                JOIN pg_namespace ns ON ns.nspname = listing.schemaname
+                JOIN pg_class idxclass ON idxclass.relnamespace = ns.oid AND idxclass.relname = listing.indexname
+                JOIN pg_index idx ON idx.indexrelid = idxclass.oid
+                WHERE listing.schemaname = 'public' ORDER BY listing.tablename, listing.indexname
+            """)
+            indexes = []
+            for table, name, definition, predicate in cur.fetchall():
+                if predicate is not None:
+                    suffix = ' WHERE ' + predicate
+                    require(definition.endswith(suffix), 'Cannot identify the partial index predicate')
+                    # Compare PostgreSQL's canonical predicate after reparsing
+                    # against the same column types. The index prefix stays exact.
+                    definition = definition.removesuffix(suffix) + ' WHERE ' + canonical_check(
+                        cur, table, 'CHECK (' + predicate + ')')
+                indexes.append((table, name, definition))
             cur.execute("SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1,2")
             triggers = cur.fetchall()
             cur.execute("SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid), contype, convalidated FROM pg_constraint WHERE connamespace='public'::regnamespace ORDER BY 1,2")
@@ -132,11 +159,7 @@ def snapshot(database):
                 # against the identical column types. No textual cast stripping,
                 # allowlist of differences, or changes to restored constraints.
                 if kind == 'c':
-                    cur.execute(sql.SQL('CREATE TEMP TABLE recovery_check (LIKE public.{}) ON COMMIT DROP').format(sql.Identifier(table)))
-                    cur.execute(sql.SQL('ALTER TABLE recovery_check ADD CONSTRAINT recovery_probe {}').format(sql.SQL(definition)))
-                    cur.execute("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='pg_temp.recovery_check'::regclass AND conname='recovery_probe'")
-                    definition = cur.fetchone()[0]
-                    cur.execute('DROP TABLE pg_temp.recovery_check')
+                    definition = canonical_check(cur, table, definition)
                 constraints.append((table, name, definition, kind, validated))
     return {'tables': result, 'sequences': sequences, 'indexes': indexes, 'triggers': triggers, 'constraints': constraints}
 
@@ -199,6 +222,30 @@ def verify_check_constraints():
             probe(Price, 'events_price_amount_valid', {'kind':kind,'amount_ugx':amount}, valid)
 
 
+def verify_recovery_index():
+    from django.db import IntegrityError, transaction
+    from django.utils import timezone
+    from accounts.models import AccountRecovery, User
+
+    user = User.objects.get(email=EMAIL)
+    reviewer = User.objects.exclude(pk=user.pk).get()
+    values = dict(user=user, reviewer=reviewer, reviewer_version=reviewer.session_version,
+                  version=user.session_version, claimant_digest='0' * 64, expires_at=timezone.now())
+    for occupied, duplicate in [('PENDING', 'APPROVED'), ('APPROVED', 'PENDING')]:
+        with transaction.atomic():
+            AccountRecovery.objects.create(status='CLOSED', **values)
+            AccountRecovery.objects.create(status=occupied, **values)
+            try:
+                with transaction.atomic():
+                    AccountRecovery.objects.create(status=duplicate, **values)
+            except IntegrityError as exc:
+                require(exc.__cause__.diag.constraint_name == 'accounts_one_open_recovery',
+                        'Unexpected recovery uniqueness rejection')
+            else:
+                raise AssertionError('Restored database accepted multiple open recoveries')
+            transaction.set_rollback(True)
+
+
 def verify_restored():
     setup(TARGET)
     from django.contrib.sessions.models import Session
@@ -209,6 +256,7 @@ def verify_restored():
     from events.models import Verification, Occurrence
     from editorial.models import Issue
     verify_check_constraints()
+    verify_recovery_index()
     old = os.environ['RECOVERY_OLD_SESSION']
     require(Session.objects.filter(session_key=old).exists(), 'Expected backed-up session missing')
     # A restored database must not be exposed until old authentication sessions are revoked.
@@ -283,7 +331,8 @@ def main():
             report['source_differences'] = snapshot_differences(before, source_after)
             require(source_after == before, 'Source changed during recovery rehearsal; see object diagnostics')
             report.update({'restored_api_passed':True,'old_sessions_revoked':True,
-                           'append_only_guards_passed':True,'check_constraint_probes_passed':True,'source_unchanged':True,'qualified':True})
+                           'append_only_guards_passed':True,'check_constraint_probes_passed':True,
+                           'mfa_recovery_index_probed':True,'source_unchanged':True,'qualified':True})
     finally:
         Path('recovery-results.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)

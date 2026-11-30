@@ -242,7 +242,7 @@ def test_default_password_hasher_and_credential_redaction(clock, caplog):
     assert not set(codes).intersection(state.recovery_digests)
 
 
-@pytest.mark.django_db(transaction=True)
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
 @pytest.mark.parametrize('flow,expected', [('challenge', 200), ('recovery', 202)])
 def test_concurrent_preauth_consumption(clock, users, flow, expected):
     user = users[0]
@@ -289,7 +289,7 @@ def test_role_change_requires_step_up_and_invalidates_password_session(clock, us
     assert recipient.client.get(BASE + 'events/').status_code == 403
 
 
-@pytest.mark.django_db(transaction=True)
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_enforced_mfa_upgrade_retains_existing_accounts(clock):
     provision_roles()
     retained = User.objects.create_user('retained@example.test', PASSWORD)
