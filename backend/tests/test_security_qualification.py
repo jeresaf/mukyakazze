@@ -1,5 +1,6 @@
 """Cross-module security contracts for the staff-only administration API."""
 from datetime import timedelta
+import re
 from uuid import UUID
 
 import pytest
@@ -19,6 +20,7 @@ pytestmark = pytest.mark.django_db
 BASE = '/api/v1/admin/'
 PERIOD = '?from=2026-12-10&to=2026-12-16'
 UNKNOWN = str(UUID(int=0))
+ROUTE_SAMPLES = {'uuid': UNKNOWN, 'str': 'magazine.pdf'}
 
 
 def assert_no_store(response):
@@ -33,7 +35,9 @@ def test_anonymous_admin_route_inventory():
     for path in paths:
         if path.endswith(('auth/session/', 'auth/login/')):
             continue
-        response = client.get('/' + path.replace('<uuid:pk>', UNKNOWN))
+        concrete = re.sub(r'<(\w+):\w+>', lambda match: ROUTE_SAMPLES[match[1]], path)
+        assert '<' not in concrete, path
+        response = client.get('/' + concrete)
         assert response.status_code == 403, (path, response.status_code)
         assert_no_store(response)
     session = client.get(BASE+'auth/session/')
