@@ -110,13 +110,16 @@ class BrowserlessClient:
         connection = HTTPConnection(HOST, PORT, timeout=180)
         started = time.perf_counter()
         try:
+            connection.connect()
+            tcp_connect_ms = (time.perf_counter() - started) * 1000
             connection.request(method, path if path.startswith('/api/v1/magazine-receipts/') else BASE + path,
                                body=body, headers=headers)
             response = connection.getresponse()
             first_byte = (time.perf_counter() - started) * 1000
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
-            record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte)
+            record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte,
+                           tcp_connect_ms=tcp_connect_ms)
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     cookie = SimpleCookie(); cookie.load(value)
@@ -452,7 +455,7 @@ def main():
                     time.sleep(1)
                 else:
                     raise RuntimeError('HTTP server did not become ready')
-                with sample_resources(report.setdefault('legacy_diagnostics', {})):
+                with sample_resources(report.setdefault('legacy_diagnostics', {}), listener_port=PORT):
                     run_workload(clients,category,venue,promoter,total,rounds,report)
                     report['correctness_passed'] = True
                     report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)

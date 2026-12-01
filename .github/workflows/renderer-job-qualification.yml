@@ -32,6 +32,8 @@ jobs:
         run: |
           git archive HEAD | docker build --pull -f deploy/renderer/Dockerfile -t muk-render-ci -
           docker image inspect --format '{{.Id}}' muk-render-ci > "$RUNNER_TEMP/muk-render-image"
+      - name: Probe Chromium sandbox under the existing container limits
+        run: bash deploy/infrastructure/probe-renderer-sandbox.sh "$(cat "$RUNNER_TEMP/muk-render-image")"
       - name: Qualify successful and overflowing jobs
         env:
           PYTHONPATH: backend:backend/tests

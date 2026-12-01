@@ -1,0 +1,21 @@
+# Include the dedicated table in the site's reviewed complete nftables ruleset.
+# Router/provider policy must enforce the same edge and private DB allowlists.
+table inet muk_edge {
+    set staff_v4 { type ipv4_addr; flags interval; elements = { 192.0.2.0/28 } }
+    set operator_v4 { type ipv4_addr; elements = { 192.0.2.20 } }
+    chain ingress {
+        type filter hook input priority -10; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        ip saddr @operator_v4 tcp dport 22 accept
+        ip saddr @staff_v4 tcp dport { 80, 443 } accept
+    }
+    # Docker published ports are DNATed before forwarding. Enforce the
+    # externally facing interface here as well as in the host input chain.
+    chain ingress_dnat {
+        type filter hook forward priority -10; policy accept;
+        iifname "eth0" ct state established,related accept
+        iifname "eth0" ip saddr @staff_v4 meta l4proto tcp ct status dnat ct original proto-dst { 80, 443 } accept
+        iifname "eth0" drop
+    }
+}

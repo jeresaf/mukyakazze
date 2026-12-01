@@ -16,8 +16,8 @@ server {
 server {
   listen 443 ssl;
   server_name ${MUK_ADMIN_HOST};
-  ssl_certificate /run/muk-tls/fullchain.pem;
-  ssl_certificate_key /run/muk-tls/privkey.pem;
+  ssl_certificate /run/muk-tls/current/fullchain.pem;
+  ssl_certificate_key /run/muk-tls/current/privkey.pem;
   ssl_protocols TLSv1.2 TLSv1.3;
   root /usr/share/nginx/html;
   add_header Strict-Transport-Security "max-age=31536000" always;

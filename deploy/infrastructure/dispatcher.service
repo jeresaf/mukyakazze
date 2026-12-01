@@ -1,0 +1,16 @@
+[Unit]
+Description=MUKYAKAZZE dedicated dispatcher
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/mukyakazze/dispatcher-image.env
+ExecStart=/usr/bin/docker run --rm --name muk-dispatcher --pull=never --network=host --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m --cap-drop=ALL --security-opt=no-new-privileges --group-add ${MUK_DOCKER_GID} --group-add 10101 --env-file /etc/mukyakazze/dispatcher.env --mount type=bind,src=/etc/mukyakazze/db-ca,dst=/run/muk-db-ca,readonly --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock --mount type=bind,src=/srv/muk/custody/data,dst=/srv/muk/custody/data --mount type=bind,src=/srv/muk/scratch,dst=/srv/muk/scratch ${MUK_DISPATCHER_IMAGE} run --watch --image-id ${MUK_RENDERER_IMAGE_ID}
+ExecStop=/usr/bin/docker stop --time 150 muk-dispatcher
+TimeoutStopSec=165
+Restart=on-failure
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+**
+!backend/
+!backend/**
+backend/**/__pycache__
+backend/**/*.pyc
+backend/**/.env
+backend/**/.env.*
+backend/**/*.xlsx
+backend/**/*.pem
+backend/**/*.key
+backend/**/*.dump
+backend/**/*.age

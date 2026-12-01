@@ -1,0 +1,8 @@
+# Replace each documentation address with the independently approved host address.
+local   all          postgres        peer
+hostssl mukyakazze   muk_web         192.0.2.10/32 scram-sha-256
+hostssl mukyakazze   muk_migration   192.0.2.11/32 scram-sha-256
+hostssl mukyakazze   muk_dispatcher  192.0.2.12/32 scram-sha-256
+hostssl mukyakazze   muk_backup     192.0.2.13/32 scram-sha-256
+host    all          all             0.0.0.0/0 reject
+host    all          all             ::/0 reject

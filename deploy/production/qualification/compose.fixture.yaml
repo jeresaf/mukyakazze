@@ -1,7 +1,7 @@
 # CI-only overlay. Never use for a deployment. No persistent volumes or published database port.
 services:
   fixture-db:
-    image: postgres:17
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     env_file: ${MUK_MIGRATION_ENV:?set fixture env}
     volumes:
       - ${MUK_FIXTURE_DB_TLS:?set fixture certificate directory}:/fixture-tls:ro

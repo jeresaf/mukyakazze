@@ -1,0 +1,4 @@
+{
+  "custody": {"path": "/srv/muk/custody/data", "uid": 10001, "gid": 10101, "mode": "2750", "max_bytes": 34359738368, "max_inodes": 2200000, "min_free_bytes": 2147483648, "min_free_inodes": 1024},
+  "scratch": {"path": "/srv/muk/scratch", "uid": 10001, "gid": 10001, "mode": "0700", "max_bytes": 8589934592, "max_inodes": 550000, "min_free_bytes": 1073741824, "min_free_inodes": 1024}
+}

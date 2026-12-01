@@ -8,6 +8,8 @@ from cryptography.fernet import Fernet
 from django.conf import global_settings
 from django.contrib.auth.hashers import identify_hasher
 from django.contrib.auth.models import Group
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, override_settings
@@ -221,6 +223,25 @@ def test_active_key_writes_and_previous_key_reads(clock, users, settings):
     assert browser.write('auth/challenge/', {'code': current_code(seed)}).status_code == 200
     state.refresh_from_db()
     assert state.last_step > 0
+
+
+def test_rotate_mfa_key_preserves_valid_authenticator_and_session(clock, users, settings):
+    user = users[0]
+    browser = Browser()
+    seed, _ = enroll(browser, user)
+    old_key = settings.MFA_KEYS[0]
+    new_key = Fernet.generate_key()
+    settings.MFA_KEYS = (new_key, old_key)
+    with pytest.raises(CommandError):
+        call_command('rotate_mfa_keys')
+    call_command('rotate_mfa_keys', '--apply')
+    settings.MFA_KEYS = (new_key,)
+    call_command('rotate_mfa_keys')
+    assert browser.session()['security']['strong']
+    browser.write('auth/logout/')
+    assert browser.login(user).json()['stage'] == 'challenge'
+    clock()
+    assert browser.write('auth/challenge/', {'code': current_code(seed)}).status_code == 200
 
 
 @override_settings(PASSWORD_HASHERS=global_settings.PASSWORD_HASHERS)

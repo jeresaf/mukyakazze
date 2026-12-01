@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from threading import Event, Thread
-from time import perf_counter
+from time import perf_counter, thread_time
 
 measurement = ContextVar('performance_measurement', default=None)
 
@@ -12,6 +12,10 @@ measurement = ContextVar('performance_measurement', default=None)
 def instrument_wsgi(application):
     from django.db import connection
     from django.db.backends.postgresql.base import DatabaseWrapper
+    try:
+        from resource import RUSAGE_THREAD, getrusage
+    except ImportError:
+        getrusage = None
 
     connect = DatabaseWrapper.get_new_connection
 
@@ -29,6 +33,8 @@ def instrument_wsgi(application):
 
     def instrumented(environ, start_response):
         started = perf_counter()
+        cpu_start = thread_time()
+        usage_start = getrusage(RUSAGE_THREAD) if getrusage else None
         stats = {'sql_ms': 0.0, 'sql_count': 0, 'connect_ms': 0.0, 'opened': 0}
         token = measurement.set(stats)
 
@@ -42,6 +48,11 @@ def instrument_wsgi(application):
 
         def send(status, headers, exc_info=None):
             headers = [*headers, ('X-Fixture-WSGI-Ms', f'{(perf_counter() - started) * 1000:.3f}')]
+            stats['thread_cpu_ms'] = (thread_time() - cpu_start) * 1000
+            if usage_start is not None:
+                usage = getrusage(RUSAGE_THREAD)
+                stats['thread_involuntary_switches'] = usage.ru_nivcsw - usage_start.ru_nivcsw
+                stats['thread_voluntary_switches'] = usage.ru_nvcsw - usage_start.ru_nvcsw
             for key, value in stats.items():
                 headers.append(('X-Fixture-' + key.replace('_', '-'), f'{value:.3f}'))
             return start_response(status, headers, exc_info)
@@ -65,18 +76,23 @@ def request_label(method, path):
         target, 'publication_download' if target.startswith('/api/v1/magazine-receipts/') else 'other')
 
 
-def record_request(observations, method, path, elapsed, response, *, first_byte):
+def record_request(observations, method, path, elapsed, response, *, first_byte, tcp_connect_ms=0.0):
     values = {}
     for key in ('wsgi-ms', 'sql-ms', 'sql-count', 'connect-ms', 'opened'):
         value = response.getheader('X-Fixture-' + key)
         if value is None:
             return
         values[key] = float(value)
+    for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches'):
+        if (value := response.getheader('X-Fixture-' + key)) is not None:
+            values[key] = float(value)
     values['wall-ms'] = elapsed
     values['first-byte-ms'] = first_byte
     values['body-read-ms'] = max(0, elapsed - first_byte)
     values['before-headers-outside-wsgi-ms'] = max(0, first_byte - values['wsgi-ms'])
     values['outside-wsgi-ms'] = max(0, elapsed - values['wsgi-ms'])
+    values['tcp-connect-ms'] = tcp_connect_ms
+    values['unattributed-before-headers-ms'] = max(0, first_byte - tcp_connect_ms - values['wsgi-ms'])
     for key, value in values.items():
         observations[request_label(method, path)][key].append(value)
 
@@ -95,7 +111,8 @@ def request_evidence(clients):
         evidence[label] = {name: summarize([(200, sample) for sample in samples])['p95_ms']
                            for name, samples in metrics.items()}
         evidence[label].update(new_connections=sum(metrics['opened']), requests_observed=len(metrics['wall-ms']),
-                               slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()} for i in tail])
+                               slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()
+                                                  if len(samples) == len(metrics['wall-ms'])} for i in tail])
     return evidence
 
 
@@ -125,19 +142,30 @@ def system_counters():
     return data
 
 
+def listener_backlog(port):
+    expected = f'{port:04X}'
+    try:
+        entries = (line.split() for line in Path('/proc/net/tcp').read_text().splitlines()[1:])
+        return sum(int(entry[4].split(':')[1], 16) for entry in entries
+                   if entry[1].endswith(':' + expected) and entry[3] == '0A')
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 @contextmanager
-def sample_resources(report):
+def sample_resources(report, *, listener_port=None):
     from django.db import close_old_connections, connection
 
     stop = Event()
     counts = Counter()
     peak = Counter()
     samples = 0
+    backlog_peak = None
     failure = None
     report['runner_before'] = system_counters()
 
     def sample():
-        nonlocal samples, failure
+        nonlocal samples, failure, backlog_peak
         try:
             while not stop.is_set():
                 with connection.cursor() as cursor:
@@ -145,6 +173,8 @@ def sample_resources(report):
                         WHERE datname = current_database() AND pid <> pg_backend_pid() GROUP BY 1, 2""")
                     rows = cursor.fetchall()
                 samples += 1
+                if listener_port is not None and (backlog := listener_backlog(listener_port)) is not None:
+                    backlog_peak = max(backlog, backlog_peak or 0)
                 for state, wait, count in rows:
                     key = f'{state or "none"}/{wait or "running"}'
                     counts[key] += count
@@ -171,4 +201,6 @@ def sample_resources(report):
         report['postgres_activity'] = {'samples': samples, 'totals_by_state_wait': dict(counts),
                                        'peak_by_state_wait': dict(peak), 'error': failure}
         report['postgres_deltas'] = {key: value - before[key] for key, value in database_counters().items()}
+        if listener_port is not None:
+            report['tcp_listen_backlog_peak'] = backlog_peak
         report['runner_after'] = system_counters()

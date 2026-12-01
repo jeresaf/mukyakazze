@@ -1,10 +1,10 @@
 # Build only from a committed source archive. No deployment secrets or database access.
-FROM node:22-bookworm-slim AS js
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS js
 WORKDIR /app/apps/admin-web
 COPY apps/admin-web/package.json apps/admin-web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 WORKDIR /app
 COPY --from=js /usr/local/bin/node /usr/local/bin/node

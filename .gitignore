@@ -1,5 +1,6 @@
 .env
 .env.*
+.local/
 !.env.example
 .phase07a-checkout/
 private-workbooks/

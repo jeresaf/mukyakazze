@@ -1,0 +1,11 @@
+# The verified spool is a dedicated writable filesystem. Custody stays in the separate read-only overlay.
+services:
+  backend:
+    environment:
+      TMPDIR: /run/muk-verification
+    volumes:
+      - type: bind
+        source: ${MUK_VERIFY_SPOOL_DIR:?set approved verification spool directory}
+        target: /run/muk-verification
+        bind:
+          create_host_path: false

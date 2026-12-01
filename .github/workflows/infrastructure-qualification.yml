@@ -1,0 +1,93 @@
+name: Phase 07B infrastructure qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build tracked sources and scan immutable OCI images
+        run: bash deploy/infrastructure/build-candidate.sh "$GITHUB_SHA" "$RUNNER_TEMP/muk-candidate"
+      - name: Attest the inventory that binds image, SBOM and scan bytes
+        id: signature
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production'
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: ${{ runner.temp }}/muk-candidate/release.json
+      - name: Verify signed inventory and reject modified or wrong-source evidence
+        if: steps.signature.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNATURE: ${{ steps.signature.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/muk-candidate"
+          cp "$SIGNATURE" "$release/provenance.jsonl"
+          python deploy/infrastructure/artifacts.py verify "$GITHUB_SHA" "$release"
+          if python deploy/infrastructure/artifacts.py verify 86553c1950071a44b290001fc628a205cc2ddd77 "$release"; then
+            exit 1
+          fi
+          cp "$release/release.json" "$RUNNER_TEMP/original-release.json"
+          printf ' ' >> "$release/release.json"
+          if python deploy/infrastructure/artifacts.py verify "$GITHUB_SHA" "$release"; then
+            exit 1
+          fi
+          mv "$RUNNER_TEMP/original-release.json" "$release/release.json"
+      - name: Retain candidate images and public synthetic evidence
+        if: steps.signature.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase-07b-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/muk-candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  linux-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_DB: muk_07b_upgrade
+          POSTGRES_USER: muk_07b_fixture
+          POSTGRES_PASSWORD: disposable-07b-upgrade-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: synthetic-07b-upgrade-secret-unused-for-deployment-112233445566
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      POSTGRES_DB: muk_07b_upgrade
+      POSTGRES_USER: muk_07b_fixture
+      POSTGRES_PASSWORD: disposable-07b-upgrade-password
+      POSTGRES_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release controls and Linux capacity enforcement
+        run: |
+          python3 -m unittest discover -s deploy/infrastructure -p 'test_*.py' -v
+          bash deploy/infrastructure/rehearse-storage.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Rehearse verified backup, cloned upgrade and compatible rollback
+        env:
+          MUK_07B_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          python -m pip install -r backend/requirements.lock.txt
+          bash deploy/infrastructure/rehearse-upgrade.sh
