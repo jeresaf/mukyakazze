@@ -1,11 +1,13 @@
 """Sustained publication concurrency with actual isolated workers and HTTP sessions."""
 import json
 import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from hashlib import sha256
 from pathlib import Path
-from shutil import disk_usage
+from shutil import copyfile, disk_usage
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from uuid import uuid4
@@ -188,8 +190,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     expected_downloads = 0
     exact_cap = []
     checkpoints = []
-    backup_trials, wave_times = [], []
-    started = monotonic()
+    backup_trials, restore_trials, wave_times = [], [], []
 
     def corrected_publication():
         tick = monotonic()
@@ -249,13 +250,29 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
             require(status == 200 and isinstance(json.loads(raw), dict), 'Endurance administrative read failed')
         return label, status, elapsed
 
-    with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=2 if backup_experiment else 1) as pool:
+    with ExitStack() as stack:
+        if backup_experiment:
+            from editorial.custody_backup import pack
+
+            stage = Path(stack.enter_context(TemporaryDirectory(dir=root.parent, prefix='recovery-overlap-')))
+            archive = stage / 'original.tar'
+            invalid = stage / 'malformed.tar'
+            pack(archive)
+            invalid.touch(mode=0o600, exist_ok=False)
+            copyfile(archive, invalid)
+            with invalid.open('ab') as output:
+                output.write(b'synthetic data beyond archive padding')
+        stack.enter_context(sample_resources(data.setdefault('diagnostics', {})))
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=2 if backup_experiment else 1))
         if extended:
             samples['workbook_export'] = []
+        started = monotonic()
         future = pool.submit(corrected_publication)
         for wave in range(waves):
+            if backup_experiment and wave in (4, 16):
+                backup_trials.append(pool.submit(coordinated_probe, root, wave == 16))
             if backup_experiment and wave in (0, 12):
-                backup_trials.append(pool.submit(coordinated_probe, root, wave == 12))
+                restore_trials.append(pool.submit(restore_probe, stage, invalid if wave else archive, wave == 12))
             if not routes and (future.done() or wave == waves // 2):
                 routes, files, edition, editorial, timings = future.result(timeout=180)
             if routes and wave % 2 == 0:
@@ -286,16 +303,24 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
         require(len(exact_cap) >= duration // 60, 'Insufficient maximum-size verified transfers')
     if backup_experiment:
         captures = [trial.result() for trial in backup_trials]
-        windows = {label: {} for label in ('capture', 'ordinary')}
+        restores = [trial.result() for trial in restore_trials]
+        windows = {label: {} for label in ('capture', 'restore', 'ordinary')}
         for start, end, entries in wave_times:
-            label = 'capture' if any(c['start'] <= end and c['end'] >= start for c in captures) else 'ordinary'
+            active = [label for label, trials in (('capture', captures), ('restore', restores))
+                      if any(trial['start'] <= end and trial['end'] >= start for trial in trials)]
+            require(len(active) < 2, 'Capture and restore traffic overlap in the comparison')
+            label = active[0] if active else 'ordinary'
             for route, status, elapsed in entries:
                 windows[label].setdefault(route, []).append((status, elapsed))
-        require(windows['capture'] and windows['ordinary'], 'Missing comparison with active coordinated capture')
+        require(all(windows.values()), 'Missing comparison with active coordinated capture or restore')
+        require(all(any(trial['start'] <= end and trial['end'] >= start for start, end, _ in wave_times)
+                    for trial in captures + restores), 'Recovery trial missed all active traffic waves')
         data['backup_overlap'] = {label: {route: summarize(rows) for route, rows in entries.items()}
                                   for label, entries in windows.items()}
         data['backup_captures'] = [{'seconds': round(c['end'] - c['start'], 3), 'interrupted': c['interrupted']}
                                    for c in captures]
+        data['backup_restores'] = [dict(seconds=round(r['end'] - r['start'], 3), rejected=r['rejected'],
+                                        restored_versions=r['versions']) for r in restores]
     require(sum(map(len, samples.values())) == waves * len(fleet), 'Endurance request count mismatch')
     require(DistributionEvent.objects.filter(grant__version_id=edition['id'], action='stream_started').count() ==
             data['download_count'] == expected_downloads, 'Endurance delivery ledger mismatch')
@@ -334,3 +359,45 @@ def coordinated_probe(root, interrupted):
     finally:
         connections.close_all()
     return {'start': started, 'end': monotonic(), 'interrupted': interrupted}
+
+
+def restore_probe(stage, archive, rejected):
+    from django.db import connection, connections
+    from psycopg import sql
+
+    from editorial.render_storage import RESTORE_MARKER
+
+    guard()
+    database = 'muk_custody_restore_overlap_' + uuid4().hex[:12]
+    target = stage / database
+    target.mkdir(mode=0o700)
+    with connection.cursor() as cursor:
+        cursor.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(database)))
+    started = monotonic()
+    try:
+        env = {**os.environ, 'POSTGRES_DB': database, 'MUK_CUSTODY_RESTORE': 'isolated',
+               'MUK_RENDER_ARTIFACT_ROOT': str(target), 'MUK_RESTORE_STAGING': str(stage)}
+        restored = subprocess.run([sys.executable, 'manage.py', 'artifact_custody', 'restore', str(archive)],
+                                  env=env, capture_output=True, text=True, timeout=90)
+        marker = (target / RESTORE_MARKER).is_file()
+        if rejected:
+            require(restored.returncode != 0 and marker and 'Custody operation refused' in restored.stderr,
+                    'Malformed restore did not fail closed after staging')
+            isolated = connection.copy(alias='rejected_overlap_restore')
+            isolated.settings_dict['NAME'] = database
+            try:
+                require(not isolated.introspection.table_names(), 'Malformed restore populated the isolated database')
+            finally:
+                isolated.close()
+            versions = 0
+        else:
+            require(restored.returncode == 0 and not marker, 'Isolated overlap restore did not activate')
+            versions = json.loads(restored.stdout)['versions']
+            require(versions > 0, 'Isolated overlap restore lacked custody history')
+        return {'start': started, 'end': monotonic(), 'rejected': rejected, 'versions': versions}
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(database)))
+        finally:
+            connections.close_all()

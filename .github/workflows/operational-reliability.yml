@@ -87,14 +87,16 @@ jobs:
             echo "PERF_PUBLICATION_SCRATCH=$work/scratch"
             echo "PYTHONPATH=$PWD/backend:$PWD/backend/tests"
           } >> "$GITHUB_ENV"
-      - name: Enable real PostgreSQL snapshot capture in the exploratory lane
+      - name: Enable real PostgreSQL capture and isolated restore in the exploratory lane
         if: matrix.experiment == 'backup-overlap'
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           root=$(mktemp -d "$RUNNER_TEMP/muk-07cr-pg.XXXXXXXX")
-          printf '#!/bin/bash\nexec docker exec -i -e PGDATABASE -e PGUSER %s pg_dump "$@"\n' "$PG_CONTAINER" > "$root/pg_dump"
-          chmod 700 "$root/pg_dump"
+          for tool in pg_dump pg_restore; do
+            printf '#!/bin/bash\nexec docker exec -i -e PGDATABASE -e PGUSER %s %s "$@"\n' "$PG_CONTAINER" "$tool" > "$root/$tool"
+            chmod 700 "$root/$tool"
+          done
           echo "$root" >> "$GITHUB_PATH"
           echo 'PERF_DR_BACKUP=1' >> "$GITHUB_ENV"
       - working-directory: backend
