@@ -27,12 +27,17 @@ if len(password) < 32:
 
 User = get_user_model()
 roles = ("Collector", "Verifier", "Editor", "Publisher")
+accounts = [(f"phase07e-{role.lower()}@example.test", role) for role in roles]
+if os.environ.get("MUK_07ER_REPETITIONS") == "1":
+    accounts.extend(
+        (f"phase07er-{role.lower()}-{index}@example.test", role)
+        for index in range(10) for role in ("Collector", "Verifier")
+    )
 with transaction.atomic():
     city = City.objects.get(name="Kampala", country__name="Uganda")
     area, _ = Area.objects.get_or_create(name="Phase 07E area", city=city)
     Venue.objects.get_or_create(name="Phase 07E venue", area=area)
-    for role in roles:
-        alias = f"phase07e-{role.lower()}@example.test"
+    for alias, role in accounts:
         if not User.objects.filter(email=alias).exists():
             account = User.objects.create_user(email=alias, password=password, display_name=f"Phase 07E {role}")
             account.groups.add(Group.objects.get(name=role))

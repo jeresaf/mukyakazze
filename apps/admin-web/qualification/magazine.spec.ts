@@ -3,6 +3,7 @@ import {createHash,createHmac,randomUUID} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
+import {duplicateHtmlIds} from '../staff-qualification/staff';
 
 const base='/api/v1/admin/';
 const reason='Synthetic Phase 06G acceptance';
@@ -32,9 +33,11 @@ async function scanAuthentication(page: Page, state: string) {
   const findings = result.violations.map(rule => ({
     id: rule.id, impact: rule.impact, targets: rule.nodes.map(node => node.target),
   }));
-  securityScans.push({state, checksPassed: result.passes.length, review: result.incomplete.map(rule => rule.id), findings});
+  const duplicateIds = await duplicateHtmlIds(page);
+  securityScans.push({state, checksPassed: result.passes.length, review: result.incomplete.map(rule => rule.id), findings, duplicateIds});
   await writeFile(join(root, 'accessibility.json'), JSON.stringify(securityScans));
   expect(findings, state).toEqual([]);
+  expect(duplicateIds, state + ' duplicate IDs').toEqual([]);
 }
 
 async function actor(browser:Browser,role:string,authorization?:string){

@@ -2,6 +2,8 @@
 
 The accepted engineering baseline is `876c67c556342eed5f9be38735cb7f799e27d87a` on `codex/phase-05-admin-production`. Apply this phase to the existing private admin workspace. The retained Windows dashboard and its storage remain outside the fixture scope. Production authorization, infrastructure acceptance, real distribution and default-branch integration require separate decisions.
 
+Use the Phase 07E-R notes for duplicate recurrence diagnostics, Windows disk preflight, hosted repetition and controlled baseline comparisons. The original workflow and staff acceptance evidence remains linked below. [Phase 07E-R remediation](PHASE_07E_R_REMEDIATION.md)
+
 ## Audit and changes
 
 The review references the [SRS](SRS.md), [permission matrix](PERMISSIONS.md), [design conventions](DESIGN_SYSTEM.md), [operating workflows](WORKFLOWS.md) and [magazine qualification](PHASE_06G_END_TO_END_QUALIFICATION.md).

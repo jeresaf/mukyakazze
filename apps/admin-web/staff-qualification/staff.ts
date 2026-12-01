@@ -17,3 +17,15 @@ export async function openScreen(page: Page, name: string) {
     .getByRole('button', {name, exact: true}).click();
   await expect(page.getByRole('main', {name, exact: true})).toBeFocused();
 }
+
+export async function duplicateHtmlIds(page: Page) {
+  return page.evaluate(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const node of document.querySelectorAll('[id]')) {
+      if (seen.has(node.id)) duplicates.add(node.id);
+      seen.add(node.id);
+    }
+    return [...duplicates];
+  });
+}

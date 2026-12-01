@@ -1,6 +1,7 @@
-import {useEffect,useId,useState,type FormEvent} from 'react';
+import {useEffect,useId,useRef,useState,type FormEvent} from 'react';
 import {api} from './api';
 import {LoadingStatus, useConfirmation} from './WorkspaceControls';
+import {traceEventWorkspace,useEventWorkspaceCommit} from './eventWorkspaceTrace';
 
 type Tier={tier:string;kind:string;amount_ugx:number|null;note:string;ticket_url:string};
 type ScheduleRow={id:string;version:number;editorial_date:string|null;starts_at:string|null;status:string;is_cancelled:boolean;can_edit:boolean;can_repeat:boolean};
@@ -15,6 +16,12 @@ type RepeatScheduleProps = {
   onCreate: (dates: string[]) => Promise<boolean>;
 };
 
+function validDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function RepeatSchedule({occurrenceId, editorialDate, busy, onCreate}: RepeatScheduleProps) {
   const [pattern, setPattern] = useState('weekly');
   const [count, setCount] = useState(3);
@@ -26,6 +33,7 @@ function RepeatSchedule({occurrenceId, editorialDate, busy, onCreate}: RepeatSch
   const hintId = useId();
   const errorId = useId();
   const validCount = Number.isInteger(count) && count >= 1 && count <= 52;
+  useEventWorkspaceCommit('recurrence', {occurrence: occurrenceId});
 
   function generate() {
     if (!validCount) return;
@@ -42,7 +50,7 @@ function RepeatSchedule({occurrenceId, editorialDate, busy, onCreate}: RepeatSch
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = dates.trim().split(/[\s,;]+/).filter(Boolean);
-    if (values.length < 1 || values.length > 52 || !values.every(value => /^\d{4}-\d{2}-\d{2}$/.test(value))) {
+    if (values.length < 1 || values.length > 52 || !values.every(validDate)) {
       setError('Enter 1–52 dates in YYYY-MM-DD format.');
       return;
     }
@@ -87,25 +95,68 @@ function RepeatSchedule({occurrenceId, editorialDate, busy, onCreate}: RepeatSch
   </form>;
 }
 
-export function AdvancedEvents<T extends ScheduleRow>({row,onSaved}:{row:T;onSaved:(updated:T,message:string)=>void}){
+export function AdvancedEvents<T extends ScheduleRow>({row,isCurrent,onSaved}:{
+  row:T; isCurrent:()=>boolean; onSaved:(updated:T,message:string)=>void
+}){
  const [tiers,setTiers]=useState<Tier[]|null>(null),[version,setVersion]=useState<number|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const writePending = useRef(false);
  const editable=row.can_edit&&!row.is_cancelled&&['DRAFT','RETURNED'].includes(row.status);
- useEffect(()=>{let live=true;setTiers(null);setVersion(null);api<{version:number;tiers:Tier[]}>('events/'+row.id+'/ticket-tiers/').then(d=>{if(live){setTiers(d.tiers);setVersion(d.version);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[row.id,row.version]);
+ const occurrence = row.id;
+ const rowVersion = row.version;
+ useEventWorkspaceCommit('schedule', {occurrence, version: rowVersion});
+ useEffect(() => {
+   const request = new AbortController();
+   setTiers(null);
+   setVersion(null);
+   setError('');
+   traceEventWorkspace('ticket-start', {occurrence, version: rowVersion});
+   void api<{version:number;tiers:Tier[]}>('events/'+occurrence+'/ticket-tiers/','GET',undefined,request.signal)
+     .then(result => {
+       if (!request.signal.aborted) {
+         traceEventWorkspace('ticket-applied', {occurrence, version: result.version});
+         setTiers(result.tiers);
+         setVersion(result.version);
+       }
+     }).catch(failure => {
+       if (!request.signal.aborted) setError(String(failure));
+     });
+   return () => request.abort();
+ },[occurrence,rowVersion]);
  function update(i:number,changes:Partial<Tier>){setTiers(old=>old?.map((t,j)=>i===j?{...t,...changes}:t)??null);}
- async function save(e:FormEvent){e.preventDefault();if(!tiers||version!==row.version)return;setBusy(true);setError('');try{const updated=await api<T>('events/'+row.id+'/ticket-tiers/','PUT',{expected_version:version,tiers});onSaved(updated,'Ticket tiers saved.');}catch(e){setError(String(e));}finally{setBusy(false);}}
+ async function save(event:FormEvent) {
+   event.preventDefault();
+   if (!tiers || version!==rowVersion || writePending.current || !isCurrent()) return;
+   writePending.current=true;
+   setBusy(true);
+   setError('');
+   try {
+     const updated=await api<T>('events/'+occurrence+'/ticket-tiers/','PUT',{expected_version:version,tiers});
+     if (isCurrent()) onSaved(updated,'Ticket tiers saved.');
+     else traceEventWorkspace('ticket-write-ignored',{occurrence,version:updated.version});
+   } catch(failure) {
+     if (isCurrent()) setError(String(failure));
+   } finally {
+     writePending.current=false;
+     setBusy(false);
+   }
+ }
 
  async function createRepeats(dates: string[]) {
+   if (writePending.current || !isCurrent()) return false;
+   writePending.current=true;
    setBusy(true);
    setError('');
    try {
      const result = await api<{source: T; created_ids: string[]}>('events/' + row.id + '/repeat/', 'POST',
        {expected_version: row.version, dates});
+     if (!isCurrent()) return false;
      onSaved(result.source, result.created_ids.length + ' repeat occurrences created as drafts.');
      return true;
    } catch (error) {
-     setError(String(error));
+     if (isCurrent()) setError(String(error));
      return false;
    } finally {
+     writePending.current=false;
      setBusy(false);
    }
  }

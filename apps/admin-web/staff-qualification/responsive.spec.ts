@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import {expect, test, type Page} from '@playwright/test';
-import {openScreen, signIn} from './staff';
+import {duplicateHtmlIds, openScreen, signIn} from './staff';
 
 const widths = [360, 390, 768, 1024, 1280, 1440];
 const screens = [
@@ -19,11 +19,13 @@ async function scan(page: Page, screen: string) {
   const findings = result.violations.map(rule => ({
     id: rule.id, impact: rule.impact, targets: rule.nodes.map(node => node.target),
   }));
+  const duplicateIds = await duplicateHtmlIds(page);
   await test.info().attach(`axe ${screen}`, {
-    body: JSON.stringify({screen, checksPassed: result.passes.length, review: result.incomplete.map(rule => rule.id), findings}),
+    body: JSON.stringify({screen, checksPassed: result.passes.length, review: result.incomplete.map(rule => rule.id), findings, duplicateIds}),
     contentType: 'application/json',
   });
   expect.soft(findings, screen).toEqual([]);
+  expect.soft(duplicateIds, screen + ' duplicate IDs').toEqual([]);
 }
 
 test('real admin screens expose focused navigation and reflow at six widths', async ({page}) => {

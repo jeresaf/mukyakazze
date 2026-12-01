@@ -34,6 +34,16 @@ Record candidate and target applicability for each reused artifact. Route outsta
 |---|---|---|---|---|---|---|---|---|---|
 | | | | | | | | | | |
 
+### Engineering defects for retest
+
+| Reference | Linked scenario | Engineering observation | Acceptance condition |
+|---|---|---|---|
+| 07ER-01 | UAT-06, UAT-17, UAT-18 | A selected-event history update could leave duplicate occurrence-bound recurrence forms. | Confirm the deterministic regression and repeated hosted staff workflows on the exact candidate. |
+| 07ER-02 | UAT-08, UAT-14, UAT-19 | Multiple scale and sustained read p95 gates missed their original thresholds. | Retain original failed samples and obtain successful controlled mandatory runs and target review. |
+| 07ER-03 | UAT-19 | Local Docker inventory and retained readiness were unavailable during storage pressure. | Obtain verified retained identities and health before operator-scoped resource cleanup. |
+
+Staff observations, dispositions and signatures are recorded in the private defect register by the authorized participants. [Engineering evidence](PHASE_07E_R_REMEDIATION.md)
+
 - **Critical** covers access control failure, credential or private-data disclosure, unauthorized release, data loss or wrong-revision artifacts. Stop the affected exercise and escalate.
 - **High** covers a blocked essential workflow, keyboard trap, unusable assistive technology path, corrupted totals, invalid recovery or an uncompensated security or operational regression. Keep the release gate open until verified remediation.
 - **Medium** covers material friction with a workable alternative. Record the limitation, owner and correction date for explicit review.

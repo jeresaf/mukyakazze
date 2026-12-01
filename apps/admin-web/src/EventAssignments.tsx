@@ -1,5 +1,6 @@
 import {useEffect,useState,type FormEvent} from 'react';
 import {api,type Page} from './api';
+import {useEventWorkspaceCommit} from './eventWorkspaceTrace';
 type Row={id:string;version:number;status:string;is_cancelled:boolean;can_edit:boolean;poster_id:string|null};
 type Assignment={version:number;collector_id:string|null;reviewer_id:string|null;collector_name?:string;reviewer_name?:string};
 type ImageRow={asset_id:string;asset__name:string;asset__kind:string;asset__is_active:boolean;position:number};
@@ -13,6 +14,7 @@ function Picker({label,path,value,name,onChange}:{label:string;path:string;value
 export function EventAssignments<T extends Row>({row,manage,onSaved}:{row:T;manage:boolean;onSaved:(row:T,message:string)=>void}){
  const [assignment,setAssignment]=useState<Assignment|null>(null),[images,setImages]=useState<ImageRow[]|null>(null),[imageVersion,setImageVersion]=useState<number|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[chosen,setChosen]=useState(''),[chosenName,setChosenName]=useState(''),[kind,setKind]=useState('photo');
  const base='events/'+row.id+'/',editable=row.can_edit&&!row.is_cancelled&&['DRAFT','RETURNED'].includes(row.status),assignable=manage&&!row.is_cancelled&&['DRAFT','RETURNED','SUBMITTED','UNDER_REVIEW'].includes(row.status);
+ useEventWorkspaceCommit('assignments', {occurrence: row.id, version: row.version});
  useEffect(()=>{let live=true;Promise.all([api<Assignment>(base+'assignments/'),api<{version:number;images:ImageRow[]}>(base+'attachments/')]).then(([a,m])=>{if(live){setAssignment(a);setImages(m.images);setImageVersion(m.version);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[row.id,row.version]);
  async function saveAssignment(e:FormEvent){e.preventDefault();if(!assignment||assignment.version!==row.version)return;setBusy(true);setError('');try{onSaved(await api<T>(base+'assignments/','PUT',{expected_version:row.version,collector_id:assignment.collector_id,reviewer_id:assignment.reviewer_id}),'Assignments saved.');}catch(e){setError(String(e));}finally{setBusy(false);}}
  async function saveImages(e:FormEvent){e.preventDefault();if(!images||imageVersion!==row.version)return;setBusy(true);setError('');try{onSaved(await api<T>(base+'attachments/','PUT',{expected_version:row.version,asset_ids:images.map(i=>i.asset_id)}),'Additional event images saved.');}catch(e){setError(String(e));}finally{setBusy(false);}}

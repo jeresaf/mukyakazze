@@ -6,6 +6,10 @@ jobs:
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [standard, recurrence]
     env:
       COMPOSE_PROJECT_NAME: mukyakazze-ci-e2e
       E2E_EMAIL: e2e@example.test
@@ -70,29 +74,54 @@ jobs:
         working-directory: apps/admin-web
         run: npx playwright install --with-deps chromium
       - name: Run admin browser suite
+        if: matrix.suite == 'standard'
         working-directory: apps/admin-web
         run: npm run test:e2e -- --reporter=list
       - name: Provision Phase 07E staff and catalog fixtures
+        env:
+          MUK_07ER_REPETITIONS: ${{ matrix.suite == 'recurrence' && '1' || '0' }}
         run: |
           export DJANGO_SUPERUSER_PASSWORD="$E2E_PASSWORD"
-          docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD -e MUK_07E_FIXTURE=1 backend \
+          docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD -e MUK_07E_FIXTURE=1 -e MUK_07ER_REPETITIONS backend \
             python manage.py shell < scripts/provision-staff-qualification.py
           mkdir -p .local/phase07e-fixtures
           docker compose cp backend:/tmp/phase07e-workbooks/. .local/phase07e-fixtures
       - name: Install Firefox and WebKit for Phase 07E
+        if: matrix.suite == 'standard'
         working-directory: apps/admin-web
         run: npx playwright install --with-deps firefox webkit
       - name: Qualify accessibility, responsive layout and staff collection
+        if: matrix.suite == 'standard'
         working-directory: apps/admin-web
         run: npx playwright test --config staff.config.ts
       - name: Retain Phase 07E browser and axe results
-        if: always()
+        if: always() && matrix.suite == 'standard'
         uses: actions/upload-artifact@v4
         with:
           name: phase-07e-browser-evidence-${{ github.run_attempt }}
           path: apps/admin-web/test-results/phase07e-results.json
           retention-days: 30
           if-no-files-found: ignore
+      - name: Reproduce selected-event reconciliation with controlled responses
+        if: matrix.suite == 'recurrence'
+        working-directory: apps/admin-web
+        run: npx playwright test --config recurrence.config.ts
+      - name: Run ten independent recurrence workflows against PostgreSQL
+        if: matrix.suite == 'recurrence'
+        working-directory: apps/admin-web
+        env:
+          MUK_07ER_REPETITIONS: '1'
+        run: npx playwright test --config staff.config.ts --project chromium --repeat-each 10 --grep 'collector submits'
+      - name: Retain recurrence regression and live evidence
+        if: always() && matrix.suite == 'recurrence'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-07er-recurrence-evidence-${{ github.run_attempt }}
+          path: |
+            apps/admin-web/test-results/phase07er-reconciliation.json
+            apps/admin-web/test-results/phase07e-results.json
+          retention-days: 30
+          if-no-files-found: warn
       - name: Show container status on failure
         if: failure()
         run: docker compose ps -a

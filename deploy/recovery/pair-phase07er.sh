@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Diagnostic comparisons run only on the PostgreSQL service allocated to this job.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${POSTGRES_DB:-} == muk_perf_ci && ${POSTGRES_HOST:-} == 127.0.0.1 ]]
+[[ ${PG_CONTAINER:?} =~ ^[a-f0-9]{64}$ ]]
+baseline=876c67c556342eed5f9be38735cb7f799e27d87a
+candidate=${GITHUB_SHA:?}
+workspace=$PWD
+root=$(mktemp -d "$RUNNER_TEMP/muk-07er-pair.XXXXXXXX")
+out="$RUNNER_TEMP/muk-07er-pair"
+mkdir -p "$out"
+trap 'if [[ $root == "$RUNNER_TEMP"/muk-07er-pair.* ]]; then rm -rf -- "$root"; fi' EXIT
+git archive "$baseline" backend | tar -x -C "$root"
+cmp "$root/backend/requirements.lock.txt" backend/requirements.lock.txt
+cmp "$root/backend/requirements.txt" backend/requirements.txt
+
+export BASELINE_TREE=$(git rev-parse "$baseline:backend")
+export CANDIDATE_TREE=$(git rev-parse "$candidate:backend")
+export POSTGRES_IMAGE=$(docker inspect --format '{{.Image}}' "$PG_CONTAINER")
+export REQUIREMENTS_SHA256=$(sha256sum backend/requirements.lock.txt | cut -d' ' -f1)
+export RENDERER_IMAGE=$(docker image inspect --format '{{.Id}}' muk-07er-renderer)
+[[ $RENDERER_IMAGE == sha256:* && $POSTGRES_IMAGE == sha256:* ]]
+python -m pip freeze > "$out/dependencies.txt"
+
+run_trial() {
+    local label=$1 source=$2 backend=$3 status=0
+    local data="$root/$label"
+    mkdir -m 700 "$data" "$data/custody" "$data/scratch"
+    docker exec -i "$PG_CONTAINER" psql -U muk_perf_ci -d postgres -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+DROP DATABASE muk_perf_ci WITH (FORCE);
+CREATE DATABASE muk_perf_ci OWNER muk_perf_ci;
+SQL
+    (
+        cd "$backend"
+        python manage.py migrate --noinput >/dev/null
+        GITHUB_SHA="$source" PYTHONPATH="$backend:$backend/tests" \
+        PERF_OPS_OCCUPANCY=1 PERF_OPS_ATTRIBUTION=1 PERF_OPS_COMPARISON=1 \
+        PERF_PUBLICATION_MIXED=1 PERF_PUBLICATION_ENDURANCE=1 PERF_OPS_DURATION=120 \
+        MUK_MAGAZINE_SIMULATION=1 MUK_GATEWAY_REAL_RENDER_IMAGE="$RENDERER_IMAGE" \
+        MUK_RENDER_ARTIFACT_ROOT="$data/custody" PERF_PUBLICATION_SCRATCH="$data/scratch" \
+            python performance_qualification.py
+    ) >"$data/trial.log" 2>&1 || status=$?
+    if [[ -f $backend/performance-results.json ]]; then
+        mv -- "$backend/performance-results.json" "$out/$label.json"
+    fi
+    if (( status != 0 )); then
+        tail -n 80 "$data/trial.log" > "$out/$label.failure.log"
+    fi
+    printf '%s\n' "$status" > "$out/$label.exit"
+}
+
+run_trial baseline-first "$baseline" "$root/backend"
+run_trial candidate-second "$candidate" "$workspace/backend"
+run_trial candidate-first "$candidate" "$workspace/backend"
+run_trial baseline-second "$baseline" "$root/backend"
+
+python - "$out" "$baseline" "$candidate" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+out, baseline, candidate = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+labels = ("baseline-first", "candidate-second", "candidate-first", "baseline-second")
+sources = (baseline, candidate, candidate, baseline)
+reports = {}
+for label, source in zip(labels, sources):
+    report = json.loads((out / f"{label}.json").read_text())
+    assert report["source_commit"] == source
+    assert report["seed_occurrences"] == 50_000 and report["concurrent_sessions"] == 50
+    assert report["server"]["configuration"] == "4x4"
+    assert int((out / f"{label}.exit").read_text()) == 0
+    sections = {"standalone": report, **{
+        name: report[name] for name in ("mixed", "publication_mixed", "publication_endurance")
+    }}
+    assert all(section["correctness_passed"] for section in sections.values())
+    assert report["publication_endurance"]["requested_duration_seconds"] == 120
+    reports[label] = {
+        group: {metric: value["p95_ms"] for metric, value in section["measurements"].items()
+                if metric in {"listing", "date_filter", "report", "publication_download"}}
+        for group, section in sections.items()
+    }
+
+pairs = [("baseline-first", "candidate-second"), ("baseline-second", "candidate-first")]
+deltas = {
+    section: {
+        metric: [round(reports[b][section][metric] - reports[a][section][metric], 2) for a, b in pairs]
+        for metric in metrics
+    }
+    for section, metrics in reports[labels[0]].items()
+}
+result = {
+    "baseline": baseline, "candidate": candidate, "order": labels,
+    "environment": {key.lower(): os.environ[key] for key in (
+        "BASELINE_TREE", "CANDIDATE_TREE", "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256"
+    )},
+    "p95_ms": reports, "candidate_minus_baseline_p95_ms": deltas,
+}
+(out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+print(json.dumps(result))
+PY
