@@ -31,6 +31,8 @@ def main():
         expected = {**release['monitoring_images'], 'agent': release['images']['backend'], 'receiver': release['images']['backend']}
         services = config['services']
         require(config['networks']['metrics']['internal'] and set(services) == set(expected), 'Unexpected topology')
+        require(config['networks']['dashboard']['driver_opts']['com.docker.network.bridge.enable_ip_masquerade'] == 'false',
+                'Dashboard ingress must have masquerading disabled')
         for role, identity in expected.items():
             service = services[role]
             image = service['image']
@@ -40,6 +42,8 @@ def main():
                     and not service.get('privileged') and not service.get('network_mode')
                     and not any('docker.sock' in str(row) for row in service.get('volumes', ())), 'Unsafe monitor image or runtime')
             ports = service.get('ports', [])
+            require(set(service['networks']) == ({'metrics', 'dashboard'} if role == 'grafana' else {'metrics'}),
+                    'Unexpected monitoring service network')
             require(not ports if role != 'grafana' else len(ports) == 1 and ports[0]['host_ip'] == '127.0.0.1'
                     and ports[0]['target'] == 3000, 'Only loopback Grafana ingress is allowed')
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):

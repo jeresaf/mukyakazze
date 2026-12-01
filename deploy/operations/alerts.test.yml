@@ -1,0 +1,93 @@
+rule_files: ['/ops/alerts.yml']
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'muk_https_ready'
+        values: '0+0x24'
+    alert_rule_test:
+      - alertname: https_unavailable
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+  - interval: 15s
+    input_series:
+      - series: 'muk_https_certificate_seconds'
+        values: '604800+0x24'
+    alert_rule_test:
+      - alertname: tls_expiry
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+  - interval: 15s
+    input_series:
+      - series: 'up{job="operations"}'
+        values: '0+0x24'
+    alert_rule_test:
+      - alertname: monitor_silence
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: operations}
+  - interval: 15s
+    input_series:
+      - series: 'muk_magazine_oldest_queued_seconds'
+        values: '301+0x24'
+    alert_rule_test:
+      - alertname: queue_age
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+  - interval: 15s
+    input_series:
+      - series: 'muk_magazine_stale_attempts'
+        values: '1+0x24'
+    alert_rule_test:
+      - alertname: stale_attempt
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+  - interval: 15s
+    input_series:
+      - series: 'muk_magazine_failed_last_hour'
+        values: '3+0x24'
+    alert_rule_test:
+      - alertname: render_failures
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+  - interval: 15s
+    input_series:
+      - series: 'muk_magazine_integrity_fault'
+        values: '1+0x24'
+    alert_rule_test:
+      - alertname: custody_integrity
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+  - interval: 15s
+    input_series:
+      - series: 'muk_magazine_custody_used_ratio'
+        values: '0.85+0x24'
+    alert_rule_test:
+      - alertname: custody_capacity
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+  - interval: 15s
+    input_series:
+      - series: 'muk_backup_backup_valid'
+        values: '0+0x24'
+    alert_rule_test:
+      - alertname: backup_freshness
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+  - interval: 15s
+    input_series:
+      - series: 'muk_backup_restore_valid'
+        values: '0+0x24'
+    alert_rule_test:
+      - alertname: restore_drill_age
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}

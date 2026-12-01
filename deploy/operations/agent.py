@@ -136,6 +136,10 @@ def database():
 
 def node(mounts):
     values = {'node_logical_cpus': os.cpu_count(), 'node_load_1m': os.getloadavg()[0]}
+    ticks = [int(value) for value in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+    hz = os.sysconf('SC_CLK_TCK')
+    values['node_cpu_busy_seconds_total'] = (sum(ticks) - ticks[3] - ticks[4]) / hz
+    values['node_cpu_total_seconds_total'] = sum(ticks) / hz
     for name in ('cpu', 'memory', 'io'):
         path = Path('/proc/pressure') / name
         if path.is_file():
@@ -258,7 +262,7 @@ def exposition(root, now):
             with file.open('rb') as handle:
                 data = json_input(handle)
             stamp = number(data['timestamp'])
-            if stamp is not None and now-150 <= stamp <= now+5 and len(data['metrics']) <= 250:
+            if stamp is not None and now-150 <= stamp <= now+5 and isinstance(data['metrics'], dict) and len(data['metrics']) <= 250:
                 alive = 1
                 for key, item in sorted(data['metrics'].items()):
                     if key.startswith(source+'_') and METRIC.fullmatch(key) and (value := number(item)) is not None:

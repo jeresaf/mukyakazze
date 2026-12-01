@@ -57,7 +57,10 @@ class Receiver(BaseHTTPRequestHandler):
                 raise ValueError('Unexpected request size')
             event = entries(self.path, json.loads(self.rfile.read(size)))
             store(self.server.root, event)
-        except (ValueError, OSError, KeyError, TypeError):
+        except OSError:
+            self.send_error(503)
+            return
+        except (ValueError, KeyError, TypeError):
             self.send_error(400)
             return
         self.send_response(204)

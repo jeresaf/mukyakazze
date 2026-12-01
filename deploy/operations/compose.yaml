@@ -56,6 +56,7 @@ services:
     tmpfs: [/tmp]
     environment:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/admin-password
+      GF_SECURITY_DATA_SOURCE_PROXY_WHITELIST: prometheus:9090
       GF_AUTH_ANONYMOUS_ENABLED: 'false'
       GF_USERS_ALLOW_SIGN_UP: 'false'
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
@@ -68,10 +69,15 @@ services:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/ops/dashboards:ro
       - grafana:/var/lib/grafana
-    networks: [metrics]
+    networks: [metrics, dashboard]
 networks:
   metrics:
     internal: true
+  dashboard:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.host_binding_ipv4: 127.0.0.1
 volumes:
   prometheus: {}
   alertmanager: {}

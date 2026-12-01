@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        experiment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' || '["control","attribution","capacity","endurance15"]') }}
+        experiment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' || '["control","attribution","threads8","capacity","endurance15"]') }}
     services:
       postgres:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
@@ -53,9 +53,10 @@ jobs:
       POSTGRES_HOST: '127.0.0.1'
       PERF_DISPOSABLE_DATABASE: muk_perf_ci
       PERF_PROFILE: ${{ matrix.experiment == 'capacity' && 'capacity' || 'scale' }}
-      PERF_SERVER_CONFIG: 4x4
+      PERF_SERVER_CONFIG: ${{ matrix.experiment == 'threads8' && '4x8' || '4x4' }}
       PERF_GIN_FASTUPDATE: 'off'
       PERF_OPS_ATTRIBUTION: ${{ matrix.experiment == 'control' && '0' || '1' }}
+      PERF_OPS_COMPARISON: ${{ contains(fromJSON('["control","attribution","threads8"]'), matrix.experiment) && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}

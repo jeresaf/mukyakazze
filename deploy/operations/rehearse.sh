@@ -28,11 +28,15 @@ for image in "$MUK_OPS_AGENT_IMAGE" "$MUK_PROMETHEUS_IMAGE" "$MUK_ALERTMANAGER_I
 done
 "${compose[@]}" up -d
 "${compose[@]}" exec -T prometheus promtool check config /ops/prometheus.yml
+docker run --rm --pull never --network none --mount "type=bind,src=$PWD/deploy/operations,dst=/ops,readonly" \
+  --entrypoint /bin/promtool "$MUK_PROMETHEUS_IMAGE" test rules /ops/alerts.test.yml
 "${compose[@]}" exec -T alertmanager amtool check-config /ops/alertmanager.yml
+ready=0
 for _ in $(seq 1 30); do
-  if curl --fail --silent http://127.0.0.1:33001/api/health >/dev/null 2>&1; then break; fi
+  if curl --max-time 3 --fail --silent http://127.0.0.1:33001/api/health >/dev/null 2>&1; then ready=1; break; fi
   sleep 2
 done
+if [[ $ready == 0 ]]; then echo 'Loopback Grafana readiness failed.' >&2; "${compose[@]}" ps; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:33001/api/search)" = 401
 curl --fail --silent --user "admin:$(cat "$MUK_GRAFANA_PASSWORD_FILE")" \
   http://127.0.0.1:33001/api/dashboards/uid/muk-ops | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["dashboard"]["panels"]) >= 15'

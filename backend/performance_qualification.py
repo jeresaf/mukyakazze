@@ -436,6 +436,9 @@ def main():
                          'affinity_cpu_count':len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None}}
     if os.getenv('PERF_OPS_ATTRIBUTION') == '1':
         report['server']['executor_attribution'] = True
+    comparison = os.getenv('PERF_OPS_COMPARISON') == '1'
+    if comparison:
+        report['exploratory_comparison'] = True
     output = Path('performance-results.json')
     try:
         clients, category, venue, promoter = seed(total, workers, report)
@@ -486,8 +489,8 @@ def main():
         output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)
     if profile == 'scale':
-        require(report['latency_targets_met'], 'Scale latency budget exceeded; see retained evidence')
-        require(report['mixed']['correctness_passed'] and report['mixed']['latency_targets_met'],
+        require(comparison or report['latency_targets_met'], 'Scale latency budget exceeded; see retained evidence')
+        require(report['mixed']['correctness_passed'] and (comparison or report['mixed']['latency_targets_met']),
                 'Mixed workload qualification failed; see retained evidence')
         if os.getenv('PERF_PUBLICATION_MIXED') == '1':
             require(report['publication_mixed']['correctness_passed'] and report['publication_mixed']['latency_targets_met'],

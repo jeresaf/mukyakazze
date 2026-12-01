@@ -4,6 +4,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import os
+import subprocess
 from time import monotonic
 from threading import Barrier
 from uuid import UUID, uuid4
@@ -360,6 +361,30 @@ def test_interruption_requires_operator_and_fences_old_worker(approved, storage,
     assert 'private diagnostic' not in json.dumps(body)
     assert process_next(storage, RUNNER, IMAGE, launch=fixture_renderer) == second.pk
     assert AuditEvent.objects.filter(action='render_job_recovered', target_id=first.pk).exists()
+
+
+@pytest.mark.skipif(not REAL_IMAGE, reason='requires the qualified isolated Linux Docker renderer')
+@pytest.mark.parametrize('fault', ['crash', 'timeout'])
+def test_actual_renderer_failure_cleans_exact_attempt(approved, storage, monkeypatch, fault):
+    _, job = submit(approved)
+    original = subprocess.run
+    handled = []
+
+    def inject(args, **options):
+        if args[:2] == ['docker', 'wait']:
+            handled.append(args[2])
+            if fault == 'timeout':
+                raise subprocess.TimeoutExpired(args, options['timeout'])
+            original(['docker', 'kill', args[2]], check=True, capture_output=True)
+        return original(args, **options)
+
+    monkeypatch.setattr('isolated_renderer.subprocess.run', inject)
+    assert process_next(storage, RUNNER, REAL_IMAGE) == job.pk
+    job.refresh_from_db()
+    assert handled and job.state == State.FAILED and job.failure == 'RENDER_FAILED'
+    assert not RenderArtifact.objects.filter(job=job).exists() and not attempt_path(job).exists()
+    running = original(['docker', 'ps', '-aq', '--filter', f'id={handled[0]}'], check=True, capture_output=True)
+    assert not running.stdout.strip()
 
 
 @pytest.mark.skipif(not REAL_IMAGE, reason='requires the qualified isolated Linux Docker renderer')
