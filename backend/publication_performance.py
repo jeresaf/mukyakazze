@@ -2,6 +2,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
 from shutil import disk_usage
@@ -54,7 +55,7 @@ def seed_publication(clients):
     return fleet, routes, expected, jobs, root, REAL_IMAGE, edition['id'], fixture, publisher
 
 
-def run_publication_workload(clients, total, report):
+def run_publication_workload(clients, total, report, *, server_pid):
     from django.db import connections
 
     from editorial.models import DistributionEvent, RenderJob
@@ -122,10 +123,41 @@ def run_publication_workload(clients, total, report):
     data['correctness_passed'] = True
     data['latency_targets_met'] = all(data['measurements'][key]['budget_met'] for key in outcomes if key in BUDGET_MS)
     if os.getenv('PERF_PUBLICATION_ENDURANCE') == '1':
-        run_endurance(fleet, root, fixture, publisher, report)
+        run_endurance(fleet, root, fixture, publisher, report, server_pid=server_pid)
 
 
-def run_endurance(fleet, root, fixture, publisher, report):
+def workload_resources(server_pid, root, wave):
+    from django.conf import settings
+    from django.db import connection
+
+    children = Path(f'/proc/{server_pid}/task/{server_pid}/children').read_text().split()
+    rss, descriptors = [], []
+    for pid in children:
+        process = Path('/proc') / pid
+        with suppress(FileNotFoundError):
+            status = process.joinpath('status').read_text().splitlines()
+            resident = next((line for line in status if line.startswith('VmRSS:')), None)
+            if resident:
+                count = sum(1 for _ in process.joinpath('fd').iterdir())
+                rss.append(int(resident.split()[1])*1024)
+                descriptors.append(count)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()")
+        backends = cursor.fetchone()[0]
+    stores = {'custody': Path(settings.RENDER_ARTIFACT_ROOT), 'scratch': root}
+    allocated = dict.fromkeys(stores, 0)
+    for name, path in stores.items():
+        for item in path.rglob('*'):
+            with suppress(FileNotFoundError):
+                if item.is_file():
+                    allocated[name] += item.stat().st_size
+    return {'wave': wave, 'database_connections': backends, 'web_workers': len(children),
+            'worker_rss_bytes': sorted(rss), 'worker_open_descriptors': sorted(descriptors),
+            'filesystem_bytes_in_use': disk_usage(stores['custody']).used,
+            'fixture_bytes': allocated}
+
+
+def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     from django.conf import settings
     from django.db import connections
 
@@ -226,13 +258,8 @@ def run_endurance(fleet, root, fixture, publisher, report):
             for label, status, elapsed in cohort(fleet, operation):
                 samples[label].append((status, elapsed))
             data['waves_completed'] = wave + 1
-            if extended and wave % max(1, waves // 4) == 0:
-                from django.db import connection
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()")
-                    backends = cursor.fetchone()[0]
-                checkpoints.append({'wave': wave + 1, 'database_connections': backends,
-                                    'custody_bytes_in_use': disk_usage(settings.RENDER_ARTIFACT_ROOT).used})
+            if extended and (wave in (waves-1, waves//4, waves//2, 3*waves//4) or wave == 1):
+                checkpoints.append(workload_resources(server_pid, root, wave+1))
             sleep(max(0, started + (wave + 1) * interval - monotonic()))
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['measurements'] = {name: summarize(rows, BUDGET_MS.get(name)) for name, rows in samples.items()}

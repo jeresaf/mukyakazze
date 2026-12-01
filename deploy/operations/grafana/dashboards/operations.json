@@ -27,7 +27,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_https_live or muk_https_ready",
+          "expr": "{__name__=~\"muk_https_(live|ready)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -159,7 +159,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_database_connections or muk_database_lock_waiters",
+          "expr": "{__name__=~\"muk_database_(connections|lock_waiters)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -181,7 +181,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_database_deadlocks or muk_database_wal_bytes",
+          "expr": "{__name__=~\"muk_database_(deadlocks|wal_bytes)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -203,7 +203,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_magazine_queued or muk_magazine_running or muk_magazine_failed_last_hour",
+          "expr": "{__name__=~\"muk_magazine_(queued|running|failed_last_hour)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -225,7 +225,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_magazine_oldest_queued_seconds or muk_magazine_completion_p95_seconds",
+          "expr": "{__name__=~\"muk_magazine_(oldest_queued_seconds|completion_p95_seconds)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -247,7 +247,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "muk_magazine_integrity_fault or muk_magazine_custody_used_ratio",
+          "expr": "{__name__=~\"muk_magazine_(integrity_fault|custody_used_ratio)\"}",
           "legendFormat": "{{__name__}}"
         }
       ]
@@ -291,8 +291,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(time() - (muk_backup_backup_timestamp or muk_backup_restore_timestamp)) / 3600",
-          "legendFormat": "{{__name__}}"
+          "expr": "(time() - label_replace({__name__=~\"muk_backup_(backup|restore)_timestamp\"}, \"record\", \"$1\", \"__name__\", \"muk_backup_(.*)_timestamp\")) / 3600",
+          "legendFormat": "{{record}}"
         }
       ]
     },

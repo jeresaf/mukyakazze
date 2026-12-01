@@ -476,7 +476,7 @@ def main():
                         report['legacy_diagnostics']['mixed_request_p95'] = request_evidence(clients)
                 if profile == 'scale' and os.getenv('PERF_PUBLICATION_MIXED') == '1':
                     from publication_performance import run_publication_workload
-                    run_publication_workload(clients, total, report)
+                    run_publication_workload(clients, total, report, server_pid=server.pid)
                 report['gin_index']['after_workload'] = gin_snapshot()
             finally:
                 report['server_exit_before_cleanup'] = server.poll()
