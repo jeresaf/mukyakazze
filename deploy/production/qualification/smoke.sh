@@ -201,6 +201,11 @@ fi
 "${compose[@]}" stop --timeout 30 admin backend
 python3 deploy/infrastructure/tls.py "$MUK_TLS_DIR" activate "$initial"
 "${compose[@]}" up -d --wait backend admin
+https_mapping=$("${compose[@]}" port admin 443)
+[[ $https_mapping =~ ^127\.0\.0\.1:([0-9]+)$ ]]; https_port=${BASH_REMATCH[1]}
+(( https_port >= 30000 && https_port <= 39999 ))
+curl_args=(--noproxy '*' --connect-to "admin.example.test:443:127.0.0.1:$https_port"
+  --silent --show-error --max-time 10 --cacert "$root/edge.crt")
 for attempt in $(seq 1 20); do
   if curl "${curl_args[@]}" --fail "$url/health/ready/" >/dev/null 2>&1; then break; fi
   sleep 1

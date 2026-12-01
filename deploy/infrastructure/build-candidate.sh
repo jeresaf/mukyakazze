@@ -26,8 +26,9 @@ for role in backend admin dispatcher renderer; do
         --output "type=oci,dest=$out/$role.oci.tar" --metadata-file "$out/$role.build.json" "$context"
     mkdir "$work/layout/$role"
     tar -xf "$out/$role.oci.tar" -C "$work/layout/$role"
-    scan=(docker run --rm --mount "type=bind,src=$work/layout/$role,dst=/image,readonly"
-          --mount "type=bind,src=$work/cache,dst=/root/.cache" "$scanner" image --quiet --input /image)
+    scan=(docker run --rm --user "$(id -u):$(id -g)" --env HOME=/cache
+          --mount "type=bind,src=$work/layout/$role,dst=/image,readonly"
+          --mount "type=bind,src=$work/cache,dst=/cache" "$scanner" --cache-dir /cache image --quiet --input /image)
     "${scan[@]}" --format cyclonedx --scanners vuln > "$out/$role.sbom.json"
     "${scan[@]}" --format json --scanners vuln > "$out/$role.scan.json"
 done
