@@ -22,6 +22,8 @@ The review scope is the private admin application and its complete staff workflo
 
 ## Manual acceptance
 
+The first hosted pass scanned 19 states on each of Chromium, Firefox and WebKit with zero confirmed axe violations. Axe returned review items for ARIA attribute applicability, text contrast, visible label and accessible name agreement, and column headers with associated data cells. Recheck those rules on populated and empty states with the manual evidence below. [Initial browser evidence](https://github.com/jeresaf/mukyakazze/actions/runs/46636469488)
+
 Use current supported Chrome and Firefox with NVDA on Windows and Safari with VoiceOver on macOS or iOS where available. Record OS, browser, AT version, input method, zoom, scenario, result, severity and reproducible evidence. Add target device and password manager combinations required by the staff audience. Exercise authentication and recovery, collection and verification, editorial issues, renderer and receipt operations, workbook feedback, media, administration and audit. Review exported PDF and PNG usability separately with the editorial owner and intended recipients.
 
 Keep formal conformance and staff acceptance open until complete process review, remediation, documented rechecks and named approval. [Staff matrix](UAT_ACCEPTANCE_MATRIX.md) · [Acceptance form](STAFF_ACCEPTANCE_FORM.md)

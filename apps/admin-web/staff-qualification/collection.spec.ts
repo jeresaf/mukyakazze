@@ -1,7 +1,7 @@
+import {randomUUID} from 'node:crypto';
 import {expect, test, type Page} from '@playwright/test';
 import {openScreen, signIn} from './staff';
 
-const title = 'Phase 07E synthetic overnight event';
 const reason = 'Compared the synthetic venue and event listing';
 
 async function action(page: Page, value: string, recordReason = true) {
@@ -17,6 +17,7 @@ async function action(page: Page, value: string, recordReason = true) {
 }
 
 test('collector submits an overnight event and a separate verifier verifies it', async ({browser, baseURL}) => {
+  const title = `Phase 07E synthetic overnight event ${randomUUID().slice(0, 8)}`;
   const collector = await browser.newContext({baseURL, viewport: {width: 390, height: 844}});
   const verifier = await browser.newContext({baseURL, viewport: {width: 1024, height: 800}});
   try {
@@ -60,7 +61,6 @@ test('collector submits an overnight event and a separate verifier verifies it',
     await expect(review.getByRole('heading', {name: `${title} · Verified`})).toBeVisible();
     await expect(review.getByText('Evidence: Fixture evidence record')).toBeVisible();
   } finally {
-    await collector.close();
-    await verifier.close();
+    await Promise.allSettled([collector.close(), verifier.close()]);
   }
 });

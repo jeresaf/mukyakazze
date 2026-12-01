@@ -77,8 +77,8 @@ jobs:
           export DJANGO_SUPERUSER_PASSWORD="$E2E_PASSWORD"
           docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD -e MUK_07E_FIXTURE=1 backend \
             python manage.py shell < scripts/provision-staff-qualification.py
-          mkdir -p apps/admin-web/test-results/phase07e-fixtures
-          docker compose cp backend:/tmp/phase07e-workbooks/. apps/admin-web/test-results/phase07e-fixtures
+          mkdir -p .local/phase07e-fixtures
+          docker compose cp backend:/tmp/phase07e-workbooks/. .local/phase07e-fixtures
       - name: Install Firefox and WebKit for Phase 07E
         working-directory: apps/admin-web
         run: npx playwright install --with-deps firefox webkit

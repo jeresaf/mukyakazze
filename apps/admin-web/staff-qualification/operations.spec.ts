@@ -1,8 +1,9 @@
+import {randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
 import {expect, test} from '@playwright/test';
 import {openScreen, signIn} from './staff';
 
-const fixture = (file: string) => resolve('test-results', 'phase07e-fixtures', file);
+const fixture = (file: string) => resolve('..', '..', '.local', 'phase07e-fixtures', file);
 
 test('editor reviews workbook blockers, commits a draft and downloads the report', async ({page}) => {
   await signIn(page, 'phase07e-editor@example.test');
@@ -42,7 +43,7 @@ test('editor reviews workbook blockers, commits a draft and downloads the report
 test('editor archives a sponsor with confirmation and uploads private media', async ({page, request}) => {
   await signIn(page, 'phase07e-editor@example.test');
   await openScreen(page, 'Sponsors');
-  const sponsor = 'Phase 07E synthetic sponsor';
+  const sponsor = `Phase 07E synthetic sponsor ${randomUUID().slice(0, 8)}`;
   await page.getByLabel('Name', {exact: true}).fill(sponsor);
   await page.getByRole('button', {name: 'Add sponsor', exact: true}).click();
   const row = page.getByRole('row').filter({hasText: sponsor});

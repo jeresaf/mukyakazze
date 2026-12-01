@@ -9,6 +9,7 @@ const reason='Synthetic Phase 06G acceptance';
 const receiptPath='/api/v1/magazine-receipts/';
 const root=process.env.MUK_06G_FIXTURES!;
 const securityScans: unknown[] = [];
+let stepUpScanned = false;
 type Row = {id:string;version:number};
 type Review = {state:string;version:number;fingerprint:string;decision_id:string|null;ready:boolean};
 
@@ -83,9 +84,10 @@ async function actor(browser:Browser,role:string,authorization?:string){
     stepUp:async()=>{
       if((await session()).security.step_up)return;
       await nav(page,'Account security').click();
-      if(role==='approver'){
+      if(!stepUpScanned){
         await expect(page.getByRole('heading',{name:'Account security',exact:true})).toBeVisible();
         await scanAuthentication(page, 'Sensitive-action verification');
+        stepUpScanned = true;
       }
       await page.getByLabel('Password',{exact:true}).fill(password);
       await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
