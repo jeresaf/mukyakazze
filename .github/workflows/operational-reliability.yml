@@ -33,7 +33,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        experiment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' || '["control","attribution","threads8","capacity","endurance15"]') }}
+        experiment: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' ||
+              (github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production') &&
+              '["control","attribution","threads8","capacity","endurance15","endurance60"]' ||
+              '["control","attribution","threads8","capacity","endurance15"]') }}
     services:
       postgres:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
