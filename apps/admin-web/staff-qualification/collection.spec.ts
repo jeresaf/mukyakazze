@@ -40,8 +40,17 @@ test('collector submits an overnight event and a separate verifier verifies it',
     await expect(draft.getByRole('heading', {name: `${title} · Draft`})).toBeVisible();
     await expect(draft.getByText('Actual start: 2026-12-05T01:00', {exact: false})).toBeVisible();
 
-    await draft.getByRole('button', {name: 'Prepare dates'}).click();
-    await draft.getByRole('button', {name: 'Create repeat drafts'}).click();
+    const detail = draft.locator('section.panel').filter({
+      has: draft.getByRole('heading', {name: `${title} · Draft`, exact: true}),
+    });
+    const recurrence = detail.getByRole('form', {name: 'Repeat event schedule', exact: true});
+    await expect(recurrence).toHaveCount(1);
+    const prepare = recurrence.getByRole('button', {name: 'Prepare dates', exact: true});
+    await expect(prepare).toHaveCount(1);
+    await prepare.click();
+    await expect(recurrence.getByRole('textbox', {name: /Editorial dates/}))
+      .toHaveValue('2026-12-11\n2026-12-18\n2026-12-25');
+    await recurrence.getByRole('button', {name: 'Create repeat drafts', exact: true}).click();
     const repeat = draft.getByRole('dialog', {name: 'Create repeat drafts?'});
     await expect(repeat).toHaveAccessibleDescription(/3 occurrences/);
     await repeat.getByRole('button', {name: 'Create drafts', exact: true}).click();

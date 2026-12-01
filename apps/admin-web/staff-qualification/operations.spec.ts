@@ -43,7 +43,8 @@ test('editor reviews workbook blockers, commits a draft and downloads the report
 test('editor archives a sponsor with confirmation and uploads private media', async ({page, request}) => {
   await signIn(page, 'phase07e-editor@example.test');
   await openScreen(page, 'Sponsors');
-  const sponsor = `Phase 07E synthetic sponsor ${randomUUID().slice(0, 8)}`;
+  const suffix = randomUUID().slice(0, 8);
+  const sponsor = `Phase 07E synthetic sponsor ${suffix}`;
   await page.getByLabel('Name', {exact: true}).fill(sponsor);
   await page.getByRole('button', {name: 'Add sponsor', exact: true}).click();
   const row = page.getByRole('row').filter({hasText: sponsor});
@@ -60,7 +61,8 @@ test('editor archives a sponsor with confirmation and uploads private media', as
   await expect(page.getByRole('status').filter({hasText: 'Record restored.'})).toBeVisible();
 
   await openScreen(page, 'Media library');
-  await page.getByLabel('Name', {exact: true}).fill('Phase 07E synthetic poster');
+  const poster = `Phase 07E synthetic poster ${suffix}`;
+  await page.getByLabel('Name', {exact: true}).fill(poster);
   await page.getByLabel('Alternative text').fill('Solid yellow synthetic poster');
   await page.getByLabel('Image file').setInputFiles({
     name: 'invalid.png', mimeType: 'image/png', buffer: Buffer.from('invalid image'),
@@ -71,7 +73,8 @@ test('editor archives a sponsor with confirmation and uploads private media', as
   await page.getByLabel('Image file').setInputFiles(fixture('synthetic-poster.png'));
   await upload.click();
   await expect(page.getByRole('status').filter({hasText: 'Image uploaded.'})).toBeVisible();
-  const image = page.getByRole('img', {name: 'Solid yellow synthetic poster'});
+  const card = page.getByRole('article').filter({has: page.getByRole('heading', {name: poster, exact: true})});
+  const image = card.getByRole('img', {name: 'Solid yellow synthetic poster'});
   await expect(image).toBeVisible();
   const src = await image.getAttribute('src');
   if (!src) throw new Error('The uploaded image has no private content link.');
