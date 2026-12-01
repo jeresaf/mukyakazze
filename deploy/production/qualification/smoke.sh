@@ -212,4 +212,29 @@ for attempt in $(seq 1 20); do
 done
 curl "${curl_args[@]}" --fail "$url/health/ready/" >/dev/null
 "${compose[@]}" exec -T backend python manage.py shell -c 'from accounts.models import User; from django.conf import settings; assert settings.MFA_MODE == "enforced" and User.objects.filter(email="administrator@example.test").exists()'
+curl "${curl_args[@]}" --fail -D "$root/request-id.headers" -H 'X-Request-ID: synthetic-identity-not-trusted' \
+  "$url/health/ready/" >/dev/null
+request_id=$(awk 'tolower($1)=="x-request-id:" {sub(/\r$/, "", $2); print $2}' "$root/request-id.headers")
+[[ $request_id =~ ^[a-f0-9]{32}$ ]]
+backend_id=$("${compose[@]}" ps -q backend)
+docker logs --tail 1000 "$backend_id" 2>/dev/null | python3 -c '
+import json,sys
+rows=[json.loads(line) for line in sys.stdin if line.startswith("{\"muk\":")]
+assert any(row.get("muk")=="request" and row.get("request_id")==sys.argv[1] and row["operation"]=="health" for row in rows)
+' "$request_id"
+started=$(date +%s)
+"${compose[@]}" stop --timeout 10 fixture-db
+test "$(curl "${curl_args[@]}" -o /dev/null -w '%{http_code}' "$url/health/ready/")" = 503
+"${compose[@]}" up -d --wait fixture-db
+curl "${curl_args[@]}" --fail "$url/health/ready/" >/dev/null
+printf 'Synthetic database interruption and readiness recovery took %s seconds.\n' "$(($(date +%s)-started))"
+started=$(date +%s)
+docker kill "$backend_id" >/dev/null
+"${compose[@]}" up -d --wait backend admin
+for attempt in $(seq 1 20); do
+  if curl "${curl_args[@]}" --fail "$url/health/ready/" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+curl "${curl_args[@]}" --fail "$url/health/ready/" >/dev/null
+printf 'Synthetic backend process failure and readiness recovery took %s seconds.\n' "$(($(date +%s)-started))"
 echo 'Synthetic HTTPS, certificate rollover and rollback, expiry rejection, cold startup, PostgreSQL TLS, runtime access and magazine isolation passed.'

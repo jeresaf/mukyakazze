@@ -134,9 +134,15 @@ def run_endurance(fleet, root, fixture, publisher, report):
     from events.models import Occurrence
     from test_publication import RECEIPTS, corrected, grant_to, publish
 
-    waves, interval = 24, 5
+    from editorial.publication import MAX_FILE_BYTES
+    duration = int(os.getenv('PERF_OPS_DURATION', '120'))
+    require(duration in (120, 900, 3600), 'Unsupported endurance duration')
+    extended = duration > 120
+    interval = 5
+    waves = duration // interval
     data = report['publication_endurance'] = {'correctness_passed': False, 'waves': waves, 'interval_seconds': interval,
-        'concurrent_http_sessions': len(fleet), 'filesystem_before': disk_usage(settings.RENDER_ARTIFACT_ROOT)._asdict()}
+        'concurrent_http_sessions': len(fleet), 'filesystem_before': disk_usage(settings.RENDER_ARTIFACT_ROOT)._asdict(),
+        'requested_duration_seconds': duration}
     for client in fleet:
         client.diagnostics.clear()
     samples = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'compile', 'publication_download')}
@@ -146,13 +152,16 @@ def run_endurance(fleet, root, fixture, publisher, report):
     indexes = {client.user_id: i for i, client in enumerate(fleet)}
     routes = {}
     expected_downloads = 0
+    exact_cap = []
+    checkpoints = []
     started = monotonic()
 
     def corrected_publication():
         tick = monotonic()
         try:
             approved = corrected(fixture)
-            job, path, edition, _ = publish(approved, root, publisher, real=True)
+            job, path, edition, _ = publish(approved, root, publisher, real=True,
+                                            pdf_bytes=MAX_FILE_BYTES if extended else None)
             files = list(job.artifacts.exclude(name='caption.txt').order_by('size').values('name', 'sha256', 'size'))
             receipts = {key: grant_to(path, publisher, User.objects.get(pk=key))['id'] for key in recipients}
             timings = {'deployment_seconds': round(monotonic() - tick, 3),
@@ -164,7 +173,12 @@ def run_endurance(fleet, root, fixture, publisher, report):
 
     def operation(client):
         index = indexes[client.user_id]
-        if index == 49:
+        if extended and index == 49 and wave % 12 == 0:
+            label = 'workbook_export'
+            day = DAY.isoformat()
+            status, elapsed, raw = client.request('GET', f'events/workbook/export/?from={day}&to={day}')
+            require(status == 200 and raw.startswith(b'PK'), 'Workbook HTTP export failed')
+        elif index == 49:
             label = 'custody'
             status, elapsed, raw = client.request('GET', 'artifact-custody/usage/')
             require(status == 200 and json.loads(raw)['stored_bytes'] > 0, 'Custody inspection failed')
@@ -177,12 +191,16 @@ def run_endurance(fleet, root, fixture, publisher, report):
                     'Compilation returned the wrong revision')
         elif client.user_id in routes and wave % 2 == 0:
             label = 'publication_download'
-            record = files[-1 if wave % 4 else 0]
+            maximum = extended and index == 4 and wave % 6 == 0
+            record = files[-1 if (maximum or not extended and wave % 4) else 0]
             url = f'{RECEIPTS}{routes[client.user_id]}/artifacts/{record["name"]}/'
             status, elapsed, raw = client.request('GET', url)
             require(status == 200, f'Endurance download returned HTTP {status}')
             require(len(raw) == record['size'] and sha256(raw).hexdigest() == record['sha256'],
                     'Endurance download integrity failure')
+            if maximum:
+                require(len(raw) == MAX_FILE_BYTES, 'Maximum transfer fixture returned a short file')
+                exact_cap.append((status, elapsed))
         elif index % 12 == 0:
             label = 'create'
             status, elapsed, raw = client.request('POST', 'events/',
@@ -197,6 +215,8 @@ def run_endurance(fleet, root, fixture, publisher, report):
         return label, status, elapsed
 
     with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
+        if extended:
+            samples['workbook_export'] = []
         future = pool.submit(corrected_publication)
         for wave in range(waves):
             if not routes and (future.done() or wave == waves // 2):
@@ -206,6 +226,13 @@ def run_endurance(fleet, root, fixture, publisher, report):
             for label, status, elapsed in cohort(fleet, operation):
                 samples[label].append((status, elapsed))
             data['waves_completed'] = wave + 1
+            if extended and wave % max(1, waves // 4) == 0:
+                from django.db import connection
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()")
+                    backends = cursor.fetchone()[0]
+                checkpoints.append({'wave': wave + 1, 'database_connections': backends,
+                                    'custody_bytes_in_use': disk_usage(settings.RENDER_ARTIFACT_ROOT).used})
             sleep(max(0, started + (wave + 1) * interval - monotonic()))
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['measurements'] = {name: summarize(rows, BUDGET_MS.get(name)) for name, rows in samples.items()}
@@ -216,6 +243,11 @@ def run_endurance(fleet, root, fixture, publisher, report):
     data['download_bytes_smallest_and_largest'] = [files[0]['size'], files[-1]['size']]
     data['download_count'] = len(samples['publication_download'])
     data['write_count'] = len(samples['create'])
+    if extended:
+        data['maximum_transfer'] = summarize(exact_cap)
+        data['maximum_transfer']['verified_bytes'] = len(exact_cap) * MAX_FILE_BYTES
+        data['resource_checkpoints'] = checkpoints
+        require(len(exact_cap) >= duration // 60, 'Insufficient maximum-size verified transfers')
     require(sum(map(len, samples.values())) == waves * len(fleet), 'Endurance request count mismatch')
     require(DistributionEvent.objects.filter(grant__version_id=edition['id'], action='stream_started').count() ==
             data['download_count'] == expected_downloads, 'Endurance delivery ledger mismatch')

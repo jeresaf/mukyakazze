@@ -15,10 +15,11 @@ docker buildx create --name "$builder_name" --driver docker-container --driver-o
 trap 'docker buildx rm "$builder_name" >/dev/null 2>&1 || true; rm -rf -- "$work"' EXIT
 mkdir "$work/cache" "$work/layout"
 scanner='aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e'
-for role in backend admin dispatcher renderer; do
+for role in backend admin dispatcher renderer prometheus alertmanager grafana; do
     case "$role" in
         backend) context="$work/source/backend"; recipe="$context/Dockerfile" ;;
         admin) context="$work/source/apps/admin-web"; recipe="$context/Dockerfile" ;;
+        prometheus|alertmanager|grafana) context="$work/source/deploy/operations/images/$role"; recipe="$context/Dockerfile" ;;
         *) context="$work/source"; recipe="$context/deploy/$role/Dockerfile" ;;
     esac
     docker buildx build --builder "$builder_name" --platform linux/amd64 --provenance=false --sbom=false \
@@ -33,4 +34,4 @@ for role in backend admin dispatcher renderer; do
     "${scan[@]}" --format json --scanners vuln > "$out/$role.scan.json"
 done
 hash=$(sha256sum "$work/source.tar")
-python deploy/infrastructure/artifacts.py record "$commit" "$out" --archive-sha "sha256:${hash%% *}"
+python deploy/infrastructure/artifacts.py record "$commit" "$out" --archive-sha "sha256:${hash%% *}" --monitoring

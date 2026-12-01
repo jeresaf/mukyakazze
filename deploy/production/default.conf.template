@@ -1,3 +1,10 @@
+log_format muk_edge escape=json '{"muk":"edge","at":"$msec","request_id":"$request_id",'
+  '"status":"$status","total_seconds":"$request_time","upstream_connect_seconds":"$upstream_connect_time",'
+  '"upstream_header_seconds":"$upstream_header_time","upstream_response_seconds":"$upstream_response_time",'
+  '"tls":"$ssl_protocol","bytes":"$body_bytes_sent"}';
+access_log /dev/stdout muk_edge;
+error_log /dev/stderr crit;
+
 server {
   listen 80 default_server;
   server_name _;
@@ -23,6 +30,7 @@ server {
   add_header Strict-Transport-Security "max-age=31536000" always;
   add_header X-Content-Type-Options nosniff always;
   add_header X-Frame-Options DENY always;
+  add_header X-Request-ID $request_id always;
   add_header Referrer-Policy same-origin always;
   add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" always;
   client_max_body_size 6m;
@@ -35,7 +43,11 @@ server {
   proxy_set_header Forwarded "";
   proxy_set_header X-Forwarded-Protocol "";
   proxy_set_header X-Forwarded-SSL "";
+  proxy_set_header X-Request-ID $request_id;
+  proxy_hide_header X-Request-ID;
   proxy_read_timeout 180s;
+  location = /metrics { return 404; }
+  location ^~ /metrics/ { return 404; }
   location /api/ { proxy_pass http://backend:8000; }
   location = /health/live/ { proxy_pass http://backend:8000; }
   location = /health/ready/ { proxy_pass http://backend:8000; }

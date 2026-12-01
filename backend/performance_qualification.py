@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from performance_diagnostics import record_request, request_evidence, sample_resources
 
-PROFILES = {'smoke': (5000, 10, 3), 'scale': (50000, 50, 2)}
+PROFILES = {'smoke': (5000, 10, 3), 'scale': (50000, 50, 2), 'capacity': (50000, 100, 1)}
 DAY = date(2027, 1, 1)
 IMPORT_DAY = date(2028, 1, 1)
 BASE = '/api/v1/admin/'
@@ -434,6 +434,8 @@ def main():
                          'workers':processes,'threads_per_worker':threads,
                          'conn_max_age_seconds':60, 'cpu_count':os.cpu_count(),
                          'affinity_cpu_count':len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None}}
+    if os.getenv('PERF_OPS_ATTRIBUTION') == '1':
+        report['server']['executor_attribution'] = True
     output = Path('performance-results.json')
     try:
         clients, category, venue, promoter = seed(total, workers, report)
@@ -456,6 +458,9 @@ def main():
                 else:
                     raise RuntimeError('HTTP server did not become ready')
                 with sample_resources(report.setdefault('legacy_diagnostics', {}), listener_port=PORT):
+                    if profile == 'capacity':
+                        run_capacity(clients, report)
+                        return
                     run_workload(clients,category,venue,promoter,total,rounds,report)
                     report['correctness_passed'] = True
                     report['latency_targets_met'] = all(report['measurements'][key]['budget_met'] for key in BUDGET_MS)
@@ -496,11 +501,34 @@ def serve():
     # Production-grade WSGI server on loopback, isolated qualification only.
     guard()
     _, processes, threads = server_config()
+    worker_class = 'operational_worker.ObservedWorker' if os.getenv('PERF_OPS_ATTRIBUTION') == '1' else 'gthread'
     os.execv(sys.executable, [sys.executable, '-m', 'gunicorn',
-             '--bind', f'{HOST}:{PORT}', '--worker-class', 'gthread',
+             '--bind', f'{HOST}:{PORT}', '--worker-class', worker_class,
              '--workers', str(processes), '--threads', str(threads), '--backlog', '256',
              '--timeout', '180', '--graceful-timeout', '10',
              'performance_wsgi:application'])
+
+
+def run_capacity(clients, report):
+    """Exploratory ramp using distinct authenticated clients without acceptance budgets."""
+    from events.models import Occurrence
+
+    before = Occurrence.objects.count()
+    runs = report['capacity_ramp'] = []
+    for concurrency in (50, 75, 100):
+        active = clients[:concurrency]
+        for client in active:
+            client.diagnostics.clear()
+        started = time.monotonic()
+        samples = []
+        for _ in range(3):
+            for status, elapsed, body in cohort(active, lambda client: client.request('GET', 'events/')):
+                require(status == 200 and isinstance(json.loads(body)['results'], list), 'Capacity ramp retrieval failed')
+                samples.append((status, elapsed))
+        runs.append({'sessions': concurrency, 'listing': summarize(samples),
+                     'requests_per_second': len(samples)/(time.monotonic()-started), 'boundaries': request_evidence(active)})
+    require(Occurrence.objects.count() == before, 'Read-only capacity ramp changed the dataset')
+    report['correctness_passed'] = True
 
 
 if __name__ == '__main__':

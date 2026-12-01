@@ -1,0 +1,64 @@
+groups:
+  - name: operational-reliability
+    rules:
+      - alert: https_unavailable
+        expr: muk_https_ready == 0
+        for: 30s
+        labels: {severity: critical}
+      - alert: tls_expiry
+        expr: muk_https_certificate_seconds > 0 and muk_https_certificate_seconds < 1209600
+        for: 1m
+        labels: {severity: warning}
+      - alert: monitor_silence
+        expr: up{job="operations"} == 0 or muk_https_sample_up == 0 or muk_database_sample_up == 0 or muk_magazine_sample_up == 0 or muk_backend_sample_up == 0 or muk_edge_sample_up == 0 or muk_node_sample_up == 0
+        for: 1m
+        labels: {severity: critical}
+      - alert: queue_age
+        expr: muk_magazine_oldest_queued_seconds >= 300
+        for: 1m
+        labels: {severity: warning}
+      - alert: stale_attempt
+        expr: muk_magazine_stale_attempts > 0
+        labels: {severity: critical}
+      - alert: render_failures
+        expr: muk_magazine_failed_last_hour >= 3
+        for: 1m
+        labels: {severity: warning}
+      - alert: custody_integrity
+        expr: muk_magazine_integrity_fault > 0
+        labels: {severity: critical}
+      - alert: custody_capacity
+        expr: muk_magazine_custody_used_ratio >= 0.80
+        for: 5m
+        labels: {severity: warning}
+      - alert: backup_freshness
+        expr: muk_backup_backup_valid == 0 or time() - muk_backup_backup_timestamp > 86400 or muk_backup_sample_up == 0
+        for: 1m
+        labels: {severity: critical}
+      - alert: restore_drill_age
+        expr: muk_backup_restore_valid == 0 or time() - muk_backup_restore_timestamp > 2592000 or muk_backup_sample_up == 0
+        for: 5m
+        labels: {severity: warning}
+      - alert: application_errors
+        expr: muk_edge_other_5xx_requests >= 3 and muk_edge_other_5xx_requests / clamp_min(muk_edge_requests_per_second * 60, 1) > 0.02
+        for: 2m
+        labels: {severity: warning}
+      - alert: resource_exhaustion
+        expr: '{__name__=~"muk_node_(custody|scratch|verification|backup)_used_(inode_)?ratio"} >= 0.90 or muk_node_available_memory_bytes / muk_node_memory_bytes < 0.10'
+        for: 2m
+        labels: {severity: critical}
+      - alert: sustained_latency
+        expr: max({__name__=~"muk_backend_(events|reports)_header_p95"}) > 500 and muk_backend_requests_per_second >= 0.5
+        for: 5m
+        labels: {severity: warning}
+      - alert: failed_startup
+        expr: muk_backend_live_workers == 0 or (muk_https_live == 1 and muk_https_ready == 0)
+        for: 2m
+        labels: {severity: critical}
+      - alert: database_contention
+        expr: muk_database_lock_waiters > 3 or muk_database_oldest_transaction_seconds > 60
+        for: 2m
+        labels: {severity: warning}
+      - alert: pipeline_heartbeat
+        expr: vector(1)
+        labels: {severity: heartbeat}

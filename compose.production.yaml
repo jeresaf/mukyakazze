@@ -11,6 +11,7 @@ x-backend: &backend
     TRUSTED_LOGIN_PROXY_CIDRS: 172.29.73.2/32
     MUK_MAGAZINE_COMPONENT: web
     PYTHONDONTWRITEBYTECODE: '1'
+    MUK_OPS_TELEMETRY: '1'
   volumes:
     - ${MUK_DB_CA_DIR:?set absolute database CA directory}:/run/muk-db-ca:ro
   read_only: true
@@ -21,7 +22,10 @@ services:
   backend:
     <<: *backend
     env_file: ${MUK_RUNTIME_ENV:?set absolute runtime environment file}
-    command: [python, -m, gunicorn, --bind, '0.0.0.0:8000', --worker-class, gthread, --workers, '4', --threads, '4', --backlog, '256', --timeout, '180', --forwarded-allow-ips, '172.29.73.2', 'config.wsgi:application']
+    command: [python, -m, gunicorn, --bind, '0.0.0.0:8000', --worker-class, 'operational_worker.ObservedWorker', --config, 'python:operational_worker', --workers, '4', --threads, '4', --backlog, '256', --timeout, '180', --forwarded-allow-ips, '172.29.73.2', 'config.wsgi:application']
+    logging:
+      driver: local
+      options: {max-size: '${MUK_OPS_LOG_SIZE:-10m}', max-file: '${MUK_OPS_LOG_FILES:-3}', mode: non-blocking, max-buffer-size: 1m}
     restart: unless-stopped
     networks:
       proxy:
@@ -40,6 +44,9 @@ services:
     networks: [data]
   admin:
     build: ./apps/admin-web
+    logging:
+      driver: local
+      options: {max-size: '${MUK_OPS_LOG_SIZE:-10m}', max-file: '${MUK_OPS_LOG_FILES:-3}', mode: non-blocking, max-buffer-size: 1m}
     environment:
       MUK_ADMIN_HOST: ${MUK_ADMIN_HOST:?set administrative hostname}
       NGINX_ENVSUBST_FILTER: '^MUK_ADMIN_HOST$'

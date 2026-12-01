@@ -50,12 +50,20 @@ def checked(response, status=200):
     return response.json()
 
 
-def candidate(fixture, storage, *, real=False):
+def candidate(fixture, storage, *, real=False, pdf_bytes=None):
     editor, _, issue_id, editorial, *_ = fixture
     client, token = credentials(editor)
     path = collection(issue_id)
     submitted = checked(write(client, token, 'post', path + 'renders/', binding(editorial)), 202)
     options = {} if real else {'launch': fixture_renderer}
+    if pdf_bytes is not None:
+        from isolated_renderer import render_container
+
+        def resized(*args, **kwargs):
+            (render_container if real else fixture_renderer)(*args, **kwargs)
+            resize_pdf(args[2] / 'artifacts', pdf_bytes)
+
+        options = {'launch': resized}
     assert str(process_next(storage, RUNNER, REAL_IMAGE if real else IMAGE, **options)) == submitted['id']
     job = RenderJob.objects.get(pk=submitted['id'])
     assert job.state == RenderJob.State.SUCCEEDED, job.failure
@@ -70,8 +78,8 @@ def prep(fixture, storage, **options):
     return editor, token, job, path + edition['id'] + '/'
 
 
-def publish(fixture, storage, publisher=None, *, real=False):
-    editor, token, job, path = prep(fixture, storage, real=real)
+def publish(fixture, storage, publisher=None, *, real=False, pdf_bytes=None):
+    editor, token, job, path = prep(fixture, storage, real=real, pdf_bytes=pdf_bytes)
     if publisher is None:
         publisher = staff('Publisher')
     reviewer, csrf, _ = publisher
@@ -368,25 +376,7 @@ def test_publication_exact_file_limit_and_one_byte_over(approved, storage, extra
 
     def launch(*args, **kwargs):
         fixture_renderer(*args, **kwargs)
-        destination = args[2] / 'artifacts'
-        manifest = destination / 'manifest.json'
-        description = json.loads(manifest.read_text())
-        digest = sha256()
-        with (destination / 'magazine.pdf').open('wb') as stream:
-            stream.write(head)
-            digest.update(head)
-            remaining = target_size - len(head) - len(tail)
-            while remaining:
-                chunk_size = min(remaining, 4096)
-                block = b'%' + b' ' * (chunk_size - 2) + b'\n' if chunk_size > 1 else b'\n'
-                stream.write(block)
-                digest.update(block)
-                remaining -= chunk_size
-            stream.write(tail)
-            digest.update(tail)
-        next(file for file in description['files'] if file['path'] == 'magazine.pdf').update(
-            size_bytes=target_size, sha256=digest.hexdigest())
-        manifest.write_text(json.dumps(description))
+        resize_pdf(args[2] / 'artifacts', target_size, head + tail)
 
     assert str(process_next(storage, RUNNER, IMAGE, launch=launch)) == job_id
     job = RenderJob.objects.get(pk=job_id)
@@ -406,6 +396,33 @@ def test_publication_exact_file_limit_and_one_byte_over(approved, storage, extra
     _, content = read_artifact(recipient, attachment(grant))
     assert len(content) == target_size and sha256(content).hexdigest() == job.artifacts.get(name='magazine.pdf').sha256
     print(f'Synthetic exact-cap publication verified {target_size} bytes in {monotonic() - started:.3f}s')
+
+
+def resize_pdf(destination, target_size, source=None):
+    """Pad a disposable renderer output before it enters custody."""
+    pdf = destination / 'magazine.pdf'
+    source = pdf.read_bytes() if source is None else source
+    head, tail = source.rsplit(b'startxref', 1)
+    tail = b'startxref' + tail
+    remaining = target_size - len(head) - len(tail)
+    assert remaining >= 0
+    digest = sha256()
+    with pdf.open('wb') as stream:
+        stream.write(head)
+        digest.update(head)
+        while remaining:
+            size = min(remaining, 4096)
+            block = b'%' + b' ' * (size - 2) + b'\n' if size > 1 else b'\n'
+            stream.write(block)
+            digest.update(block)
+            remaining -= size
+        stream.write(tail)
+        digest.update(tail)
+    manifest = destination / 'manifest.json'
+    description = json.loads(manifest.read_text())
+    next(file for file in description['files'] if file['path'] == 'magazine.pdf').update(
+        size_bytes=target_size, sha256=digest.hexdigest())
+    manifest.write_text(json.dumps(description))
 
 
 @pytest.mark.skipif(not REAL_IMAGE, reason='requires the isolated Chromium renderer image')

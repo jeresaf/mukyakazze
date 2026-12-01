@@ -12,6 +12,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from isolated_renderer import IMAGE_ID, reconcile_container, render_container
+from operational_trace import job_link
 from .custody import custody_lock
 from .models import ArtifactVersion, RenderJob
 from .render_jobs import (State, authorize_execution, bind_bundle, claim_job, fail_job,
@@ -76,6 +77,7 @@ def process_next(root, runner, image, *, launch=render_container):
     job = claim_job(runner, image)
     if job is None:
         return None
+    job_link(job.pk, 'claimed')
     with host_fence(root, job) as scratch:
         uncertain = False
 
@@ -113,6 +115,7 @@ def process_next(root, runner, image, *, launch=render_container):
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 if uncertain:
                     flag_interruption(job.pk, job.attempt)
+                    job_link(job.pk, 'interrupted')
                     return job.pk
                 if isinstance(exc, (SnapshotConflict, RenderIntegrityError)):
                     raise
@@ -126,6 +129,7 @@ def process_next(root, runner, image, *, launch=render_container):
                     raise RenderIntegrityError('Generated artifact verification failed.') from exc
                 if registered:
                     remove_tree(scratch)
+                    job_link(job.pk, 'completed')
                 return job.pk
         except (SnapshotConflict, PermissionDenied):
             failure = 'APPROVAL_CHANGED'
@@ -134,6 +138,7 @@ def process_next(root, runner, image, *, launch=render_container):
         # Remove attempt files only after the database confirms failure. A
         # lost completion response must leave any committed artifact untouched.
         if fail_job(job.pk, job.attempt, failure):
+            job_link(job.pk, 'failed')
             remove_failed_custody(job)
             remove_tree(scratch)
     return job.pk
@@ -148,6 +153,7 @@ def recover(root, runner, job_id, *, reconcile=reconcile_container):
         reconcile(container_name(job), job.image_id)
         if not fail_job(job_id, job.attempt, 'INTERRUPTED', recovered=True):
             return False
+        job_link(job.pk, 'reconciled')
         remove_failed_custody(job)
         remove_tree(scratch)
         return True

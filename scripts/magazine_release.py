@@ -12,6 +12,7 @@ WORKFLOWS = {
     'End-to-end magazine qualification', 'Isolated magazine rendering job qualification',
     'Offline magazine export qualification', 'Phase 01 qualification', 'Production HTTPS candidate qualification',
     'Phase 07B infrastructure qualification',
+    'Phase 07C operational reliability qualification',
 }
 APPROVERS = {'release_owner', 'infrastructure_operator', 'security_reviewer', 'editorial_owner'}
 ALERT_UNITS = {

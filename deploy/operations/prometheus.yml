@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+rule_files: [/ops/alerts.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [alertmanager:9093]
+scrape_configs:
+  - job_name: operations
+    sample_limit: 1000
+    body_size_limit: 128KB
+    static_configs:
+      - targets: [agent:9108]
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]

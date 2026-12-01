@@ -31,6 +31,10 @@ DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 # Same-origin only; no wildcard or cross-origin trust exceptions.
 CSRF_TRUSTED_ORIGINS = []
 SECURE_REFERRER_POLICY = 'same-origin'
+LOGGING = {'version': 1, 'disable_existing_loggers': False,
+           'handlers': {'discard_request_details': {'class': 'logging.NullHandler'}},
+           'loggers': {'django.request': {'handlers': ['discard_request_details'], 'propagate': False},
+                       'django.security': {'handlers': ['discard_request_details'], 'propagate': False}}}
 
 MAGAZINE_OPERATIONS, MAGAZINE_COMPONENT = validate(os.environ, root=RENDER_ARTIFACT_ROOT,
     retention_days=CUSTODY_RETENTION_DAYS, capacity_bytes=CUSTODY_CAPACITY_BYTES)

@@ -1,0 +1,23 @@
+route:
+  receiver: operations-log
+  group_by: [alertname, severity]
+  group_wait: 15s
+  group_interval: 30s
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="heartbeat"']
+      receiver: heartbeat-log
+      group_interval: 30s
+      repeat_interval: 1m
+    - matchers: ['severity="critical"']
+      receiver: escalation-log
+receivers:
+  - name: heartbeat-log
+    webhook_configs:
+      - {url: 'http://receiver:9111/heartbeat', send_resolved: false, max_alerts: 1}
+  - name: operations-log
+    webhook_configs:
+      - {url: 'http://receiver:9111/operations', send_resolved: true, max_alerts: 10}
+  - name: escalation-log
+    webhook_configs:
+      - {url: 'http://receiver:9111/escalation', send_resolved: true, max_alerts: 10}

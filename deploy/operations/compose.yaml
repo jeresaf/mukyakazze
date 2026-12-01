@@ -1,0 +1,78 @@
+name: mukyakazze-monitoring
+x-isolation: &isolation
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pull_policy: never
+  pids_limit: 64
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: '5m', max-file: '3', mode: non-blocking, max-buffer-size: 1m}
+services:
+  prometheus:
+    <<: *isolation
+    image: ${MUK_PROMETHEUS_IMAGE:?verified Prometheus digest required}
+    mem_limit: 768m
+    command: [--config.file=/ops/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d, --storage.tsdb.retention.size=2GB]
+    volumes:
+      - ./prometheus.yml:/ops/prometheus.yml:ro
+      - ./alerts.yml:/ops/alerts.yml:ro
+      - prometheus:/prometheus
+    networks: [metrics]
+  alertmanager:
+    <<: *isolation
+    image: ${MUK_ALERTMANAGER_IMAGE:?verified Alertmanager digest required}
+    mem_limit: 128m
+    command: [--config.file=/ops/alertmanager.yml, --storage.path=/alertmanager, --cluster.listen-address=, --data.retention=7d]
+    volumes:
+      - ./alertmanager.yml:/ops/alertmanager.yml:ro
+      - alertmanager:/alertmanager
+    networks: [metrics]
+  agent:
+    <<: *isolation
+    image: ${MUK_OPS_AGENT_IMAGE:?verified backend digest required}
+    mem_limit: 128m
+    user: '10001:10001'
+    entrypoint: [python, -B, /ops/agent.py, serve, /samples, --host, '0.0.0.0']
+    volumes:
+      - ./agent.py:/ops/agent.py:ro
+      - ${MUK_OPS_SAMPLES_DIR:?private sample directory required}:/samples:ro
+    networks: [metrics]
+  receiver:
+    <<: *isolation
+    image: ${MUK_OPS_AGENT_IMAGE:?verified backend digest required}
+    mem_limit: 128m
+    user: '10001:10001'
+    entrypoint: [python, -B, /ops/receiver.py, /notifications]
+    volumes:
+      - ./receiver.py:/ops/receiver.py:ro
+      - ${MUK_OPS_NOTIFICATIONS_DIR:?private notification directory required}:/notifications
+    networks: [metrics]
+  grafana:
+    <<: *isolation
+    image: ${MUK_GRAFANA_IMAGE:?verified Grafana digest required}
+    mem_limit: 512m
+    tmpfs: [/tmp]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/admin-password
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+    ports:
+      - {host_ip: 127.0.0.1, target: 3000, published: '${MUK_OPS_DASHBOARD_PORT:-3001}'}
+    volumes:
+      - ${MUK_GRAFANA_PASSWORD_FILE:?private Grafana password required}:/run/admin-password:ro
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/ops/dashboards:ro
+      - grafana:/var/lib/grafana
+    networks: [metrics]
+networks:
+  metrics:
+    internal: true
+volumes:
+  prometheus: {}
+  alertmanager: {}
+  grafana: {}

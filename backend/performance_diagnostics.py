@@ -12,6 +12,7 @@ measurement = ContextVar('performance_measurement', default=None)
 def instrument_wsgi(application):
     from django.db import connection
     from django.db.backends.postgresql.base import DatabaseWrapper
+    from operational_trace import worker_wait
     try:
         from resource import RUSAGE_THREAD, getrusage
     except ImportError:
@@ -48,6 +49,8 @@ def instrument_wsgi(application):
 
         def send(status, headers, exc_info=None):
             headers = [*headers, ('X-Fixture-WSGI-Ms', f'{(perf_counter() - started) * 1000:.3f}')]
+            if (queue := worker_wait.get()) is not None:
+                headers.append(('X-Fixture-Worker-Queue-Ms', f'{queue:.3f}'))
             stats['thread_cpu_ms'] = (thread_time() - cpu_start) * 1000
             if usage_start is not None:
                 usage = getrusage(RUSAGE_THREAD)
@@ -83,7 +86,7 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
         if value is None:
             return
         values[key] = float(value)
-    for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches'):
+    for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms'):
         if (value := response.getheader('X-Fixture-' + key)) is not None:
             values[key] = float(value)
     values['wall-ms'] = elapsed
@@ -93,6 +96,8 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
     values['outside-wsgi-ms'] = max(0, elapsed - values['wsgi-ms'])
     values['tcp-connect-ms'] = tcp_connect_ms
     values['unattributed-before-headers-ms'] = max(0, first_byte - tcp_connect_ms - values['wsgi-ms'])
+    if 'worker-queue-ms' in values:
+        values['unattributed-after-queue-ms'] = max(0, values['unattributed-before-headers-ms'] - values['worker-queue-ms'])
     for key, value in values.items():
         observations[request_label(method, path)][key].append(value)
 

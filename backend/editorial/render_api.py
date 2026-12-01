@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 
 from accounts.serializers import StrictSerializer
 from accounts.strong_auth import require_step_up
+from operational_trace import job_link
 from .bundle_api import CompilationAccess
 from .custody import (PERMISSION, CustodyConflict, change_lifecycle, downloadable, expected_inventory,
                       open_download, reconcile, summary)
@@ -105,6 +106,7 @@ class RenderJobs(RenderView):
             return conflict(str(exc))
         except RenderCapacity as exc:
             return Response({'code': 'render_capacity', 'message': str(exc)}, status=429)
+        job_link(job.pk, 'submitted', request.META)
         return Response(JobOutput(job).data, status=202)
 
 

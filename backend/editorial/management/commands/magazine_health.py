@@ -6,7 +6,7 @@ import os
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError
-from django.db.models import Count, Min, Q
+from django.db.models import Count, F, Min, Q
 from django.utils import timezone
 
 from config.magazine_operations import read_only_mount, web_docker_unavailable
@@ -32,6 +32,11 @@ def queue_snapshot(now):
     active['oldest_queued_seconds'] = age_seconds(active.pop('oldest_queued'), now)
     active['oldest_running_seconds'] = age_seconds(active.pop('oldest_running'), now)
     active['failed_last_hour'] = RenderJob.objects.filter(state=state.FAILED, finished_at__gte=now - timedelta(hours=1)).count()
+    completed = RenderJob.objects.filter(state=state.SUCCEEDED, finished_at__gte=now - timedelta(hours=1))
+    active['completed_last_hour'] = completed.count()
+    times = sorted(delta.total_seconds() for delta in completed.order_by('-finished_at').values_list(
+        F('finished_at')-F('started_at'), flat=True)[:512])
+    active['completion_p95_seconds'] = times[(len(times)*95+99)//100-1] if times else 0
     active['queue_limit'] = settings.RENDER_QUEUE_LIMIT
     return active
 

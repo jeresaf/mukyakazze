@@ -1,0 +1,92 @@
+name: Phase 07C operational reliability qualification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      endurance60:
+        description: Run the independent 60-minute synthetic profile
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  monitoring:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m unittest discover -s deploy/operations -p 'test_*.py' -v
+      - run: bash deploy/operations/rehearse.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: monitoring-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/muk-ops-monitoring.json
+          if-no-files-found: warn
+          retention-days: 30
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 83
+    strategy:
+      fail-fast: false
+      matrix:
+        experiment: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' || '["control","attribution","capacity","endurance15"]') }}
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_DB: muk_perf_ci
+          POSTGRES_USER: muk_perf_ci
+          POSTGRES_PASSWORD: disposable-07c-performance-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: synthetic-07c-performance-key-never-used-for-service-0123456789
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1'
+      POSTGRES_DB: muk_perf_ci
+      POSTGRES_USER: muk_perf_ci
+      POSTGRES_PASSWORD: disposable-07c-performance-password
+      POSTGRES_HOST: '127.0.0.1'
+      PERF_DISPOSABLE_DATABASE: muk_perf_ci
+      PERF_PROFILE: ${{ matrix.experiment == 'capacity' && 'capacity' || 'scale' }}
+      PERF_SERVER_CONFIG: 4x4
+      PERF_GIN_FASTUPDATE: 'off'
+      PERF_OPS_ATTRIBUTION: ${{ matrix.experiment == 'control' && '0' || '1' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r backend/requirements.lock.txt
+      - run: python backend/manage.py migrate --noinput
+      - name: Prepare isolated renderer and private synthetic custody
+        if: startsWith(matrix.experiment, 'endurance')
+        env:
+          DURATION: ${{ matrix.experiment == 'endurance60' && '3600' || '900' }}
+        run: |
+          git archive HEAD | docker build --pull -f deploy/renderer/Dockerfile -t muk-ops-renderer -
+          work=$(mktemp -d "$RUNNER_TEMP/operations-performance.XXXXXXXX")
+          mkdir -m 700 "$work/custody" "$work/scratch"
+          {
+            echo "PERF_OPS_DURATION=$DURATION"
+            echo 'PERF_PUBLICATION_MIXED=1'
+            echo 'PERF_PUBLICATION_ENDURANCE=1'
+            echo 'MUK_MAGAZINE_SIMULATION=1'
+            echo "MUK_GATEWAY_REAL_RENDER_IMAGE=$(docker image inspect --format '{{.Id}}' muk-ops-renderer)"
+            echo "MUK_RENDER_ARTIFACT_ROOT=$work/custody"
+            echo "PERF_PUBLICATION_SCRATCH=$work/scratch"
+            echo "PYTHONPATH=$PWD/backend:$PWD/backend/tests"
+          } >> "$GITHUB_ENV"
+      - working-directory: backend
+        run: python performance_qualification.py
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase07c-${{ matrix.experiment }}-${{ github.run_attempt }}
+          path: backend/performance-results.json
+          if-no-files-found: warn
+          retention-days: 30
