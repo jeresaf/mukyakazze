@@ -36,17 +36,39 @@ test('collector submits an overnight event and a separate verifier verifies it',
     await form.getByLabel('Actual end date and time').fill('2026-12-05T03:00');
     await form.getByLabel('Price type', {exact: true}).selectOption('FREE');
     await form.getByLabel('Source (official listing, call reference, etc.)').fill('Synthetic venue listing');
+    const saved = draft.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/v1/admin/events/');
     await form.getByRole('button', {name: 'Save draft'}).click();
+    const response = await saved;
+    expect(response.status()).toBe(201);
+    const {id: occurrenceId} = await response.json() as {id: string};
+    expect(occurrenceId).toMatch(/^[0-9a-f-]{36}$/);
     await expect(draft.getByRole('heading', {name: `${title} · Draft`})).toBeVisible();
     await expect(draft.getByText('Actual start: 2026-12-05T01:00', {exact: false})).toBeVisible();
 
     const detail = draft.locator('section.panel').filter({
       has: draft.getByRole('heading', {name: `${title} · Draft`, exact: true}),
     });
-    const recurrence = detail.getByRole('form', {name: 'Repeat event schedule', exact: true});
-    await expect(recurrence).toHaveCount(1);
+    const recurrence = detail.locator(`form[id="repeat-event-${occurrenceId}"]`);
     const prepare = recurrence.getByRole('button', {name: 'Prepare dates', exact: true});
-    await expect(prepare).toHaveCount(1);
+    try {
+      await expect(recurrence).toHaveCount(1);
+      await expect(recurrence).toHaveAccessibleName('Repeat event schedule');
+      await expect(prepare).toHaveCount(1);
+    } catch (error) {
+      const forms = await draft.locator('form[id^="repeat-event-"]').evaluateAll((nodes, currentId) =>
+        nodes.map(node => ({
+          currentOccurrence: node.id === 'repeat-event-' + currentId,
+          labelled: node.hasAttribute('aria-labelledby'),
+          prepareControls: [...node.querySelectorAll('button')].filter(
+            button => button.textContent?.trim() === 'Prepare dates',
+          ).length,
+        })), occurrenceId);
+      await test.info().attach('recurrence diagnostics', {
+        body: JSON.stringify(forms), contentType: 'application/json',
+      });
+      throw error;
+    }
     await prepare.click();
     await expect(recurrence.getByRole('textbox', {name: /Editorial dates/}))
       .toHaveValue('2026-12-11\n2026-12-18\n2026-12-25');

@@ -13,6 +13,9 @@ export default class StaffEvidence implements Reporter {
       accessibility: result.attachments
         .filter(report => report.name.startsWith('axe ') && report.contentType === 'application/json' && report.body)
         .map(report => JSON.parse(report.body!.toString('utf8'))),
+      diagnostics: result.attachments
+        .filter(report => report.name === 'recurrence diagnostics' && report.contentType === 'application/json' && report.body)
+        .map(report => JSON.parse(report.body!.toString('utf8'))),
     });
   }
 
