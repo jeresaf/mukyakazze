@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Disposable object store and two independent PostgreSQL containers only.
-set -euo pipefail
+set -Eeuo pipefail
 trap 'printf "Synthetic recovery step failed at line %s.\n" "$LINENO" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && -d ${RUNNER_TEMP:?} ]]
 [[ ${MUK_DR_SOURCE:?} =~ ^[a-f0-9]{64}$ && ${MUK_DR_TARGET:?} =~ ^[a-f0-9]{64}$ && $MUK_DR_SOURCE != "$MUK_DR_TARGET" ]]
@@ -31,27 +31,37 @@ for name, permissions in {'owner':['Admin','Read','Write','List','Tagging'],
 (root/'release.json').write_text(json.dumps({'source_commit':os.environ['GITHUB_SHA'],
     'images':{role:'sha256:'+str(i)*64 for i,role in enumerate(('backend','admin','dispatcher','renderer'),1)}}))
 PY
+# The host parent is private. The container only sees the single bound file.
+chmod 444 "$work/identities.json"
 store=$(docker run --detach --name "muk-07d-s3-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --publish 127.0.0.1::8333 \
     --mount "type=bind,src=$work/identities.json,dst=/etc/fixture-identity.json,readonly" \
     chrislusf/seaweedfs:4.25@sha256:c42a5268ca13fcb65e0fae925886b107f4bf294d8db15e1be5509d55104eb509 \
-    server -dir=/data -s3 -s3.config=/etc/fixture-identity.json)
+    server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.config=/etc/fixture-identity.json \
+    -volume.max=8 -master.volumeSizeLimitMB=128)
 mapping=$(docker port "$store" 8333/tcp)
 [[ $mapping =~ ^127\.0\.0\.1:[0-9]+$ ]]
 export MUK_OBJECT_ENDPOINT="http://$mapping" AWS_EC2_METADATA_DISABLED=true AWS_DEFAULT_REGION=us-east-1
 export AWS_CONFIG_FILE="$work/aws.conf" AWS_SHARED_CREDENTIALS_FILE="$work/aws.creds"
 export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+export AWS_MAX_ATTEMPTS=2
 printf '[default]\ns3 =\n    addressing_style = path\n' > "$AWS_CONFIG_FILE"
 unset AWS_SESSION_TOKEN AWS_PROFILE
 bucket=muk-07d-retained
 principal() {
     export AWS_ACCESS_KEY_ID="fixture-$1" AWS_SECRET_ACCESS_KEY="$(cat "$work/$1.secret")"
 }
-s3() { aws --no-cli-pager --endpoint-url "$MUK_OBJECT_ENDPOINT" s3api "$@"; }
+s3() { aws --no-cli-pager --cli-connect-timeout 3 --cli-read-timeout 10 --endpoint-url "$MUK_OBJECT_ENDPOINT" s3api "$@"; }
 principal owner
+ready=0
 for _ in $(seq 1 45); do
-    if s3 list-buckets >/dev/null 2>&1; then break; fi
+    if s3 list-buckets >/dev/null 2>&1; then ready=1; break; fi
+    if [[ $(docker inspect --format '{{.State.Running}}' "$store") != true ]]; then break; fi
     sleep 1
 done
+if [[ $ready != 1 ]]; then
+    docker logs --tail 40 "$store" >&2
+    exit 1
+fi
 s3 create-bucket --bucket "$bucket" --object-lock-enabled-for-bucket >/dev/null
 s3 put-object-lock-configuration --bucket "$bucket" --object-lock-configuration \
     '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":1}}}'
