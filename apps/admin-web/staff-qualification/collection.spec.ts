@@ -51,15 +51,22 @@ test('collector submits an overnight event and a separate verifier verifies it',
     });
     const recurrence = detail.locator(`form[id="repeat-event-${occurrenceId}"]`);
     const prepare = recurrence.getByRole('button', {name: 'Prepare dates', exact: true});
+    const dates = recurrence.locator('textarea[name="editorial_dates"]');
     try {
       await expect(recurrence).toHaveCount(1);
       await expect(recurrence).toHaveAccessibleName('Repeat event schedule');
       await expect(prepare).toHaveCount(1);
+      await expect(dates).toHaveAccessibleName('Editorial dates (YYYY-MM-DD, one per line)');
+      await prepare.click();
+      await expect(recurrence).toHaveCount(1);
+      await expect(dates).toHaveCount(1);
+      await expect(dates).toHaveValue('2026-12-11\n2026-12-18\n2026-12-25');
     } catch (error) {
       const forms = await draft.locator('form[id^="repeat-event-"]').evaluateAll((nodes, currentId) =>
         nodes.map(node => ({
           currentOccurrence: node.id === 'repeat-event-' + currentId,
           labelled: node.hasAttribute('aria-labelledby'),
+          dateFields: node.querySelectorAll('textarea').length,
           prepareControls: [...node.querySelectorAll('button')].filter(
             button => button.textContent?.trim() === 'Prepare dates',
           ).length,
@@ -69,9 +76,6 @@ test('collector submits an overnight event and a separate verifier verifies it',
       });
       throw error;
     }
-    await prepare.click();
-    await expect(recurrence.getByRole('textbox', {name: /Editorial dates/}))
-      .toHaveValue('2026-12-11\n2026-12-18\n2026-12-25');
     await recurrence.getByRole('button', {name: 'Create repeat drafts', exact: true}).click();
     const repeat = draft.getByRole('dialog', {name: 'Create repeat drafts?'});
     await expect(repeat).toHaveAccessibleDescription(/3 occurrences/);

@@ -8,21 +8,110 @@ const blank=():Tier=>({tier:'',kind:'PAID',amount_ugx:null,note:'',ticket_url:''
 const kinds=['UNKNOWN','FREE','PAID','CONDITIONAL_FREE'];
 const label=(x:string)=>x.replaceAll('_',' ');
 
+type RepeatScheduleProps = {
+  occurrenceId: string;
+  editorialDate: string;
+  busy: boolean;
+  onCreate: (dates: string[]) => Promise<boolean>;
+};
+
+function RepeatSchedule({occurrenceId, editorialDate, busy, onCreate}: RepeatScheduleProps) {
+  const [pattern, setPattern] = useState('weekly');
+  const [count, setCount] = useState(3);
+  const [dates, setDates] = useState('');
+  const [error, setError] = useState('');
+  const confirm = useConfirmation();
+  const headingId = useId();
+  const datesId = useId();
+  const hintId = useId();
+  const errorId = useId();
+  const validCount = Number.isInteger(count) && count >= 1 && count <= 52;
+
+  function generate() {
+    if (!validCount) return;
+    const interval = pattern === 'weekly' ? 7 : 1;
+    const next = Array.from({length: count}, (_, index) => {
+      const date = new Date(editorialDate + 'T00:00:00Z');
+      date.setUTCDate(date.getUTCDate() + (index + 1) * interval);
+      return date.toISOString().slice(0, 10);
+    });
+    setDates(next.join('\n'));
+    setError('');
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = dates.trim().split(/[\s,;]+/).filter(Boolean);
+    if (values.length < 1 || values.length > 52 || !values.every(value => /^\d{4}-\d{2}-\d{2}$/.test(value))) {
+      setError('Enter 1–52 dates in YYYY-MM-DD format.');
+      return;
+    }
+    if (new Set(values).size !== values.length) {
+      setError('Enter each repeat date once.');
+      return;
+    }
+    setError('');
+    if (await confirm({
+      title: 'Create repeat drafts?',
+      description: values.length + ' occurrences will use the saved schedule. Review and submit each new draft separately.',
+      action: 'Create drafts',
+    }) && await onCreate(values)) setDates('');
+  }
+
+  return <form id={'repeat-event-' + occurrenceId} className="space-y-3 border-t pt-4"
+    aria-labelledby={headingId} onSubmit={submit}>
+    <h2 id={headingId}>Repeat event schedule</h2>
+    <p id={hintId} className="muted">Repeat the saved schedule, including overnight times and ticket prices.
+      Each new session must be submitted and verified separately. Save any pending ticket edits first.</p>
+    <div className="flex flex-wrap items-end gap-3">
+      <label>Pattern<select className="block border rounded-md p-2 mt-1" value={pattern}
+        onChange={event => setPattern(event.target.value)}>
+        <option value="weekly">Weekly</option>
+        <option value="daily">Daily</option>
+        <option value="custom">Selected dates</option>
+      </select></label>
+      {pattern !== 'custom' && <>
+        <label>Additional dates<input type="number" min={1} max={52} value={count}
+          onChange={event => setCount(Number(event.target.value))}/></label>
+        <button type="button" disabled={busy || !validCount} onClick={generate}>Prepare dates</button>
+      </>}
+    </div>
+    <div>
+      <label htmlFor={datesId}>Editorial dates (YYYY-MM-DD, one per line)</label>
+      <textarea id={datesId} name="editorial_dates" className="block w-full border rounded-md p-2 mt-1"
+        rows={5} required value={dates} aria-invalid={!!error} aria-describedby={error ? hintId + ' ' + errorId : hintId}
+        onChange={event => { setDates(event.target.value); setError(''); }}/>
+    </div>
+    {error && <p id={errorId} role="alert" className="error">{error}</p>}
+    <button className="primary" disabled={busy || !dates.trim()}>Create repeat drafts</button>
+  </form>;
+}
+
 export function AdvancedEvents<T extends ScheduleRow>({row,onSaved}:{row:T;onSaved:(updated:T,message:string)=>void}){
- const [tiers,setTiers]=useState<Tier[]|null>(null),[version,setVersion]=useState<number|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[pattern,setPattern]=useState('weekly'),[count,setCount]=useState(3),[dates,setDates]=useState('');
- const confirm = useConfirmation();
- const scheduleTitle = useId();
- const datesHint = useId();
- const datesErrorId = useId();
- const [datesError,setDatesError]=useState('');
+ const [tiers,setTiers]=useState<Tier[]|null>(null),[version,setVersion]=useState<number|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const editable=row.can_edit&&!row.is_cancelled&&['DRAFT','RETURNED'].includes(row.status);
  useEffect(()=>{let live=true;setTiers(null);setVersion(null);api<{version:number;tiers:Tier[]}>('events/'+row.id+'/ticket-tiers/').then(d=>{if(live){setTiers(d.tiers);setVersion(d.version);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[row.id,row.version]);
  function update(i:number,changes:Partial<Tier>){setTiers(old=>old?.map((t,j)=>i===j?{...t,...changes}:t)??null);}
  async function save(e:FormEvent){e.preventDefault();if(!tiers||version!==row.version)return;setBusy(true);setError('');try{const updated=await api<T>('events/'+row.id+'/ticket-tiers/','PUT',{expected_version:version,tiers});onSaved(updated,'Ticket tiers saved.');}catch(e){setError(String(e));}finally{setBusy(false);}}
- function generate(){if(!row.editorial_date||!Number.isInteger(count)||count<1||count>52)return;const base=new Date(row.editorial_date+'T00:00:00Z');const next=Array.from({length:count},(_,i)=>{const d=new Date(base);d.setUTCDate(d.getUTCDate()+(i+1)*(pattern==='weekly'?7:1));return d.toISOString().slice(0,10);});setDates(next.join('\n'));setDatesError('');}
- async function repeat(e:FormEvent){e.preventDefault();const values=dates.split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean);if(values.length<1||values.length>52||!values.every(x=>/^\d{4}-\d{2}-\d{2}$/.test(x))){setDatesError('Enter 1–52 dates in YYYY-MM-DD format.');return;}if(new Set(values).size!==values.length){setDatesError('Enter each repeat date once.');return;}setDatesError('');if(!await confirm({title:'Create repeat drafts?',description:values.length+' occurrences will use the saved schedule. Review and submit each new draft separately.',action:'Create drafts'}))return;setBusy(true);setError('');try{const result=await api<{source:T;created_ids:string[]}>('events/'+row.id+'/repeat/','POST',{expected_version:row.version,dates:values});setDates('');onSaved(result.source,result.created_ids.length+' repeat occurrences created as drafts.');}catch(e){setError(String(e));}finally{setBusy(false);}}
- return <div className="border-t pt-4 space-y-4">{error&&<p role="alert" className="error">{error}</p>}<h2>Additional ticket tiers</h2><p className="muted">General admission is edited in the main event form. Each session has its own ticket prices.</p>{tiers===null?<LoadingStatus>Loading ticket tiers…</LoadingStatus>:<form className="space-y-3" onSubmit={save}>{tiers.length===0&&<p className="muted">No additional ticket tiers.</p>}{tiers.map((t,i)=><fieldset key={i} disabled={!editable||busy||version!==row.version} className="border rounded-md p-3 space-y-2"><legend>Tier {i+1}</legend><div className="grid md:grid-cols-2 gap-3"><label>Tier name<input required maxLength={80} value={t.tier} onChange={e=>update(i,{tier:e.target.value})}/></label><label>Price type<select className="block w-full border rounded-md p-2 mt-1" value={t.kind} onChange={e=>update(i,{kind:e.target.value,amount_ugx:e.target.value==='FREE'?0:null})}>{kinds.map(k=><option key={k} value={k}>{label(k)}</option>)}</select></label>{t.kind==='PAID'&&<label>Amount (UGX)<input type="number" min={1} max={999999999999} step={1} required value={t.amount_ugx??''} onChange={e=>update(i,{amount_ugx:e.target.value?Number(e.target.value):null})}/></label>}<label>Note<input maxLength={250} required={t.kind==='CONDITIONAL_FREE'} value={t.note} onChange={e=>update(i,{note:e.target.value})}/></label><label>Ticket link<input type="url" maxLength={500} value={t.ticket_url} onChange={e=>update(i,{ticket_url:e.target.value})}/></label></div>{editable&&<button type="button" onClick={()=>setTiers(old=>old?.filter((_,j)=>j!==i)??null)}>Remove tier</button>}</fieldset>)}{editable&&<div className="flex gap-2"><button type="button" disabled={busy||tiers.length>=12||version!==row.version} onClick={()=>setTiers(old=>[...(old??[]),blank()])}>Add ticket tier</button><button className="primary" disabled={busy||version!==row.version}>Save ticket tiers</button></div>}</form>}
- {editable&&row.can_repeat&&row.editorial_date&&row.starts_at&&<form id={'repeat-event-'+row.id} className="space-y-3 border-t pt-4" aria-labelledby={scheduleTitle} onSubmit={repeat}><h2 id={scheduleTitle}>Repeat event schedule</h2><p id={datesHint} className="muted">Repeat the saved schedule, including overnight times and ticket prices. Each new session must be submitted and verified separately. Save any pending ticket edits first.</p><div className="flex flex-wrap items-end gap-3"><label>Pattern<select className="block border rounded-md p-2 mt-1" value={pattern} onChange={e=>setPattern(e.target.value)}><option value="weekly">Weekly</option><option value="daily">Daily</option><option value="custom">Selected dates</option></select></label>{pattern!=='custom'&&<><label>Additional dates<input type="number" min={1} max={52} value={count} onChange={e=>setCount(Number(e.target.value))}/></label><button type="button" disabled={busy||!Number.isInteger(count)||count<1||count>52} onClick={generate}>Prepare dates</button></>}</div><label>Editorial dates (YYYY-MM-DD, one per line)<textarea className="block w-full border rounded-md p-2 mt-1" rows={5} required value={dates} aria-invalid={!!datesError} aria-describedby={datesError?datesHint+' '+datesErrorId:datesHint} onChange={e=>{setDates(e.target.value);setDatesError('');}}/></label><button className="primary" disabled={busy||!dates.trim()}>Create repeat drafts</button>{datesError&&<p id={datesErrorId} role="alert" className="error">{datesError}</p>}</form>}
+
+ async function createRepeats(dates: string[]) {
+   setBusy(true);
+   setError('');
+   try {
+     const result = await api<{source: T; created_ids: string[]}>('events/' + row.id + '/repeat/', 'POST',
+       {expected_version: row.version, dates});
+     onSaved(result.source, result.created_ids.length + ' repeat occurrences created as drafts.');
+     return true;
+   } catch (error) {
+     setError(String(error));
+     return false;
+   } finally {
+     setBusy(false);
+   }
+ }
+ return <div className="border-t pt-4 space-y-4">{error&&<p role="alert" className="error">{error}</p>}<h2>Additional ticket tiers</h2><p className="muted">General admission is edited in the main event form. Each session has its own ticket prices.</p>{tiers===null?(!error&&<LoadingStatus>Loading ticket tiers…</LoadingStatus>):<form className="space-y-3" onSubmit={save}>{tiers.length===0&&<p className="muted">No additional ticket tiers.</p>}{tiers.map((t,i)=><fieldset key={i} disabled={!editable||busy||version!==row.version} className="border rounded-md p-3 space-y-2"><legend>Tier {i+1}</legend><div className="grid md:grid-cols-2 gap-3"><label>Tier name<input required maxLength={80} value={t.tier} onChange={e=>update(i,{tier:e.target.value})}/></label><label>Price type<select className="block w-full border rounded-md p-2 mt-1" value={t.kind} onChange={e=>update(i,{kind:e.target.value,amount_ugx:e.target.value==='FREE'?0:null})}>{kinds.map(k=><option key={k} value={k}>{label(k)}</option>)}</select></label>{t.kind==='PAID'&&<label>Amount (UGX)<input type="number" min={1} max={999999999999} step={1} required value={t.amount_ugx??''} onChange={e=>update(i,{amount_ugx:e.target.value?Number(e.target.value):null})}/></label>}<label>Note<input maxLength={250} required={t.kind==='CONDITIONAL_FREE'} value={t.note} onChange={e=>update(i,{note:e.target.value})}/></label><label>Ticket link<input type="url" maxLength={500} value={t.ticket_url} onChange={e=>update(i,{ticket_url:e.target.value})}/></label></div>{editable&&<button type="button" onClick={()=>setTiers(old=>old?.filter((_,j)=>j!==i)??null)}>Remove tier</button>}</fieldset>)}{editable&&<div className="flex gap-2"><button type="button" disabled={busy||tiers.length>=12||version!==row.version} onClick={()=>setTiers(old=>[...(old??[]),blank()])}>Add ticket tier</button><button className="primary" disabled={busy||version!==row.version}>Save ticket tiers</button></div>}</form>}
+ {editable&&row.can_repeat&&row.editorial_date&&row.starts_at&&<RepeatSchedule
+   occurrenceId={row.id} editorialDate={row.editorial_date} busy={busy} onCreate={createRepeats}/>}
  </div>;
 }
 
