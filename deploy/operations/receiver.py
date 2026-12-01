@@ -8,7 +8,8 @@ from time import time
 
 NAMES = {'https_unavailable', 'tls_expiry', 'monitor_silence', 'queue_age', 'stale_attempt', 'render_failures',
          'custody_integrity', 'custody_capacity', 'backup_freshness', 'restore_drill_age', 'application_errors',
-         'resource_exhaustion', 'sustained_latency', 'failed_startup', 'database_contention', 'pipeline_heartbeat'}
+         'resource_exhaustion', 'sustained_latency', 'failed_startup', 'database_contention', 'pipeline_heartbeat',
+         'backup_integrity'}
 ROUTES = {'/operations': 'warning', '/escalation': 'critical', '/heartbeat': 'heartbeat'}
 
 

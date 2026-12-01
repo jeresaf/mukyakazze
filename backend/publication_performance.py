@@ -6,6 +6,7 @@ from contextlib import suppress
 from hashlib import sha256
 from pathlib import Path
 from shutil import disk_usage
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -170,6 +171,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     duration = int(os.getenv('PERF_OPS_DURATION', '120'))
     require(duration in (120, 900, 3600), 'Unsupported endurance duration')
     extended = duration > 120
+    backup_experiment = os.getenv('PERF_DR_BACKUP') == '1'
     interval = 5
     waves = duration // interval
     data = report['publication_endurance'] = {'correctness_passed': False, 'waves': waves, 'interval_seconds': interval,
@@ -186,6 +188,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     expected_downloads = 0
     exact_cap = []
     checkpoints = []
+    backup_trials, wave_times = [], []
     started = monotonic()
 
     def corrected_publication():
@@ -246,16 +249,22 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
             require(status == 200 and isinstance(json.loads(raw), dict), 'Endurance administrative read failed')
         return label, status, elapsed
 
-    with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
+    with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=2 if backup_experiment else 1) as pool:
         if extended:
             samples['workbook_export'] = []
         future = pool.submit(corrected_publication)
         for wave in range(waves):
+            if backup_experiment and wave in (0, 12):
+                backup_trials.append(pool.submit(coordinated_probe, root, wave == 12))
             if not routes and (future.done() or wave == waves // 2):
                 routes, files, edition, editorial, timings = future.result(timeout=180)
             if routes and wave % 2 == 0:
                 expected_downloads += len(routes)
-            for label, status, elapsed in cohort(fleet, operation):
+            wave_start = monotonic()
+            observed = cohort(fleet, operation)
+            if backup_experiment:
+                wave_times.append((wave_start, monotonic(), observed))
+            for label, status, elapsed in observed:
                 samples[label].append((status, elapsed))
             data['waves_completed'] = wave + 1
             if extended and (wave in (waves-1, waves//4, waves//2, 3*waves//4) or wave == 1):
@@ -275,6 +284,18 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
         data['maximum_transfer']['verified_bytes'] = len(exact_cap) * MAX_FILE_BYTES
         data['resource_checkpoints'] = checkpoints
         require(len(exact_cap) >= duration // 60, 'Insufficient maximum-size verified transfers')
+    if backup_experiment:
+        captures = [trial.result() for trial in backup_trials]
+        windows = {label: {} for label in ('capture', 'ordinary')}
+        for start, end, entries in wave_times:
+            label = 'capture' if any(c['start'] <= end and c['end'] >= start for c in captures) else 'ordinary'
+            for route, status, elapsed in entries:
+                windows[label].setdefault(route, []).append((status, elapsed))
+        require(windows['capture'] and windows['ordinary'], 'Missing comparison with active coordinated capture')
+        data['backup_overlap'] = {label: {route: summarize(rows) for route, rows in entries.items()}
+                                  for label, entries in windows.items()}
+        data['backup_captures'] = [{'seconds': round(c['end'] - c['start'], 3), 'interrupted': c['interrupted']}
+                                   for c in captures]
     require(sum(map(len, samples.values())) == waves * len(fleet), 'Endurance request count mismatch')
     require(DistributionEvent.objects.filter(grant__version_id=edition['id'], action='stream_started').count() ==
             data['download_count'] == expected_downloads, 'Endurance delivery ledger mismatch')
@@ -289,3 +310,27 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
             and version.custody.job.state == RenderJob.State.SUCCEEDED, 'Endurance edition lifecycle mismatch')
     data['correctness_passed'] = True
     data['latency_targets_met'] = all(data['measurements'][name]['budget_met'] for name in samples if name in BUDGET_MS)
+
+
+def coordinated_probe(root, interrupted):
+    from django.db import connections
+    from editorial.custody_backup import dump_database, pack
+
+    guard()
+    started = monotonic()
+
+    def faulty_dump(snapshot, destination):
+        dump_database(snapshot, destination)
+        raise InterruptedError('Deliberate synthetic interruption')
+
+    try:
+        with TemporaryDirectory(dir=root.parent, prefix='backup-overlap-') as directory:
+            output = Path(directory) / 'protected.tar'
+            try:
+                pack(output, dump=faulty_dump if interrupted else dump_database)
+                require(not interrupted and output.is_file(), 'Unexpected backup output')
+            except InterruptedError:
+                require(interrupted and not output.exists(), 'Interrupted backup published a result')
+    finally:
+        connections.close_all()
+    return {'start': started, 'end': monotonic(), 'interrupted': interrupted}

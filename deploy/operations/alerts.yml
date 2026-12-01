@@ -39,6 +39,10 @@ groups:
         expr: muk_backup_restore_valid == 0 or time() - muk_backup_restore_timestamp > 2592000 or muk_backup_sample_up == 0
         for: 5m
         labels: {severity: warning}
+      - alert: backup_integrity
+        expr: muk_backup_integrity_valid == 0 or time() - muk_backup_integrity_timestamp > 86400
+        for: 1m
+        labels: {severity: critical}
       - alert: application_errors
         expr: muk_edge_other_5xx_requests >= 3 and muk_edge_other_5xx_requests / clamp_min(muk_edge_requests_per_second * 60, 1) > 0.02
         for: 2m

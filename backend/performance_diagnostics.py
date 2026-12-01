@@ -2,17 +2,19 @@
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 from pathlib import Path
 from threading import Event, Thread
 from time import perf_counter, thread_time
 
 measurement = ContextVar('performance_measurement', default=None)
+client_release = ContextVar('performance_client_release', default=None)
 
 
 def instrument_wsgi(application):
     from django.db import connection
     from django.db.backends.postgresql.base import DatabaseWrapper
-    from operational_trace import worker_wait
+    from operational_trace import worker_observation, worker_wait
     try:
         from resource import RUSAGE_THREAD, getrusage
     except ImportError:
@@ -38,6 +40,10 @@ def instrument_wsgi(application):
         usage_start = getrusage(RUSAGE_THREAD) if getrusage else None
         stats = {'sql_ms': 0.0, 'sql_count': 0, 'connect_ms': 0.0, 'opened': 0}
         token = measurement.set(stats)
+        observation = worker_observation.get()
+        if observation is not None:
+            path = environ.get('PATH_INFO', '').removeprefix('/api/v1/admin/')
+            observation['request_type'] = request_label(environ.get('REQUEST_METHOD'), path+'?'+environ.get('QUERY_STRING', ''))
 
         def timed_sql(execute, sql, params, many, context):
             query_start = perf_counter()
@@ -51,6 +57,10 @@ def instrument_wsgi(application):
             headers = [*headers, ('X-Fixture-WSGI-Ms', f'{(perf_counter() - started) * 1000:.3f}')]
             if (queue := worker_wait.get()) is not None:
                 headers.append(('X-Fixture-Worker-Queue-Ms', f'{queue:.3f}'))
+            if observation is not None:
+                observation['status'] = int(status.split(None, 1)[0])
+                for name in ('active_at_enqueue','queued_at_enqueue','active_at_service','threads'):
+                    stats[name] = observation[name]
             stats['thread_cpu_ms'] = (thread_time() - cpu_start) * 1000
             if usage_start is not None:
                 usage = getrusage(RUSAGE_THREAD)
@@ -79,14 +89,15 @@ def request_label(method, path):
         target, 'publication_download' if target.startswith('/api/v1/magazine-receipts/') else 'other')
 
 
-def record_request(observations, method, path, elapsed, response, *, first_byte, tcp_connect_ms=0.0):
+def record_request(observations, method, path, elapsed, response, *, first_byte, tcp_connect_ms=0.0, launch_ms=None):
     values = {}
     for key in ('wsgi-ms', 'sql-ms', 'sql-count', 'connect-ms', 'opened'):
         value = response.getheader('X-Fixture-' + key)
         if value is None:
             return
         values[key] = float(value)
-    for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms'):
+    for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms',
+                'active-at-enqueue', 'queued-at-enqueue', 'active-at-service', 'threads'):
         if (value := response.getheader('X-Fixture-' + key)) is not None:
             values[key] = float(value)
     values['wall-ms'] = elapsed
@@ -95,6 +106,8 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
     values['before-headers-outside-wsgi-ms'] = max(0, first_byte - values['wsgi-ms'])
     values['outside-wsgi-ms'] = max(0, elapsed - values['wsgi-ms'])
     values['tcp-connect-ms'] = tcp_connect_ms
+    if launch_ms is not None:
+        values['client-release-to-connect-ms'] = launch_ms
     values['unattributed-before-headers-ms'] = max(0, first_byte - tcp_connect_ms - values['wsgi-ms'])
     if 'worker-queue-ms' in values:
         values['unattributed-after-queue-ms'] = max(0, values['unattributed-before-headers-ms'] - values['worker-queue-ms'])
@@ -119,6 +132,19 @@ def request_evidence(clients):
                                slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()
                                                   if len(samples) == len(metrics['wall-ms'])} for i in tail])
     return evidence
+
+
+def occupancy_evidence(log):
+    """Aggregate server socket ownership through response close by bounded route class."""
+    from performance_qualification import summarize
+
+    samples = defaultdict(list)
+    log.seek(0)
+    for raw in log:
+        if raw.startswith(b'{"muk":"fixture_occupancy",'):
+            item = json.loads(raw)
+            samples[item['request_type']].append((item['status'], item['occupancy_ms']))
+    return {label: summarize(rows) for label, rows in samples.items()}
 
 
 def system_counters():

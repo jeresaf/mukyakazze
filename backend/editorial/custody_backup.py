@@ -243,18 +243,28 @@ def restore(source, *, restore_dump=restore_database):
     isolated_target()
     require(not connection.introspection.table_names(), 'Restore requires an empty database.')
     storage = PosixCustody()
+    staging = Path(os.getenv('MUK_RESTORE_STAGING') or Path(source).absolute().parent)
+    require(staging.resolve(strict=True) == staging and staging.is_dir() and not staging.stat().st_mode & 0o077,
+            'Restore requires private canonical staging.')
     with open_directory(storage.root) as root, tarfile.open(source, 'r:', ignore_zeros=False) as archive:
         require(not bounded_names(root, 1), 'Restore requires an empty custody root.')
         index, digest, total = read_index(archive)
         disk = os.fstatvfs(root)
-        require(total + index['database']['size'] <= disk.f_bavail * disk.f_frsize, 'Insufficient restore capacity.')
+        spool = os.statvfs(staging)
+        dump_size = index['database']['size']
+        inode_need = 1 + sum(2 + len(entry['files']) for entry in index['versions'])
+        shared = storage.root.stat().st_dev == staging.stat().st_dev
+        require(total + (dump_size if shared else 0) <= disk.f_bavail * disk.f_frsize
+                and dump_size <= spool.f_bavail * spool.f_frsize
+                and disk.f_favail >= inode_need + (2 if shared else 0) and spool.f_favail >= 2,
+                'Insufficient restore blocks or inodes.')
         fd = os.open(RESTORE_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root)
         with os.fdopen(fd, 'w', encoding='ascii') as marker:
             marker.write(digest)
             marker.flush()
             os.fsync(marker.fileno())
         os.fsync(root)
-        with TemporaryDirectory(prefix='muk-restore-') as temp:
+        with TemporaryDirectory(prefix='muk-restore-', dir=staging) as temp:
             database = Path(temp) / 'database.dump'
             with database.open('xb') as output:
                 copy_member(archive, 'database.dump', index['database'], output)

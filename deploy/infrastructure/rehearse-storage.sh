@@ -30,7 +30,8 @@ for role in web backup dispatcher; do
     sudo python3 deploy/infrastructure/storage.py "$role" "$work/$role.json" --initialize
     python3 deploy/infrastructure/storage.py "$role" "$work/$role.json"
 done
-python3 - "$work/scratch" <<'PY'
+for volume in "$work/scratch" "$work/backup" "$work/custody/data" "$work/verification"; do
+python3 - "$volume" <<'PY'
 import errno, fcntl, os, pathlib, subprocess, sys
 root = pathlib.Path(sys.argv[1])
 keep = root/'existing'
@@ -66,3 +67,4 @@ else:
 assert keep.read_bytes() == b'check retained data'
 print('POSIX mount ownership, competing access, block and inode exhaustion verified.')
 PY
+done

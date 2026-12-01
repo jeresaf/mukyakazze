@@ -1,0 +1,29 @@
+# Phase 07C-R performance remediation
+
+The starting candidate is `48412398d0423440ed30174e0baa471b2c7f8f3e`. Phase 07C entered this work partially qualified. The original workload passed on its second attempt. The hour-long workload passed mutation, publication and digest checks while reporting p95 exceeded the administrative read budget.
+
+| Preserved run | Evidence |
+|---|---|
+| Phase 06G, Phase 07A and early Phase 07B | Listing p95 misses of 546.48, 525.50 and 532.39 ms. [Historical register](PHASE_07C_OPERATIONAL_RELIABILITY.md#latency-evidence-and-controlled-profiles) |
+| Phase 07B qualified | Listing maximum p95 343.76 ms. Sustained reporting p95 380.79 ms. [Run](https://github.com/jeresaf/mukyakazze/actions/runs/46562379539) |
+| Phase 07C original scale | First attempt listing p95 549.20 ms in repetition 2. The repeat passed at 320.89 ms. The largest passing listing p95 was 386.99 ms, and sustained reporting p95 was 392.41 ms. [Both attempts](https://github.com/jeresaf/mukyakazze/actions/runs/46570541967) |
+| Phase 07C 15 minutes | 900 writes, 356 verified downloads and 29 exact 64 MiB transfers at 678.73 ms p95. Reporting p95 407.02 ms. [Evidence](https://github.com/jeresaf/mukyakazze/actions/runs/46570541895/artifacts/15450554400) |
+| Phase 07C 60 minutes | 3,600 writes, 1,436 verified downloads and 119 exact 64 MiB transfers at 937.74 ms p95. Reporting p95 519.26 ms against 500 ms. [Evidence](https://github.com/jeresaf/mukyakazze/actions/runs/46570541895/job/142380302314) |
+
+## Investigation
+
+On the failed hour, reporting executor queue p95 was 413.23 ms. The residual p95 calculated per request after TCP, executor and WSGI spans was 8.81 ms. The slowest reporting request took 879.78 ms. Its queue span was 747.86 ms, WSGI was 130.16 ms, SQL within WSGI was 122.15 ms and the residual was 0.74 ms. Five slow samples were dominated by executor wait. These are request-level spans and SQL is part of WSGI.
+
+Both the digest verification and the authorized response stream occupy a worker. The implementation reads custody through a verified copy, checks current grant and publication state again before starting delivery, and retains the custody lease through stream closure. The fixture records worker occupancy through socket handling and stream closure by bounded request class. It records active threads, queue depth and thread count at the dispatch boundary, plus release-to-connect delay from the client wave. Compare tail samples to pure read waves and the exploratory capture overlap windows. Individual timings show where time went. They cannot recover lost scheduler context from an earlier run.
+
+The failed job logged 741 rejected connections for database role `root` from the five-second health probe. `pg_isready` can report the server accepting connections even with invalid role details. The fixture now supplies the configured role and database. The paired job measures both forms of probe on the same service and counts the rejected-role logs. One extra connection attempt every five seconds differs in scale and shape from each synchronized wave of 50 clients. Avoid attributing the reporting failure to it without controlled evidence. [PostgreSQL probe behavior](https://www.postgresql.org/docs/17/app-pg-isready.html)
+
+## Controlled comparisons and gates
+
+The paired workflow runs the previous source, the candidate without occupancy instrumentation, the candidate with instrumentation, and an experimental `(editorial_date, id)` index on one allocation. It recreates the disposable schema and reseeds each time. Order, cache temperature, allocated CPU and hosted contention remain relevant to interpretation. Each result retains raw timings and sanitized PostgreSQL EXPLAIN plans. Differences in the same direction across workloads and evidence of lower lock or SQL time are needed before changing an index. The index experiment applies only to the fixture. [Paired evidence workflow](https://github.com/jeresaf/mukyakazze/actions/workflows/disaster-recovery-qualification.yml)
+
+The separately labelled `backup-overlap` trial runs successful and deliberately interrupted coordinated captures alongside the synthetic editorial renderer and the original 120-second wave cadence. Its reports compare waves overlapping real capture with ordinary waves and retain the outcome without changing acceptance. Monitor collection uses aggregate read-only probes. Its sample timing remains separate from the acceptance workload. A later topology rehearsal should include the approved monitoring cadence and representative offsite bandwidth.
+
+The three original scale fits, original 120-second sustained cohort, 15-minute cohort and two independent 60-minute cohorts retain their original session count, release barriers, request mix, transfer sizes, write and delivery checks, and latency gates. Service images, PostgreSQL version, runner class and Gunicorn settings are recorded. Reports include SQL, worker service, queue, response and scheduler timing and resource checkpoints. The 400 ms reporting objective is aspirational. Keep the administrative p95 at 500 ms and existing write budgets. Retain all failed measurements and avoid rerunning a failed gate merely for a pass.
+
+The 4×4 production allocation stays in force. Earlier 4×8 comparisons increased database connection and lock pressure and produced inconsistent listing latency. A dedicated transfer service remains a design option conditional on repeatable improvement and an end-to-end proof of fresh session and approval checks, digest verification, withdrawal and supersession controls, audit and rate limits, and leases through response closure. Keep custody private. The current design has no unrestricted static custody route or reporting cache. Phase 07C stays open while any mandatory gate is red.

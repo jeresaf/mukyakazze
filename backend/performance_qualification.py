@@ -17,7 +17,7 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from performance_diagnostics import record_request, request_evidence, sample_resources
+from performance_diagnostics import client_release, occupancy_evidence, record_request, request_evidence, sample_resources
 
 PROFILES = {'smoke': (5000, 10, 3), 'scale': (50000, 50, 2), 'capacity': (50000, 100, 1)}
 DAY = date(2027, 1, 1)
@@ -109,6 +109,7 @@ class BrowserlessClient:
             headers['Content-Type'] = 'application/json'
         connection = HTTPConnection(HOST, PORT, timeout=180)
         started = time.perf_counter()
+        released = client_release.get()
         try:
             connection.connect()
             tcp_connect_ms = (time.perf_counter() - started) * 1000
@@ -119,7 +120,7 @@ class BrowserlessClient:
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
             record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte,
-                           tcp_connect_ms=tcp_connect_ms)
+                           tcp_connect_ms=tcp_connect_ms, launch_ms=(started-released)*1000 if released is not None else None)
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     cookie = SimpleCookie(); cookie.load(value)
@@ -214,10 +215,18 @@ def seed(total, workers, report):
 def cohort(clients, operation, rounds=1):
     samples = []
     for _ in range(rounds):
-        barrier = threading.Barrier(len(clients), timeout=30)
+        released = None
+        def release():
+            nonlocal released
+            released = time.perf_counter()
+        barrier = threading.Barrier(len(clients), timeout=30, action=release)
         def run(client):
             barrier.wait()
-            return operation(client)
+            token = client_release.set(released)
+            try:
+                return operation(client)
+            finally:
+                client_release.reset(token)
         with ThreadPoolExecutor(max_workers=len(clients)) as pool:
             samples.extend(pool.map(run, clients))
     return samples
@@ -485,6 +494,8 @@ def main():
                     server.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     server.kill(); server.wait()
+                if os.getenv('PERF_OPS_OCCUPANCY') == '1':
+                    report['worker_ownership'] = occupancy_evidence(log)
     finally:
         output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)
@@ -493,10 +504,10 @@ def main():
         require(report['mixed']['correctness_passed'] and (comparison or report['mixed']['latency_targets_met']),
                 'Mixed workload qualification failed; see retained evidence')
         if os.getenv('PERF_PUBLICATION_MIXED') == '1':
-            require(report['publication_mixed']['correctness_passed'] and report['publication_mixed']['latency_targets_met'],
+            require(report['publication_mixed']['correctness_passed'] and (comparison or report['publication_mixed']['latency_targets_met']),
                     'Sustained publication workload qualification failed; see retained evidence')
         if os.getenv('PERF_PUBLICATION_ENDURANCE') == '1':
-            require(report['publication_endurance']['correctness_passed'] and report['publication_endurance']['latency_targets_met'],
+            require(report['publication_endurance']['correctness_passed'] and (comparison or report['publication_endurance']['latency_targets_met']),
                     'Publication endurance qualification failed; see retained evidence')
 
 

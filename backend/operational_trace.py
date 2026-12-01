@@ -8,6 +8,7 @@ from time import monotonic_ns, thread_time_ns, time
 from uuid import uuid4
 
 worker_wait = ContextVar('worker_wait', default=None)
+worker_observation = ContextVar('worker_observation', default=None)
 REQUEST_ID = re.compile(r'[0-9a-f]{32}\Z')
 METHOD = {'GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'}
 ROUTE = re.compile(r'/api/v1/admin/(events|reports|issues|auth|artifact-custody)(?:/|$)')

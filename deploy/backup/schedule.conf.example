@@ -1,0 +1,6 @@
+# Example only. Size and approve the cadence using measured capture, upload and restore.
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 00,06,12,18:30:00 UTC
+RandomizedDelaySec=5min
+Persistent=true

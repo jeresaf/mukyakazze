@@ -92,9 +92,28 @@ def encrypt_custody(database, recipient, path):
     env.setdefault('DJANGO_SECRET_KEY', uuid.uuid4().hex + uuid.uuid4().hex)
     env.setdefault('POSTGRES_PASSWORD', '')  # libpq can use the dedicated PGPASSFILE
     run([sys.executable, str(manage), 'artifact_custody', 'pack', str(source)], env=env, stdout=subprocess.DEVNULL)
-    with source.open('rb') as data, path.open('xb') as output:
-        run(['age','--encrypt','--recipient',recipient], stdin=data, stdout=output)
+    try:
+        with source.open('rb') as data, path.open('xb') as output:
+            run(['age','--encrypt','--recipient',recipient], stdin=data, stdout=output)
+    finally:
+        source.unlink(missing_ok=True)
     require(path.stat().st_size > 0, 'Empty encrypted backup')
+
+
+def publish_encrypted(prefix, backup_id, encrypted, work, *, uploaded=lambda: None):
+    evidence = manifest_for(backup_id, encrypted)
+    manifest, check, check_manifest = (work / name for name in ('manifest.json','readback.age','readback.json'))
+    manifest.write_text(json.dumps(evidence, sort_keys=True)+'\n', encoding='utf-8')
+    target = f'{prefix}/{backup_id}'
+    transfer(encrypted, target+'.dump.age', immutable=True)
+    uploaded()
+    transfer(target+'.dump.age', check)
+    verify_manifest(backup_id, evidence, check)
+    # Publish the completion marker after comparing the remote ciphertext.
+    transfer(manifest, target+'.json', immutable=True)
+    transfer(target+'.json', check_manifest)
+    require(check_manifest.read_bytes() == manifest.read_bytes(), 'Remote manifest mismatch')
+    return evidence
 
 
 def create_backup(prefix, database, recipient, *, encrypt=None):
@@ -103,26 +122,15 @@ def create_backup(prefix, database, recipient, *, encrypt=None):
     backup_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix='muk-encrypted-') as directory:
         root = Path(directory)
-        encrypted, manifest, check = (root / name for name in ('dump.age','manifest.json','readback.age'))
+        encrypted = root / 'dump.age'
         (encrypt or encrypt_dump)(database, recipient, encrypted)
-        evidence = manifest_for(backup_id, encrypted)
-        manifest.write_text(json.dumps(evidence, sort_keys=True)+'\n', encoding='utf-8')
-        target = f'{prefix}/{backup_id}'
-        transfer(encrypted, target+'.dump.age', immutable=True)
-        transfer(target+'.dump.age', check)
-        verify_manifest(backup_id, evidence, check)
-        # Manifest is the completion marker, published only after remote byte verification.
-        transfer(manifest, target+'.json', immutable=True)
-        check_manifest = root / 'readback.json'
-        transfer(target+'.json', check_manifest)
-        require(check_manifest.read_bytes() == manifest.read_bytes(), 'Remote manifest mismatch')
-    return evidence
+        return publish_encrypted(prefix, backup_id, encrypted, root)
 
 
-def fetch_backup(prefix, backup_id, destination):
+def fetch_backup(prefix, backup_id, destination, *, staging=None):
     require(ID.fullmatch(backup_id), 'Invalid backup ID')
     require(not destination.exists(), 'Refusing to overwrite existing destination')
-    with tempfile.TemporaryDirectory(prefix='muk-fetch-') as directory:
+    with tempfile.TemporaryDirectory(prefix='muk-fetch-', dir=staging) as directory:
         root = Path(directory)
         manifest, encrypted = root/'manifest.json', root/'dump.age'
         target = f'{prefix}/{backup_id}'

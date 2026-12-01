@@ -224,7 +224,7 @@ def age(path, fmt, now):
     return date.timestamp()
 
 
-def backup(path, restore):
+def backup(path, restore, integrity=None):
     now = datetime.now(UTC)
     values = {}
     for kind, record in (('backup', path), ('restore', restore)):
@@ -233,6 +233,17 @@ def backup(path, restore):
             values['backup_'+kind+'_valid'] = 1
         except (OSError, ValueError, TypeError, KeyError):
             values['backup_'+kind+'_valid'] = 0
+    if integrity is not None:
+        values['backup_integrity_valid'] = 0
+        try:
+            with integrity.open('rb') as handle:
+                result = json_input(handle, 4096)
+            checked = datetime.fromisoformat(result['checked_at'])
+            if checked.utcoffset() is not None and checked <= now:
+                values['backup_integrity_timestamp'] = checked.timestamp()
+                values['backup_integrity_valid'] = int(result['status'] == 'verified')
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
     return values
 
 
@@ -302,6 +313,7 @@ def main():
     p.add_argument('--ca')
     p.add_argument('--receipt', type=Path)
     p.add_argument('--restore', type=Path)
+    p.add_argument('--integrity', type=Path)
     p.add_argument('--mount', nargs=2, action='append', default=[])
     a = p.parse_args()
     now = time()
@@ -314,7 +326,7 @@ def main():
         readers = {'edge': lambda: log_metrics('edge', sys.stdin.buffer, now),
                    'backend': lambda: log_metrics('backend', sys.stdin.buffer, now), 'database': database,
                    'node': lambda: node(a.mount), 'magazine': lambda: magazine(json_input(sys.stdin.buffer)),
-                   'backup': lambda: backup(a.receipt, a.restore), 'https': lambda: https(a.host, a.port, a.ca)}
+                   'backup': lambda: backup(a.receipt, a.restore, a.integrity), 'https': lambda: https(a.host, a.port, a.ca)}
         if any(name not in STORES or not Path(path).is_absolute() for name, path in a.mount):
             raise ValueError('Invalid storage role or path')
         snapshot(a.root, a.mode, readers[a.mode](), now)

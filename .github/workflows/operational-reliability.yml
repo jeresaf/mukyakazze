@@ -36,7 +36,7 @@ jobs:
         experiment: >-
           ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.endurance60 && '["endurance60"]' ||
               (github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production') &&
-              '["control","attribution","threads8","capacity","endurance15","endurance60"]' ||
+              '["control","attribution","threads8","capacity","endurance15","endurance60","endurance60-repeat","backup-overlap"]' ||
               '["control","attribution","threads8","capacity","endurance15"]') }}
     services:
       postgres:
@@ -46,7 +46,7 @@ jobs:
           POSTGRES_USER: muk_perf_ci
           POSTGRES_PASSWORD: disposable-07c-performance-password
         ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+        options: --health-cmd "pg_isready -U muk_perf_ci -d muk_perf_ci" --health-interval 5s --health-timeout 5s --health-retries 15
     env:
       DJANGO_DEBUG: '1'
       DJANGO_SECRET_KEY: synthetic-07c-performance-key-never-used-for-service-0123456789
@@ -60,7 +60,8 @@ jobs:
       PERF_SERVER_CONFIG: ${{ matrix.experiment == 'threads8' && '4x8' || '4x4' }}
       PERF_GIN_FASTUPDATE: 'off'
       PERF_OPS_ATTRIBUTION: ${{ matrix.experiment == 'control' && '0' || '1' }}
-      PERF_OPS_COMPARISON: ${{ contains(fromJSON('["control","attribution","threads8"]'), matrix.experiment) && '1' || '0' }}
+      PERF_OPS_OCCUPANCY: ${{ (startsWith(matrix.experiment, 'endurance') || matrix.experiment == 'backup-overlap') && '1' || '0' }}
+      PERF_OPS_COMPARISON: ${{ contains(fromJSON('["control","attribution","threads8","backup-overlap"]'), matrix.experiment) && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
@@ -69,9 +70,9 @@ jobs:
       - run: python -m pip install -r backend/requirements.lock.txt
       - run: python backend/manage.py migrate --noinput
       - name: Prepare isolated renderer and private synthetic custody
-        if: startsWith(matrix.experiment, 'endurance')
+        if: startsWith(matrix.experiment, 'endurance') || matrix.experiment == 'backup-overlap'
         env:
-          DURATION: ${{ matrix.experiment == 'endurance60' && '3600' || '900' }}
+          DURATION: ${{ startsWith(matrix.experiment, 'endurance60') && '3600' || matrix.experiment == 'backup-overlap' && '120' || '900' }}
         run: |
           git archive HEAD | docker build --pull -f deploy/renderer/Dockerfile -t muk-ops-renderer -
           work=$(mktemp -d "$RUNNER_TEMP/operations-performance.XXXXXXXX")
@@ -86,6 +87,16 @@ jobs:
             echo "PERF_PUBLICATION_SCRATCH=$work/scratch"
             echo "PYTHONPATH=$PWD/backend:$PWD/backend/tests"
           } >> "$GITHUB_ENV"
+      - name: Enable real PostgreSQL snapshot capture in the exploratory lane
+        if: matrix.experiment == 'backup-overlap'
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/muk-07cr-pg.XXXXXXXX")
+          printf '#!/bin/bash\nexec docker exec -i -e PGDATABASE -e PGUSER %s pg_dump "$@"\n' "$PG_CONTAINER" > "$root/pg_dump"
+          chmod 700 "$root/pg_dump"
+          echo "$root" >> "$GITHUB_PATH"
+          echo 'PERF_DR_BACKUP=1' >> "$GITHUB_ENV"
       - working-directory: backend
         run: python performance_qualification.py
       - if: always()

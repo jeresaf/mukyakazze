@@ -1,0 +1,72 @@
+name: Phase 07D disaster recovery qualification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  immutable-offsite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    services:
+      source:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env: {POSTGRES_DB: muk_07d_source, POSTGRES_USER: fixture_owner, POSTGRES_PASSWORD: disposable-07d-source}
+        options: --health-cmd "pg_isready -U fixture_owner -d muk_07d_source" --health-interval 3s --health-timeout 3s --health-retries 20
+      recovery:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env: {POSTGRES_DB: muk_07d_recovery, POSTGRES_USER: fixture_recovery, POSTGRES_PASSWORD: disposable-07d-target}
+        options: --health-cmd "pg_isready -U fixture_recovery -d muk_07d_recovery" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 -m unittest discover -s deploy/recovery -p 'test_*.py' -v
+      - run: sudo apt-get update -qq && sudo apt-get install -y age rclone
+      - name: Exercise interrupted transport, locked versions, key rotation and source host loss
+        env:
+          MUK_DR_SOURCE: ${{ job.services.source.id }}
+          MUK_DR_TARGET: ${{ job.services.recovery.id }}
+        run: bash deploy/recovery/rehearse-offsite.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase07d-offsite-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/muk-07d-storage.json
+          if-no-files-found: warn
+          retention-days: 30
+  paired-performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env: {POSTGRES_DB: muk_perf_ci, POSTGRES_USER: muk_perf_ci, POSTGRES_PASSWORD: disposable-07cr-paired}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U muk_perf_ci -d muk_perf_ci" --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: synthetic-07cr-matched-runner-key-test-only-012345678901234567890
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1'
+      POSTGRES_DB: muk_perf_ci
+      POSTGRES_USER: muk_perf_ci
+      POSTGRES_PASSWORD: disposable-07cr-paired
+      POSTGRES_HOST: '127.0.0.1'
+      PERF_DISPOSABLE_DATABASE: muk_perf_ci
+      PERF_PROFILE: scale
+      PERF_SERVER_CONFIG: 4x4
+      PERF_GIN_FASTUPDATE: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r backend/requirements.lock.txt
+      - name: Compare equivalent allocations on one runner
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash deploy/recovery/pair-performance.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase07cr-paired-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/muk-07cr-pair/
+          if-no-files-found: warn
+          retention-days: 30

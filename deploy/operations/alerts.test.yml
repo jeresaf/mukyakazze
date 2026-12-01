@@ -91,3 +91,12 @@ tests:
         eval_time: 6m
         exp_alerts:
           - exp_labels: {severity: warning}
+  - interval: 15s
+    input_series:
+      - series: 'muk_backup_integrity_valid'
+        values: '0+0x24'
+    alert_rule_test:
+      - alertname: backup_integrity
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}

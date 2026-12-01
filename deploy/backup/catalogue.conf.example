@@ -1,0 +1,11 @@
+# Install as an operator-selected drop-in after qualifying the mounted staging.
+[Service]
+ExecStart=
+ExecStart=/opt/mukyakazze/.venv/bin/python /opt/mukyakazze/deploy/recovery/catalogue.py capture --root /var/lib/mukyakazze-catalogue --staging /srv/muk/backup/staging --profile ${MUK_BACKUP_PROFILE} --release /etc/mukyakazze/backup-release.json
+StateDirectory=mukyakazze-catalogue
+StateDirectoryMode=0700
+ReadWritePaths=/srv/muk/backup/staging
+# Activate these only for the private-preview profile with restricted readers.
+# Environment=MUK_RENDER_ARTIFACT_ROOT=/run/muk-render-custody
+# ReadOnlyPaths=/run/muk-render-custody
+# SupplementaryGroups=muk-artifact-reader
