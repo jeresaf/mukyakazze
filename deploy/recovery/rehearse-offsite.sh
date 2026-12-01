@@ -95,14 +95,28 @@ EOF
 done
 chmod 700 "$work/bin/"*
 export PATH="$work/bin:$PATH" PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=muk_07d_source PGUSER=fixture_owner
+export DJANGO_DEBUG=1 DJANGO_SECRET_KEY=synthetic-07d-admin-restore-secret-fixture-only-012345678901
+export POSTGRES_HOST="$PGHOST" POSTGRES_PORT="$PGPORT" POSTGRES_DB="$PGDATABASE" POSTGRES_USER="$PGUSER"
+export POSTGRES_PASSWORD=disposable-07d-source
+python backend/manage.py migrate --noinput >/dev/null
+python backend/manage.py shell -c '
+from datetime import timedelta
+from accounts.models import User, AccountRecovery, AccountSecurity
+from django.contrib.sessions.backends.db import SessionStore
+from django.utils import timezone
+u=User.objects.create_user("recovery-fixture@example.test", "synthetic-fixture-password-only")
+AccountSecurity.objects.create(user=u, factor=b"synthetic archived factor", recovery_digests=["fixture"])
+AccountRecovery.objects.create(user=u, version=u.session_version, claimant_digest="a"*64, status="PENDING",
+    expires_at=timezone.now()+timedelta(minutes=10))
+SessionStore().create()
+' >/dev/null
 psql -Xw -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE django_migrations (app text, name text);
-INSERT INTO django_migrations VALUES ('fixture','0001');
 CREATE TABLE retained_records (id integer PRIMARY KEY, value text);
 INSERT INTO retained_records VALUES (1,'synthetic backup record');
 CREATE ROLE fixture_backup LOGIN NOINHERIT;
 GRANT USAGE ON SCHEMA public TO fixture_backup;
-GRANT SELECT ON django_migrations, retained_records TO fixture_backup;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_backup;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO fixture_backup;
 SQL
 export PGUSER=fixture_backup
 readonly=$(psql -XAtw -c "SELECT NOT has_table_privilege(current_user,'retained_records','UPDATE')")
@@ -174,12 +188,33 @@ if age -d -i "$work/recovery/old.key" "$work/recovery/$new_id.age" >/dev/null 2>
 age -d -i "$work/recovery/new.key" "$work/recovery/$new_id.age" >/dev/null
 head -c 200 "$work/recovery/$id.age" > "$work/recovery/truncated.age"
 if age -d -i "$work/recovery/old.key" "$work/recovery/truncated.age" >/dev/null 2>&1; then exit 1; fi
-export PGPORT=5433 PGDATABASE=muk_07d_recovery PGUSER=fixture_recovery
+export PGPORT=5433 PGDATABASE=muk_recovery_admin_fixture PGUSER=fixture_recovery
 age -d -i "$work/recovery/old.key" "$work/recovery/$id.age" | pg_restore -w --exit-on-error --single-transaction --no-owner --no-privileges -d "$PGDATABASE"
 test "$(psql -XAtw -c 'SELECT count(*) FROM retained_records WHERE id=1')" = 1
 expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["migrations_sha256"])' "$record")
 actual=$(psql -XAtw -c 'SELECT app, name FROM django_migrations ORDER BY app COLLATE "C", name COLLATE "C"' | sha256sum)
 test "$expected" = "${actual%% *}"
+export POSTGRES_PORT="$PGPORT" POSTGRES_DB="$PGDATABASE" POSTGRES_USER="$PGUSER"
+export POSTGRES_PASSWORD=disposable-07d-target MUK_ADMIN_RESTORE=isolated
+archive_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ciphertext"]["sha256"])' "$record")
+python backend/manage.py migrate --check
+for _ in 1 2; do
+    python backend/manage.py quarantine_admin_restore --migration-sha256 "$expected" --archive-sha256 "$archive_sha"
+done
+python backend/manage.py shell -c '
+from accounts.models import AccountRecovery, AccountSecurity, AuditEvent
+from django.contrib.sessions.models import Session
+state=AccountSecurity.objects.get()
+assert not Session.objects.exists() and state.restore_pending and not state.recovery_digests
+assert bytes(state.factor) == b"synthetic archived factor"
+assert AccountRecovery.objects.get().status == "CLOSED"
+assert AuditEvent.objects.filter(action="admin_restore_quarantined").count() == 1
+' >/dev/null
+psql -Xw -v ON_ERROR_STOP=1 -c 'CREATE ROLE fixture_restored_login LOGIN' >/dev/null
+psql -Xw -v ON_ERROR_STOP=1 -v database_name="$PGDATABASE" -v runtime_role=fixture_restored_login \
+    < deploy/production/runtime-grants.sql >/dev/null
+restricted=$(psql -XAtw -c "SELECT has_table_privilege('fixture_restored_login','accounts_user','SELECT') AND NOT has_table_privilege('fixture_restored_login','accounts_user','DELETE')")
+test "$restricted" = t
 python3 - "$out" "$record" "$started" "$restore_start" <<'PY'
 import json, os, pathlib, sys, time
 out, record, start, restore = sys.argv[1:]
@@ -188,7 +223,8 @@ report=dict(status='passed', source_commit=os.environ['GITHUB_SHA'], capture_sec
             transfer_seconds=row['transfer_seconds'], isolated_recovery_seconds=int(time.time())-int(restore),
             rehearsal_seconds=int(time.time())-int(start), immutable_versions=True, independently_verified=True,
             interrupted_transport_resumed=True, conflicting_marker_rejected=True, observer_role_separation=True,
-            admin_host_loss=True, migration_state_verified=True, new_and_archived_key_verified=True,
+            admin_host_loss=True, migration_state_verified=True, admin_auth_quarantined=True, restored_acl_verified=True,
+            new_and_archived_key_verified=True,
             wrong_unavailable_revoked_and_truncated_rejected=True)
 pathlib.Path(out).write_text(json.dumps(report,indent=2)+'\n')
 print(json.dumps(report))

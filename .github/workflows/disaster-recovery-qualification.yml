@@ -10,15 +10,20 @@ jobs:
       source:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env: {POSTGRES_DB: muk_07d_source, POSTGRES_USER: fixture_owner, POSTGRES_PASSWORD: disposable-07d-source}
+        ports: ['5432:5432']
         options: --health-cmd "pg_isready -U fixture_owner -d muk_07d_source" --health-interval 3s --health-timeout 3s --health-retries 20
       recovery:
         image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
-        env: {POSTGRES_DB: muk_07d_recovery, POSTGRES_USER: fixture_recovery, POSTGRES_PASSWORD: disposable-07d-target}
-        options: --health-cmd "pg_isready -U fixture_recovery -d muk_07d_recovery" --health-interval 3s --health-timeout 3s --health-retries 20
+        env: {POSTGRES_DB: muk_recovery_admin_fixture, POSTGRES_USER: fixture_recovery, POSTGRES_PASSWORD: disposable-07d-target}
+        ports: ['5433:5432']
+        options: --health-cmd "pg_isready -U fixture_recovery -d muk_recovery_admin_fixture" --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - run: python3 -m unittest discover -s deploy/recovery -p 'test_*.py' -v
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r backend/requirements.lock.txt
       - run: sudo apt-get update -qq && sudo apt-get install -y age rclone
       - name: Exercise interrupted transport, locked versions, key rotation and source host loss
         env:

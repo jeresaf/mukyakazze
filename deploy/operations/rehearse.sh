@@ -38,8 +38,15 @@ for _ in $(seq 1 30); do
 done
 if [[ $ready == 0 ]]; then echo 'Loopback Grafana readiness failed.' >&2; "${compose[@]}" ps; exit 1; fi
 test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:33001/api/search)" = 401
-curl --fail --silent --user "admin:$(cat "$MUK_GRAFANA_PASSWORD_FILE")" \
-  http://127.0.0.1:33001/api/dashboards/uid/muk-ops | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["dashboard"]["panels"]) >= 15'
+# Grafana's HTTP health can answer before the dashboard file is provisioned.
+ready=0
+for _ in $(seq 1 30); do
+  if curl --max-time 3 --fail --silent --user "admin:$(cat "$MUK_GRAFANA_PASSWORD_FILE")" \
+      http://127.0.0.1:33001/api/dashboards/uid/muk-ops -o "$root/dashboard.json"; then ready=1; break; fi
+  sleep 2
+done
+if [[ $ready == 0 ]]; then echo 'Authenticated Grafana dashboard provisioning did not finish.' >&2; exit 1; fi
+python3 -c 'import json,sys; assert len(json.load(open(sys.argv[1]))["dashboard"]["panels"]) >= 15' "$root/dashboard.json"
 now=$(date +%s)
 seed() {
   local fail=$1 current=$(date +%s)
