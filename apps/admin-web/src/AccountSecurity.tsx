@@ -1,5 +1,6 @@
-import {useState, type FormEvent, type ReactNode} from 'react';
+import {useEffect, useId, useRef, useState, type FormEvent, type ReactNode} from 'react';
 import {api, type Audit, type Session} from './api';
+import {LoadingStatus} from './WorkspaceControls';
 
 type Setup = {setup_key: string; account: string};
 type FactorResult = {recovery_codes: string[]};
@@ -11,11 +12,14 @@ function PasswordField({name = 'password', label = 'Password', fresh = false}) {
 }
 
 function CodeField({recovery = false}: {recovery?: boolean}) {
-  return <label>{recovery ? 'Recovery code' : 'Authenticator code'}
+  const instructions = useId();
+  return <div><label>{recovery ? 'Recovery code' : 'Authenticator code'}
     <input name="code" autoComplete={recovery ? 'off' : 'one-time-code'} inputMode={recovery ? 'text' : 'numeric'}
       autoCapitalize="none" spellCheck={false} pattern={recovery ? '[0-9a-f]{24}' : '[0-9]{6}'}
-      maxLength={recovery ? 24 : 6} required />
-  </label>;
+      maxLength={recovery ? 24 : 6} aria-describedby={instructions} required />
+  </label><p id={instructions} className="muted">
+    {recovery ? 'Enter an unused 24-character recovery code.' : 'Enter the current six-digit code from your authenticator.'}
+  </p></div>;
 }
 
 function ErrorMessage({error}: {error: string}) {
@@ -30,6 +34,7 @@ function SecurityForm({title, button, children, onSubmit}: {
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const errorId = useId();
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -45,11 +50,12 @@ function SecurityForm({title, button, children, onSubmit}: {
       setBusy(false);
     }
   }
-  return <form className="space-y-4" onSubmit={submit}>
+  return <form className="space-y-4" aria-describedby={error ? errorId : undefined} onSubmit={submit}>
     {title && <h2>{title}</h2>}
     {children}
-    <ErrorMessage error={error} />
-    <button className="primary" disabled={busy}>{busy ? 'Working…' : button}</button>
+    {error && <p id={errorId} className="error" role="alert">{error}</p>}
+    {busy && <LoadingStatus>Checking your request…</LoadingStatus>}
+    <button className="primary" disabled={busy}>{button}</button>
   </form>;
 }
 
@@ -77,9 +83,13 @@ export function SignIn({session, refresh, complete}: {
   session: Session; refresh: () => Promise<void>; complete: (codes: string[]) => void;
 }) {
   const stage = session.security.stage;
+  const heading = useRef<HTMLHeadingElement>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [recover, setRecover] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => {
+    if (stage) heading.current?.focus();
+  }, [stage]);
   async function restart() {
     setError('');
     try {
@@ -92,7 +102,7 @@ export function SignIn({session, refresh, complete}: {
     }
   }
   return <section className="panel w-full max-w-md space-y-5">
-    <h1>{stage ? 'Account verification' : 'Welcome back'}</h1>
+    <h1 ref={heading} tabIndex={-1}>{stage ? 'Account verification' : 'Welcome back'}</h1>
     {!stage && <SecurityForm key="password" button="Sign in" onSubmit={async body => {
       await api('auth/login/', 'POST', body);
       await refresh();
@@ -107,6 +117,7 @@ export function SignIn({session, refresh, complete}: {
         setRecover(false);
         await refresh();
       }}>
+      <p className="muted">If verification has expired, return to sign in and start again.</p>
       <CodeField recovery={recover} />
       <button type="button" onClick={() => setRecover(!recover)}>
         {recover ? 'Use an authenticator code' : 'Use a recovery code'}

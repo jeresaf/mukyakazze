@@ -23,7 +23,7 @@ Create a private directory on an approved release workstation with `release.json
 | offsite_backup_and_independent_restore | Actual storage provider retention/immutability, monitored schedule, key custody, independent-host restore and measured owner-approved RPO/RTO |
 | tls_renewal_and_network_policy | Actual certificate chain and renewal rehearsal, DNS, firewall/VPN, trusted proxy and network isolation |
 | privileged_mfa_and_account_recovery | Approved and qualified MFA for privileged access, enrollment, recovery, revocation and break-glass procedures |
-| accessibility_and_staff_uat | Staff sign-off, complete multi-role workflows, keyboard and screen-reader testing, contrast and responsive WCAG 2.2 AA review |
+| accessibility_and_staff_uat | Exact-commit browser, keyboard, reflow and axe results, with separate named staff sign-off, manual screen-reader testing, contrast and a responsive WCAG 2.2 AA review. [Phase 07E acceptance evidence](PHASE_07E_ACCESSIBILITY_AND_STAFF_ACCEPTANCE.md) |
 | privacy_retention_and_media_rights | Approved lawful data processing, retention and media usage rules |
 | operations_monitoring_and_incident_response | Named owners, alert delivery, health monitoring, redacted logs, incident and rollback runbooks |
 

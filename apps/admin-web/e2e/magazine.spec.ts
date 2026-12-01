@@ -152,7 +152,7 @@ test('magazine publication requests evidence, records an allowlist release and v
  await expect(render).toBeDisabled();
  fixture.approve();await page.getByRole('button',{name:'Check current approval'}).click();
  await render.click();
- await expect(panel.getByText(/Candidate render.*queued/)).toBeVisible();
+ await expect(panel.getByText(/Candidate render.*Queued/)).toBeVisible();
  jobState='SUCCEEDED';
  await panel.getByRole('button',{name:'Refresh publication renders'}).click();
  await panel.getByRole('button',{name:'Show publication versions'}).click();
@@ -239,7 +239,7 @@ test('render request polls through completion and verifies private PDF, PNG and 
  fixture.render('RUNNING');
  await expect(jobs.getByText('Rendering',{exact:true})).toBeVisible({timeout:9000});
  fixture.render('SUCCEEDED');
- await expect(jobs.getByText('Ready',{exact:true})).toBeVisible({timeout:9000});
+ await expect(jobs.getByText('Rendered',{exact:true})).toBeVisible({timeout:9000});
  for(const [name,file] of Object.entries(renderFiles)){
   const pending=page.waitForEvent('download');
   await jobs.getByRole('button',{name:`Download ${name}`,exact:true}).click();

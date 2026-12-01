@@ -2,11 +2,13 @@ import {expect,test,type Browser,type Page,type APIResponse} from '@playwright/t
 import {createHash,createHmac,randomUUID} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import AxeBuilder from '@axe-core/playwright';
 
 const base='/api/v1/admin/';
 const reason='Synthetic Phase 06G acceptance';
 const receiptPath='/api/v1/magazine-receipts/';
 const root=process.env.MUK_06G_FIXTURES!;
+const securityScans: unknown[] = [];
 type Row = {id:string;version:number};
 type Review = {state:string;version:number;fingerprint:string;decision_id:string|null;ready:boolean};
 
@@ -22,6 +24,16 @@ function authenticatorCode(seed:string,step:number){
   counter.writeBigUInt64BE(BigInt(step));
   const mac=createHmac('sha1',key).update(counter).digest();
   return String((mac.readUInt32BE(mac[19]&15)&0x7fffffff)%1_000_000).padStart(6,'0');
+}
+
+async function scanAuthentication(page: Page, state: string) {
+  const result = await new AxeBuilder({page}).analyze();
+  const findings = result.violations.map(rule => ({
+    id: rule.id, impact: rule.impact, targets: rule.nodes.map(node => node.target),
+  }));
+  securityScans.push({state, checksPassed: result.passes.length, review: result.incomplete.map(rule => rule.id), findings});
+  await writeFile(join(root, 'accessibility.json'), JSON.stringify(securityScans));
+  expect(findings, state).toEqual([]);
 }
 
 async function actor(browser:Browser,role:string,authorization?:string){
@@ -41,6 +53,8 @@ async function actor(browser:Browser,role:string,authorization?:string){
   await page.goto('/');
   await passwordSignIn();
   if(authorization){
+    await expect(page.getByLabel('Enrollment authorization')).toBeVisible();
+    if(role==='approver')await scanAuthentication(page, 'Authenticator enrollment');
     await page.getByLabel('Enrollment authorization').fill(authorization);
     await page.getByRole('button',{name:'Set up authenticator',exact:true}).click();
     seed=(await page.getByLabel('Authenticator setup key').textContent())!.trim();
@@ -55,6 +69,7 @@ async function actor(browser:Browser,role:string,authorization?:string){
     await page.getByRole('button',{name:'Sign out',exact:true}).click();
     await passwordSignIn();
     await expect(page.getByRole('button',{name:'Verify and sign in',exact:true})).toBeVisible();
+    await scanAuthentication(page, 'Authenticator challenge');
     expect((await page.request.get(base+'issues/')).status()).toBe(403);
     await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
     await page.getByRole('button',{name:'Verify and sign in',exact:true}).click();
@@ -68,6 +83,10 @@ async function actor(browser:Browser,role:string,authorization?:string){
     stepUp:async()=>{
       if((await session()).security.step_up)return;
       await nav(page,'Account security').click();
+      if(role==='approver'){
+        await expect(page.getByRole('heading',{name:'Account security',exact:true})).toBeVisible();
+        await scanAuthentication(page, 'Sensitive-action verification');
+      }
       await page.getByLabel('Password',{exact:true}).fill(password);
       await page.getByLabel('Authenticator code',{exact:true}).fill(freshCode());
       await page.getByRole('button',{name:'Verify',exact:true}).click();
@@ -198,7 +217,7 @@ test('committed workbook to corrected, independently released magazine through i
     expect(job.issue_version).toBe(binding.expected_version);
     await panel.getByRole('button',{name:'Refresh publication renders'}).click();
     const row=panel.locator('[data-render-job="'+job.id+'"]');
-    await expect(row.getByText(new RegExp('Candidate render.*Revision '+binding.expected_version+' .*succeeded'))).toBeVisible();
+    await expect(row.getByText(new RegExp('Candidate render.*Revision '+binding.expected_version+' .*Rendered'))).toBeVisible();
     if(pass){
       const prior=panel.locator('[data-render-job="'+editions[0].job+'"]');
       await expect(prior.getByRole('button',{name:'Select render for publication'})).toHaveCount(0);

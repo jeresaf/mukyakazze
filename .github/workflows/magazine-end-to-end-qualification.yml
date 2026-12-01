@@ -34,6 +34,7 @@ jobs:
             ${{ runner.temp }}/muk-06g/evidence/acceptance.json
             ${{ runner.temp }}/muk-06g/evidence/visual.json
             ${{ runner.temp }}/muk-06g/evidence/recovery.json
+            ${{ runner.temp }}/muk-06g/evidence/accessibility.json
             ${{ runner.temp }}/muk-06g/evidence/reference-*.png
           retention-days: 30
           if-no-files-found: warn

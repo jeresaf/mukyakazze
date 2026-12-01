@@ -1,8 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import {api,renderArtifactDownload,type MagazineBinding,type Page,type RenderArtifact,type RenderJob} from './api';
+import {LoadingStatus} from './WorkspaceControls';
 
-const labels:Record<RenderJob['state'],string>={
-  QUEUED:'Queued',RUNNING:'Rendering',SUCCEEDED:'Ready',FAILED:'Failed',EXPIRED:'Expired',
+export const renderStatus:Record<RenderJob['state'],string>={
+  QUEUED:'Queued',RUNNING:'Rendering',SUCCEEDED:'Rendered',FAILED:'Failed',EXPIRED:'Expired',
 };
 
 type Props={
@@ -13,6 +14,8 @@ type Props={
 
 export function MagazineRenderJobs({path,binding,busy,task,saveFile}:Props){
   const [history,setHistory]=useState<Page<RenderJob>|null>(null);
+  const [loading,setLoading]=useState(true);
+  const [historyError,setHistoryError]=useState(false);
   const [page,setPage]=useState(1),[refresh,setRefresh]=useState(0);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
   const request=useRef<{revision:string;id:string}|null>(null);
@@ -20,14 +23,19 @@ export function MagazineRenderJobs({path,binding,busy,task,saveFile}:Props){
   useEffect(()=>{
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;
+    setLoading(true);
+    setHistoryError(false);
     async function readHistory(){
       try{
         const result=await api<Page<RenderJob>>(`${path}?page=${page}`,'GET',undefined,controller.signal);
         if(controller.signal.aborted)return;
         setHistory(result);
+        setHistoryError(false);
         if(result.results.some(job=>job.state==='QUEUED'||job.state==='RUNNING'))timer=setTimeout(()=>void readHistory(),3000);
       }catch{
-        if(!controller.signal.aborted)setHistory(null);
+        if(!controller.signal.aborted){setHistory(null);setHistoryError(true);}
+      }finally{
+        if(!controller.signal.aborted)setLoading(false);
       }
     }
     void readHistory();
@@ -70,12 +78,13 @@ export function MagazineRenderJobs({path,binding,busy,task,saveFile}:Props){
     </div>
     {error&&<p role="alert" className="error">{error}</p>}
     {notice&&<p role="status">{notice}</p>}
-    {!history&&<p className="muted">Job history is unavailable. Refresh to retry.</p>}
+    {loading&&<LoadingStatus>Loading render history…</LoadingStatus>}
+    {historyError&&<p role="alert" className="error">Job history is unavailable. Refresh to retry.</p>}
     {history?.results.length===0&&<p className="muted">No rendering jobs for this issue.</p>}
     {history?.results.map(job=>{
       const current=binding?.expected_version===job.issue_version&&binding.decision_id===job.decision_id&&binding.fingerprint===job.fingerprint;
       return <article key={job.id} className="space-y-2 border-b pb-2">
-        <p><strong>{labels[job.state]}</strong> · Revision {job.issue_version} · <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time></p>
+        <p role="status"><strong>{renderStatus[job.state]}</strong> · Revision {job.issue_version} · <time dateTime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time></p>
         {job.failure_message&&<p>{job.failure_message}</p>}
         {job.custody&&<p>{job.custody.state==='AVAILABLE'?(job.custody.expired?'Downloads expired':'Files retained'):job.custody.state.replaceAll('_',' ').toLowerCase()}
           {job.custody.expires_at&&<> · Expiry <time dateTime={job.custody.expires_at}>{new Date(job.custody.expires_at).toLocaleString()}</time></>}

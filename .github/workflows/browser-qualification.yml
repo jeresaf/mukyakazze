@@ -35,7 +35,7 @@ jobs:
                   'MUK_MAGAZINE_SIMULATION=1',
                   f'DJANGO_SECRET_KEY={secret_key}',
                   'DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend',
-                  'POSTGRES_DB=mukyakazze',
+                  'POSTGRES_DB=muk_phase07e',
                   'POSTGRES_USER=mukyakazze',
                   f'POSTGRES_PASSWORD={db_password}',
                   'POSTGRES_HOST=db',
@@ -72,6 +72,27 @@ jobs:
       - name: Run admin browser suite
         working-directory: apps/admin-web
         run: npm run test:e2e -- --reporter=list
+      - name: Provision Phase 07E staff and catalog fixtures
+        run: |
+          export DJANGO_SUPERUSER_PASSWORD="$E2E_PASSWORD"
+          docker compose exec -T -e DJANGO_SUPERUSER_PASSWORD -e MUK_07E_FIXTURE=1 backend \
+            python manage.py shell < scripts/provision-staff-qualification.py
+          mkdir -p apps/admin-web/test-results/phase07e-fixtures
+          docker compose cp backend:/tmp/phase07e-workbooks/. apps/admin-web/test-results/phase07e-fixtures
+      - name: Install Firefox and WebKit for Phase 07E
+        working-directory: apps/admin-web
+        run: npx playwright install --with-deps firefox webkit
+      - name: Qualify accessibility, responsive layout and staff collection
+        working-directory: apps/admin-web
+        run: npx playwright test --config staff.config.ts
+      - name: Retain Phase 07E browser and axe results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-07e-browser-evidence-${{ github.run_attempt }}
+          path: apps/admin-web/test-results/phase07e-results.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Show container status on failure
         if: failure()
         run: docker compose ps -a

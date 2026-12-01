@@ -1,5 +1,7 @@
 import {createContext,useContext,useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,magazineReceipts,receiptDownload,type MagazineBinding,type Page,type Receipt,type RenderArtifact,type RenderJob} from './api';
+import {renderStatus} from './MagazineRenderJobs';
+import {LoadingStatus} from './WorkspaceControls';
 
 export const PublicationPermissions=createContext({prepare_magazine:false,authorize_magazine:false,release_magazine:false,distribute_magazine:false});
 type Edition={id:string;issue_id:string;issue_number:number;issue_version:number;state:'PREPARED'|'REQUESTED'|'AUTHORIZED'|'RELEASED'|'WITHDRAWN'|'SUPERSEDED';supersedes_id:string|null;quarantined:boolean;manifest_sha256:string};
@@ -16,7 +18,7 @@ const url=(edition:Edition)=>`issues/${edition.issue_id}/publications/${edition.
 
 function Paging<T>({data,page,load,busy}:{data:Page<T>|null;page:number;load:(page:number)=>void;busy:boolean}){
   if(!data?.previous&&!data?.next)return null;
-  return <div className="flex gap-2"><button type="button" disabled={busy||!data.previous} onClick={()=>load(page-1)}>Previous page</button>
+  return <div className="flex flex-wrap gap-2"><button type="button" disabled={busy||!data.previous} onClick={()=>load(page-1)}>Previous page</button>
     <button type="button" disabled={busy||!data.next} onClick={()=>load(page+1)}>Next page</button></div>;
 }
 
@@ -94,15 +96,16 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
     });
   }
   return <section className="space-y-4 border-t pt-4" aria-label="Magazine publication">
-    <h2>{issuePath?'Magazine publication':'Magazine publications'}</h2>
+    {issuePath?<h2>Magazine publication</h2>:<h1>Magazine publications</h1>}
     <div className="flex flex-wrap gap-2">
       <button ref={versionButton} disabled={disabled||busy} onClick={()=>work(signal=>loadVersions(1,signal))}>Show publication versions</button>
       {issuePath&&permissions.prepare_magazine&&<><button disabled={disabled||busy||!binding} onClick={render}>Render publication candidate</button>
         <button disabled={disabled||busy} onClick={()=>work(signal=>loadJobs(1,signal))}>Refresh publication renders</button></>}
     </div>
+    {busy&&<LoadingStatus>Checking publication records…</LoadingStatus>}
     {error&&<p className="error" role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {versions&&!versions.simulation_enabled&&<p>Simulated release and recipient delivery are disabled in this environment.</p>}
-    {jobs?.results.map(job=><div key={job.id} data-render-job={job.id} className="flex flex-wrap items-center gap-2"><span>Candidate render · Revision {job.issue_version} · {job.state.toLowerCase()}</span>
+    {jobs?.results.map(job=><div key={job.id} data-render-job={job.id} className="flex flex-wrap items-center gap-2"><p role="status">Candidate render · Revision {job.issue_version} · {renderStatus[job.state]}</p>
       {job.failure_message&&<span>{job.failure_message}</span>}
       {job.state==='SUCCEEDED'&&job.issue_version===binding?.expected_version&&job.decision_id===binding.decision_id&&
         job.custody?.state==='AVAILABLE'&&!job.custody.expired&&<button disabled={disabled||busy} onClick={()=>start('prepare',job.custody?.version_id)}>Select render for publication</button>}</div>)}
@@ -116,7 +119,9 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
       <p><strong>{states[selected.state]}</strong>{selected.quarantined&&' · Recovery reconciliation required'}{selected.supersedes_id&&' · Correction'}</p>
       <p className="break-all">Manifest SHA-256 <code>{selected.manifest_sha256}</code></p>
       <button disabled={disabled||busy} onClick={()=>work(async signal=>{setReadiness(null);setReadiness(await api<Readiness>(url(selected)+'readiness/','GET',undefined,signal));})}>Check publication readiness</button>
-      {readiness&&<div role="status"><p>Current approval, custody integrity and fixed-page fit verified.</p>
+      {readiness&&<div role="status"><p>{readiness.current_approval&&readiness.artifact_integrity&&readiness.fixed_page_fit
+        ? 'Current approval, custody integrity and fixed-page fit verified.'
+        : 'Publication readiness requires current approval, verified custody and fixed-page fit.'}</p>
         <p>Audience is limited to named accounts.</p><ul className="list-disc pl-5">
           {Object.entries(evidenceLabels).slice(0,4).map(([field,label])=><li key={field} className="break-words">{label} · {readiness.evidence_references[field]||'Pending'}</li>)}</ul></div>}
       {!!decisions.length&&<ol className="space-y-2" aria-label="Publication decisions">{decisions.map(item=><li key={item.id} className="break-words">
@@ -126,14 +131,14 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
         {permissions.prepare_magazine&&selected.state==='PREPARED'&&<button disabled={disabled||busy} onClick={()=>start('request')}>{actions.request}</button>}
         {permissions.authorize_magazine&&selected.state==='REQUESTED'&&<button disabled={disabled||busy} onClick={()=>start('authorize')}>{actions.authorize}</button>}
         {permissions.release_magazine&&selected.state==='AUTHORIZED'&&versions?.simulation_enabled&&<button disabled={disabled||busy} onClick={()=>start('release')}>{actions.release}</button>}
-        {permissions.release_magazine&&['PREPARED','REQUESTED','AUTHORIZED','RELEASED'].includes(selected.state)&&<button disabled={disabled||busy} onClick={()=>start('withdraw')}>{actions.withdraw}</button>}
+        {permissions.release_magazine&&['PREPARED','REQUESTED','AUTHORIZED','RELEASED'].includes(selected.state)&&<button className="danger" disabled={disabled||busy} onClick={()=>start('withdraw')}>{actions.withdraw}</button>}
         {permissions.authorize_magazine&&selected.state==='RELEASED'&&selected.quarantined&&<button disabled={disabled||busy} onClick={()=>start('reconcile')}>{actions.reconcile}</button>}
         {permissions.distribute_magazine&&<><button disabled={disabled||busy} onClick={()=>work(signal=>recipients(selected,1,signal))}>Show recipients</button>
           <button disabled={disabled||busy} onClick={()=>work(signal=>deliveries(selected,1,signal))}>Show distribution history</button>
           {selected.state==='RELEASED'&&!selected.quarantined&&versions?.simulation_enabled&&<button disabled={disabled||busy} onClick={()=>start('grant')}>{actions.grant}</button>}</>}
       </div>
       {grants?.results.map(grant=><p key={grant.id} className="break-all">Account {grant.recipient_id} · {grant.revoked_at?'Revoked':`Expires ${new Date(grant.expires_at).toLocaleString()}`}
-        {!grant.revoked_at&&<button className="ml-2" disabled={disabled||busy} onClick={()=>start('revoke',grant.recipient_id)}>Revoke access</button>}</p>)}
+        {!grant.revoked_at&&<button className="ml-2 danger" disabled={disabled||busy} onClick={()=>start('revoke',grant.recipient_id)}>Revoke access</button>}</p>)}
       <Paging data={grants} page={grantPage} busy={disabled||busy} load={target=>work(signal=>recipients(selected,target,signal))}/>
       {history?.results.map(item=><p key={item.id}>{item.action} · {new Date(item.created_at).toLocaleString()}</p>)}
       <Paging data={history} page={historyPage} busy={disabled||busy} load={target=>work(signal=>deliveries(selected,target,signal))}/>
@@ -144,21 +149,23 @@ export function PublicationWorkspace({issuePath,binding,disabled=false}:{issuePa
       {pending.operation==='authorize'&&<p>Confirm you independently reviewed the media rights, privacy, distribution scope and release evidence.</p>}
       {pending.operation==='release'&&<p>This enables simulated delivery to explicitly granted accounts. A correction supersedes its preceding released edition.</p>}
       {pending.operation==='withdraw'&&<p>New downloads will stop. Copies already downloaded remain with recipients.</p>}
+      {pending.operation==='revoke'&&<p>This account will lose access to new downloads for this edition.</p>}
       {pending.operation==='request'&&Object.entries(evidenceLabels).slice(0,4).map(([field,label])=><label key={field}>{label}<input name={field} minLength={3} maxLength={300} required/></label>)}
       {pending.operation==='reconcile'&&<label>{evidenceLabels.reconciliation}<input name="reconciliation" minLength={3} maxLength={300} required/></label>}
       {pending.operation==='grant'&&<><label>Authorized recipient account UUID<input name="account" minLength={36} maxLength={36} required/></label><label>Access days<input name="days" type="number" min={1} max={30} defaultValue={7} required/></label></>}
       <label>Reason<textarea name="reason" minLength={3} maxLength={500} required/></label>
-      <div className="flex gap-2"><button type="submit" disabled={disabled||busy}>Confirm publication operation</button><button type="button" disabled={busy} onClick={()=>setPending(null)}>Cancel</button></div>
+      <div className="flex flex-wrap gap-2"><button type="submit" className={['withdraw','revoke'].includes(pending.operation)?'danger':'primary'} disabled={disabled||busy}>Confirm publication operation</button><button type="button" disabled={busy} onClick={()=>setPending(null)}>Cancel</button></div>
     </form>}
   </section>;
 }
 
 export function ReceivedEditions(){
   const [data,setData]=useState<Page<Receipt>|null>(null),[page,setPage]=useState(1),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [notice,setNotice]=useState('');
   const active=useRef<AbortController|null>(null);
   useEffect(()=>()=>active.current?.abort(),[]);
   function work(action:(signal:AbortSignal)=>Promise<void>){
-    if(active.current)return;const controller=new AbortController();active.current=controller;setBusy(true);setError('');
+    if(active.current)return;const controller=new AbortController();active.current=controller;setBusy(true);setError('');setNotice('');
     void action(controller.signal).catch(e=>{if(!controller.signal.aborted)setError(String(e));}).finally(()=>{active.current=null;if(!controller.signal.aborted)setBusy(false);});
   }
   function load(target:number){work(async signal=>{setData(await magazineReceipts(target,signal));setPage(target);});}
@@ -167,9 +174,11 @@ export function ReceivedEditions(){
     const link=document.createElement('a'),object=URL.createObjectURL(blob);
     link.href=object;link.download=`mukyakazze-${receipt.issue_number}-v${receipt.issue_version}-${file.name}`;
     document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(object),1000);
+    setNotice(`Verified ${file.name} download started.`);
   });}
   return <section className="panel space-y-3"><h1>Received editions</h1><button disabled={busy} onClick={()=>load(1)}>Check received editions</button>
     {busy&&<p role="status">Checking publication access and verifying any requested download.</p>}
+    {notice&&<p role="status">{notice}</p>}
     {error&&<p role="alert" className="error">{error}</p>}{data?.count===0&&<p>No editions are available for your account.</p>}
     {data?.results.map(receipt=><article key={receipt.id} className="border-t pt-2 space-y-2"><h2>Issue {receipt.issue_number} · Revision {receipt.issue_version}</h2>
       <p>Access expires {new Date(receipt.expires_at).toLocaleString()}</p><div className="flex flex-wrap gap-2">{receipt.files.map(file=><button key={file.name} disabled={busy} onClick={()=>download(receipt,file)}>Download {file.name}</button>)}</div></article>)}
