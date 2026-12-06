@@ -475,6 +475,9 @@ def main():
                     cleanup.callback(stop_server, server)
                     servers.append(server)
                     wait_for_server(server, pool.port)
+                if layout:
+                    for pool in pools:
+                        probe_http_reuse(pool.port)
                 with sample_resources(report.setdefault('legacy_diagnostics', {}), listener_port=PORT):
                     if profile == 'capacity':
                         run_capacity(clients, report)
@@ -534,6 +537,23 @@ def wait_for_server(server, port):
             connection.close()
         time.sleep(1)
     raise RuntimeError('HTTP server did not become ready')
+
+
+def probe_http_reuse(port):
+    connection = HTTPConnection(HOST, port, timeout=2)
+    try:
+        connection.request('GET', '/health/live/', headers={'Connection': 'keep-alive'})
+        response = connection.getresponse()
+        response.read()
+        require(response.status == 200 and connection.sock is not None, 'Fixture socket did not remain open')
+        original_socket = connection.sock
+        connection.request('GET', '/health/live/', headers={'Connection': 'keep-alive'})
+        response = connection.getresponse()
+        response.read()
+        require(response.status == 200 and connection.sock is original_socket,
+                'Fixture follow-up did not use the same HTTP connection')
+    finally:
+        connection.close()
 
 
 def stop_server(server):

@@ -81,11 +81,17 @@ the assigned worker had every thread busy and a peer in its pool had both an
 unused thread and an empty queue. It also measures wait overlapping work on
 verified downloads in the same worker. Concurrent observations can overlap
 and show opportunity, not the result of hypothetically moving those requests.
-The implementation counts sockets dispatched again after waiting for data
-separately from connections that have already served an HTTP request. Raw
-worker identifiers and monotonic times stay out of published results. The
-first comparison's `reused_dispatches` counted all repeat dispatches.
-Interpret that historical counter as socket redispatch.
+The implementation distinguishes a socket redispatch, a redispatch that
+reaches WSGI after a previous HTTP request on the same socket, and a
+post-request wake that never reaches WSGI. The latter can occur when the
+client closes the socket. Before each exploratory workload, a two-request
+health probe verifies one actual keep-alive reuse per pool on the same socket.
+The workload itself still opens one connection per request. Raw worker
+identifiers and monotonic times stay out of published results. The first
+comparison's `reused_dispatches` counted all redispatches. The second counted
+all post-request dispatches in `http_reused_dispatches`, including wakes for
+closed connections. Neither historical count gives the number of served
+HTTP requests on reused sockets.
 
 Each comparison uses the same four-CPU Linux allocation, pinned PostgreSQL
 image, actual isolated renderer, Python dependencies and backend SHA in
@@ -159,6 +165,26 @@ transfer samples, executor observations and trial resource allocations.
 [Distribution](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985646091) ·
 [Bounded transfer pool](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985645810) ·
 [Dedicated transfer pool](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985646058)
+
+The follow-up `705e058c4f148b3a380af6592b39a7c9bb20b281` completed another
+sixteen exploratory arms. Admission again made ordinary mixed reporting slower
+in both orders (+83.04 and +47.09 ms). Its 120-second reporting delta reversed
+direction (−85.62 and +135.24 ms). One order increased overall download p95
+by 2,101.91 ms. The bounded split also repeated its reporting regression in
+both publication workloads. The dedicated four-thread split improved
+24-second mixed reporting in this run and still worsened 120-second reporting
+in both orders (+8.60 and +27.17 ms). Distribution had inconsistent
+publication results and missed some applicable read budgets in both arms.
+[Follow-up comparisons](https://github.com/jeresaf/mukyakazze/actions/runs/47620662390)
+
+The same follow-up missed the mandatory scale gate on its second 4×4
+repetition. Standalone listing reached 541.79 ms p95. Ordinary mixed
+statistics reached 510.25 ms, listing 507.42 ms and search 529.86 ms.
+Correctness passed in all three repetitions. The first and third repetitions
+met their latency gates, as did the original 120-second publication profile.
+The failing run recorded longer pre-WSGI and SQL times and zero TCP listen
+drops. All scale repetitions use ordinary gthread and the original settings.
+[Failed scale repetition](https://github.com/jeresaf/mukyakazze/actions/runs/47620662375/job/145990788621)
 
 ## Architecture decision and qualification
 

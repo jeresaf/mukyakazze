@@ -66,12 +66,14 @@ class ObservedWorker(ThreadWorker):
             return super().handle(conn)
         finally:
             if self._queue_detail:
-                # gthread may defer a first read through its selector. A later
-                # executor dispatch alone does not establish HTTP keep-alive.
-                conn.muk_http_handled = reused or 'request_type' in observation
+                # A selector wake can deliver EOF or defer the first read.
+                # Count HTTP reuse only when another request reaches WSGI.
+                served = 'request_type' in observation
+                conn.muk_http_handled = reused or served
                 emit('fixture_executor', worker=self.pid, pool=self._pool, threads=self.cfg.threads,
                      queued=queued, admitted=admitted, finished=monotonic_ns(),
-                     redispatched=dispatches > 1, reused=reused, route=observation.get('request_type', 'unparsed'))
+                     redispatched=dispatches > 1, reused=reused and served,
+                     post_http_unparsed=reused and not served, route=observation.get('request_type', 'unparsed'))
             if observation is not None and 'request_type' in observation:
                 emit('fixture_occupancy', request_type=observation['request_type'], status=observation.get('status', 0),
                      occupancy_ms=milliseconds(started), **{key: observation[key] for key in ('active_at_enqueue', 'queued_at_enqueue')})

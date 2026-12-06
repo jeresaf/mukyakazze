@@ -60,7 +60,8 @@ def reduce_executor_events(jobs, lifecycle):
             workloads[worker][route] += 1
             counts[worker].update(first_dispatches=int(not row['redispatched']),
                                   socket_redispatches=int(row['redispatched']),
-                                  http_reused_dispatches=int(row['reused']))
+                                  http_reused_dispatches=int(row['reused']),
+                                  post_http_unparsed_dispatches=int(row['post_http_unparsed']))
             prior_peer, prior_transfer = queued_at.pop(index)
             queue_samples[(workers[worker][0], route)].append((
                 (tick - row['queued']) / 1e6,

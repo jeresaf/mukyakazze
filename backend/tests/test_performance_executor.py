@@ -18,11 +18,13 @@ class ExecutorEvidenceTests(unittest.TestCase):
         ]
         jobs = [
             dict(muk='fixture_executor', worker=139, queued=0, admitted=0, finished=8*tick,
-                 route='publication_download', redispatched=False, reused=False),
+                 route='publication_download', redispatched=False, reused=False, post_http_unparsed=False),
             dict(muk='fixture_executor', worker=139, queued=2*tick, admitted=8*tick, finished=9*tick,
-                 route='listing', redispatched=True, reused=True),
+                 route='listing', redispatched=True, reused=True, post_http_unparsed=False),
             dict(muk='fixture_executor', worker=142, queued=0, admitted=0, finished=5*tick,
-                 route='report', redispatched=True, reused=False),
+                 route='report', redispatched=True, reused=False, post_http_unparsed=False),
+            dict(muk='fixture_executor', worker=142, queued=10*tick, admitted=10*tick, finished=11*tick,
+                 route='unparsed', redispatched=True, reused=False, post_http_unparsed=True),
         ]
         log = io.BytesIO(b'\n'.join(json.dumps(row, separators=(',', ':')).encode() for row in lifecycle + jobs[::-1]))
         report = executor_evidence(log)
@@ -33,7 +35,8 @@ class ExecutorEvidenceTests(unittest.TestCase):
         self.assertEqual(listing['with_idle_peer_while_local_full'], 1)
         self.assertEqual(report['workers'][0]['http_reused_dispatches'], 1)
         self.assertEqual(report['workers'][1]['http_reused_dispatches'], 0)
-        self.assertEqual(report['workers'][1]['socket_redispatches'], 1)
+        self.assertEqual(report['workers'][1]['socket_redispatches'], 2)
+        self.assertEqual(report['workers'][1]['post_http_unparsed_dispatches'], 1)
         self.assertTrue(all('worker' not in worker for worker in report['workers']))
 
     def test_idle_worker_across_pools_is_not_counted_as_a_peer(self):
@@ -43,9 +46,9 @@ class ExecutorEvidenceTests(unittest.TestCase):
         ]
         rows.extend([
             dict(muk='fixture_executor', worker=1, queued=0, admitted=0, finished=9_000_000,
-                 route='report', redispatched=False, reused=False),
+                 route='report', redispatched=False, reused=False, post_http_unparsed=False),
             dict(muk='fixture_executor', worker=1, queued=3_000_000, admitted=9_000_000, finished=10_000_000,
-                 route='listing', redispatched=False, reused=False),
+                 route='listing', redispatched=False, reused=False, post_http_unparsed=False),
         ])
         report = executor_evidence(io.BytesIO(b'\n'.join(json.dumps(row, separators=(',', ':')).encode() for row in rows)))
         self.assertEqual(report['pools']['admin']['listing']['with_idle_peer_while_local_full'], 0)

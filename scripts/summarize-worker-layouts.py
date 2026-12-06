@@ -32,6 +32,7 @@ def summarize(root, alternative):
             and all(exit_code is None for exit_code in report['pool_exits_before_cleanup'])
             and set(executor.get('pools', {})) == expected_pools
             and sum(worker['threads'] for worker in executor['workers']) == 16
+            and sum(worker.get('http_reused_dispatches', 0) for worker in executor['workers']) == len(expected_pools)
             and groups.get('publication_mixed', {}).get('unauthorized_receipt_status') == 404
             and groups.get('publication_endurance', {}).get('requested_duration_seconds') == 120
             and groups.get('publication_endurance', {}).get('maximum_transfer', {}).get('requests', 0) >= 2
