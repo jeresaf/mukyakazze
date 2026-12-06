@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - run: python3 -m unittest discover -s deploy/operations -p 'test_*.py' -v
+      - run: python3 scripts/test-qualify-linux-performance.py -v
       - run: bash deploy/operations/rehearse.sh
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

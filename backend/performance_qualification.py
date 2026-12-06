@@ -92,6 +92,8 @@ class BrowserlessClient:
         self.user_id = str(user_id)
         self.cookies = {'sessionid': session_key}
         self.csrf = None
+        self.https = None
+        self.https_last_use = 0.0
         self.layout = configured_layout()
         self.diagnostics = defaultdict(lambda: defaultdict(list))
 
@@ -112,11 +114,25 @@ class BrowserlessClient:
         elif payload is not None:
             body = json.dumps(payload).encode()
             headers['Content-Type'] = 'application/json'
-        connection = HTTPConnection(HOST, fixture_port(self.layout, method, path), timeout=180)
+        proxy_port = os.getenv('PERF_HTTPS_PORT')
+        if proxy_port:
+            from performance_https import client_connection
+
+            if self.https is None:
+                self.https = client_connection(int(proxy_port), os.environ['PERF_HTTPS_CERT'])
+            elif time.perf_counter() - self.https_last_use >= 20:
+                self.https.close()
+            connection = self.https
+            headers['Referer'] = f'https://{HOST}:{proxy_port}/'
+            # Match Django's secure CSRF origin to the forwarded host.
+            headers['Origin'] = f'https://{HOST}'
+        else:
+            connection = HTTPConnection(HOST, fixture_port(self.layout, method, path), timeout=180)
         started = time.perf_counter()
         released = client_release.get()
         try:
-            connection.connect()
+            if connection.sock is None:
+                connection.connect()
             tcp_connect_ms = (time.perf_counter() - started) * 1000
             connection.request(method, path if path.startswith('/api/v1/magazine-receipts/') else BASE + path,
                                body=body, headers=headers)
@@ -133,8 +149,14 @@ class BrowserlessClient:
                         self.cookies[key] = morsel.value
             require('no-store' in response.getheader('Cache-Control', ''), 'Missing admin cache protection')
             return response.status, elapsed, content
-        finally:
+        except BaseException:
             connection.close()
+            raise
+        finally:
+            if not proxy_port:
+                connection.close()
+            else:
+                self.https_last_use = time.perf_counter()
 
     def authenticate_session(self):
         status, _, raw = self.request('GET', 'auth/session/')
@@ -447,7 +469,8 @@ def main():
               'correctness_passed':False, 'latency_targets_met':False,
               'server': {'type':'gunicorn-gthread','configuration':server_name,
                          'workers':processes,'threads_per_worker':threads,
-                         'conn_max_age_seconds':60, 'cpu_count':os.cpu_count(),
+                         'conn_max_age_seconds':60, 'maximum_persistent_web_connections':processes * threads,
+                         'cpu_count':os.cpu_count(),
                          'affinity_cpu_count':len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None}}
     if os.getenv('PERF_OPS_ATTRIBUTION') == '1':
         report['server']['executor_attribution'] = True
@@ -504,7 +527,7 @@ def main():
                 cleanup.close()
                 if os.getenv('PERF_OPS_OCCUPANCY') == '1':
                     report['worker_ownership'] = occupancy_evidence(log)
-                if layout:
+                if layout or os.getenv('PERF_HTTPS_PORT'):
                     report['executor_distribution'] = executor_evidence(log)
     finally:
         output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
@@ -581,6 +604,7 @@ def serve(pool_name='shared'):
              '--bind', f'{HOST}:{pool.port}', '--worker-class', worker_class,
              '--workers', str(pool.workers), '--threads', str(pool.threads), '--backlog', '256',
              '--worker-connections', str(pool.connections),
+             *(['--keep-alive', '30'] if os.getenv('PERF_HTTPS_PORT') else []),
              '--timeout', '180', '--graceful-timeout', '10',
              'performance_wsgi:application'])
 

@@ -33,7 +33,8 @@ def verify_local_engine():
     require(os.getuid() != 0, 'Run rendering as a dedicated nonroot user')
 
 
-def render_container(name, input_path, output, digest, image, container_changed, before_start=None, *, publication_candidate=False):
+def render_container(name, input_path, output, digest, image, container_changed, before_start=None, *,
+                     publication_candidate=False, qualification_cpuset=None, qualification_observer=None):
     require(IMAGE_ID.fullmatch(image), 'Use an exact local image ID, not a mutable tag')
     require(NAME.fullmatch(name) and all(',' not in str(path) and '\n' not in str(path)
                                         for path in (input_path, output)), 'Unsupported renderer name or path')
@@ -44,6 +45,7 @@ def render_container(name, input_path, output, digest, image, container_changed,
                  '--log-driver', 'none',
                  '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                  '--user', f'{os.getuid()}:{os.getgid()}', '--init', '--cpus', '2', '--memory', '2g',
+                 *(['--cpuset-cpus', qualification_cpuset] if qualification_cpuset else []),
                  '--memory-swap', '2g', '--pids-limit', '256', '--shm-size', '256m',
                  '--tmpfs', '/tmp:rw,nosuid,nodev,size=768m',
                  '--mount', f'type=bind,src={input_path},dst=/input.zip,readonly',
@@ -51,8 +53,8 @@ def render_container(name, input_path, output, digest, image, container_changed,
                  '/input.zip', '/output/artifacts', '--bundle-sha256', digest,
                  *(['--publication-candidate'] if publication_candidate else []))
     require(CONTAINER_ID.fullmatch(cid), 'Invalid container identifier')
-    container_changed(cid)
     try:
+        container_changed(cid)
         inspect = json.loads(docker('inspect', cid))[0]
         cfg = inspect['HostConfig']
         mounts = {(entry['Type'], entry['Source'], entry['Destination'], entry['RW'])
@@ -66,9 +68,13 @@ def render_container(name, input_path, output, digest, image, container_changed,
                 and inspect['Config']['User'] == f'{os.getuid()}:{os.getgid()}' and inspect['Image'] == image
                 and mounts == {('bind', str(input_path), '/input.zip', False), ('bind', str(output), '/output', True)},
                 'Unexpected renderer isolation configuration')
+        if qualification_cpuset:
+            require(cfg['CpusetCpus'] == qualification_cpuset, 'Unexpected renderer CPU set')
         if before_start is not None:
             before_start()
         docker('start', cid)
+        if qualification_observer:
+            qualification_observer(cid)
         subprocess.run(['docker', 'wait', cid], check=True, timeout=360,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=cli_environment())
         result = json.loads(docker('inspect', cid))[0]['State']

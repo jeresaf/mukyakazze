@@ -11,7 +11,7 @@ measurement = ContextVar('performance_measurement', default=None)
 client_release = ContextVar('performance_client_release', default=None)
 
 
-def instrument_wsgi(application):
+def instrument_wsgi(application, *, advisory_timing=False):
     from django.db import connection
     from django.db.backends.postgresql.base import DatabaseWrapper
     from operational_trace import worker_observation, worker_wait
@@ -34,6 +34,19 @@ def instrument_wsgi(application):
 
     DatabaseWrapper.get_new_connection = timed_connect
 
+    def finish_transaction(operation):
+        def finish(self):
+            result = operation(self)
+            if (stats := measurement.get()) is not None:
+                for label, acquired in stats.pop('_advisory_starts', {}).items():
+                    stats[f'{label}_hold_ms'] = (perf_counter() - acquired) * 1000
+            return result
+        return finish
+
+    if advisory_timing:
+        DatabaseWrapper._commit = finish_transaction(DatabaseWrapper._commit)
+        DatabaseWrapper._rollback = finish_transaction(DatabaseWrapper._rollback)
+
     def instrumented(environ, start_response):
         started = perf_counter()
         cpu_start = thread_time()
@@ -48,7 +61,14 @@ def instrument_wsgi(application):
         def timed_sql(execute, sql, params, many, context):
             query_start = perf_counter()
             try:
-                return execute(sql, params, many, context)
+                result = execute(sql, params, many, context)
+                if advisory_timing and isinstance(sql, str) and isinstance(params, (tuple, list)) and params and 'pg_advisory_xact_lock' in sql:
+                    label = {726202602: 'directory_lock', 726202603: 'issue_lock'}.get(params[0])
+                    if label:
+                        acquired = perf_counter()
+                        stats[f'{label}_acquire_ms'] = (acquired - query_start) * 1000
+                        stats.setdefault('_advisory_starts', {}).setdefault(label, acquired)
+                return result
             finally:
                 stats['sql_ms'] += (perf_counter() - query_start) * 1000
                 stats['sql_count'] += 1
@@ -67,7 +87,8 @@ def instrument_wsgi(application):
                 stats['thread_involuntary_switches'] = usage.ru_nivcsw - usage_start.ru_nivcsw
                 stats['thread_voluntary_switches'] = usage.ru_nvcsw - usage_start.ru_nvcsw
             for key, value in stats.items():
-                headers.append(('X-Fixture-' + key.replace('_', '-'), f'{value:.3f}'))
+                if not key.startswith('_'):
+                    headers.append(('X-Fixture-' + key.replace('_', '-'), f'{value:.3f}'))
             return start_response(status, headers, exc_info)
 
         try:
@@ -97,7 +118,8 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
             return
         values[key] = float(value)
     for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms',
-                'active-at-enqueue', 'queued-at-enqueue', 'active-at-service', 'threads'):
+                'active-at-enqueue', 'queued-at-enqueue', 'active-at-service', 'threads',
+                'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'issue-lock-acquire-ms', 'issue-lock-hold-ms'):
         if (value := response.getheader('X-Fixture-' + key)) is not None:
             values[key] = float(value)
     values['wall-ms'] = elapsed
@@ -113,6 +135,13 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
         values['unattributed-after-queue-ms'] = max(0, values['unattributed-before-headers-ms'] - values['worker-queue-ms'])
     for key, value in values.items():
         observations[request_label(method, path)][key].append(value)
+    if (reused := response.getheader('X-Fixture-Proxy-Upstream-Reused')) in ('0', '1'):
+        label = request_label(method, path) + ('_upstream_reused' if reused == '1' else '_upstream_first')
+        for key in ('wall-ms', 'first-byte-ms', 'sql-ms', 'worker-queue-ms'):
+            if key in values:
+                observations[label][key].append(values[key])
+        observations[label]['opened'].append(values['opened'])
+        observations[label]['proxy-admission-ms'].append(float(response.getheader('X-Fixture-Proxy-Admission-Ms')))
 
 
 def request_evidence(clients):

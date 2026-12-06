@@ -2,27 +2,55 @@
 
 Engineering qualification remains open and Phase 07F remains blocked. The starting candidate was `518d0cf3918ba1605fd625b9bd936179f0101747`. The last fully qualified baseline was `876c67c556342eed5f9be38735cb7f799e27d87a`. Both commit objects were available locally and the fetched branch matched the candidate.
 
-## WSL preflight
+## Infrastructure diagnosis
 
-| Resource | Observed |
+| Layer | Observed |
 | --- | --- |
-| Linux | Ubuntu 24.04.5 LTS, x86-64, kernel 6.18.58.1-microsoft-standard-WSL2 |
-| CPU | Two visible logical CPUs. The session cgroup reported `cpu.max = max 100000`. |
-| Memory | 1.8 GiB visible, roughly 624 MiB available at inspection, 1.0 GiB swap |
-| Docker Engine | Two CPUs and 1,902,116,864 bytes of memory |
-| Workspace filesystem | 950 GiB available on the WSL filesystem at inspection |
-| Retained application | All three `mukyakazze-wsl` containers exited. Port 8081 refused connections. |
-| Retained PostgreSQL volume | `mukyakazze-wsl_postgres_data` exists with the local driver. |
+| Physical Windows host | A read-only Windows query reported an Intel Celeron N4020 with two logical processors and two processor registry entries. No user `.wslconfig` was present. The ordinary Codex sandbox blocked the Windows interop call. |
+| WSL guest | Ubuntu 24.04.5 LTS, x86-64, kernel 6.18.58.1-microsoft-standard-WSL2. The kernel exposes only CPUs 0–1 as possible, present and online. About 1.8 GiB RAM and 1.0 GiB swap are visible. |
+| Visible session cgroups | The process belongs to `/non-systemd`. Its effective CPU set is `0-1`, its CPU quota is unlimited, and its memory cap is unlimited. The preflight records the visible ancestor controls as well. |
+| Codex process | Affinity matches the two online guest CPUs. The process is sandboxed. It cannot read the local Docker API socket or invoke Windows interop without escalation. |
+| Docker Engine | The read-only Docker API reported Linux Docker 29.10.1, cgroup v2, overlayfs, two CPUs and 1,902,116,864 bytes of memory. |
+| Retained dashboard | A read-only inspection found all three retained containers running and the retained local PostgreSQL volume present. This integration did not start the dashboard, attach to its volumes, inspect its rows, or change the administrator account. |
 
-The four-vCPU preflight stopped before starting any workload. WSL scheduling and backing storage depend on Windows host activity. This session has no dedicated host activity trace or isolated I/O evidence. The CPU and memory observations are sufficient to disqualify this allocation for performance acceptance. The retained stack was inspected read-only. Starting its existing backend command would run migrations and role provisioning against the retained database.
+Windows exposes only two logical processors. WSL, process affinity and Docker all expose the same two CPUs. This hardware cannot meet the four-CPU gate. Use a separate dedicated Linux allocation. The retained dashboard can continue to run on the existing host. The preflight emits every observed blocker in the manifest and on standard error. It performs no workload, image build, database connection or volume operation.
 
-## Controlled scale runner
+## Integrated controlled runner
 
-`scripts/qualify-linux-performance.py` supports a read-only resource preflight, three independent ordinary scale rehearsals, and an exploratory baseline–candidate–candidate–baseline scale series. Supply the full candidate at HEAD using `--commit`, four CPU IDs using `--cpuset`, and an evidence directory outside the repository using `--evidence-root`. Add `--preflight` to check the allocation before building, or `--compare` for the alternating series.
+The default suite runs sequentially and uses the existing `backend/performance_qualification.py` workload. Each arm starts a fresh synthetic database and application. The original 120-second workload includes the same scale, mixed and sustained publication sections as the first hosted scale repetition. The three named scale arms independently verify the original scale and mixed workloads. The retained hosted recipes remain unchanged in workload, cadence and thresholds.
 
-The runner builds the exact tracked backend tree at each revision using its pinned Python base and locked dependencies. It pulls the operational workflow's digest-pinned PostgreSQL 17 image. The containers share a private network namespace with no external interface, published ports or host binds. Each arm gets a fresh synthetic database and anonymous Docker storage. The application and PostgreSQL share the same four logical CPU IDs and four-CPU quota. Their memory caps are 4 GiB and 2 GiB respectively, with no container swap and 256 MiB of PostgreSQL shared memory. The runner verifies the effective CPU list and cgroup limits and records CPU, memory and I/O counters and pressure before and after each workload. The ordinary 4×4 Gunicorn server permits up to sixteen persistent web database connections, with a 60-second Django connection lifetime. The comparison enables the existing executor attribution and occupancy evidence.
+| Arm | Checks |
+| --- | --- |
+| `scale-1`, `scale-2`, `scale-3` | Original 50,000 occurrences and 50 sessions, standalone and mixed HTTP gates, row and audit reconciliation |
+| `original-120s` | Original sustained publication workload and 24 endurance waves, using the genuine isolated renderer |
+| `endurance-15m` | 180 five-second waves and verified maximum-size transfers |
+| `endurance-60m-1`, `endurance-60m-2` | 720 five-second waves each, with exactly 3,600 writes, 1,436 verified downloads and 119 verified 64 MiB transfers in each arm |
+| `backup-overlap` | Original 120-second profile with genuine PostgreSQL capture, isolated restore, interrupted capture and rejection of a malformed restore. Capture, restore and ordinary traffic populations are kept separately. |
+| `private-https` | Separate 120-second cohort through a certificate-verified loopback TLS proxy. The proxy measures admission and upstream first-byte time for first and reused requests. Gunicorn counts HTTP reuse and socket redispatch separately. Client diagnostics split total latency, worker queue and SQL timings by first and reused upstream connection for each route. |
 
-The runner retains per-arm JSON and logs, exit status, image IDs, resource snapshots and SHA-256 hashes. Scale evidence uses the existing fail-closed counts and latency checks. Each arm is evaluated individually. An interrupted or incomplete arm remains inconclusive. Normal exit and SIGINT/SIGTERM remove only this run's uniquely named containers and their anonymous volumes. A daemon outage or SIGKILL can require manual cleanup using the run token. The previous controlled runner and its release evidence format remain available.
+The shared 4×4 Gunicorn topology permits sixteen persistent web database connections with a 60-second connection lifetime. Each arm retains the applicable 500 ms read and reporting p95 thresholds and 1,000 ms ordinary-write p95 threshold. Reporting p95 of 400 ms remains an objective. The instrumented publication lanes record advisory lock acquisition time and a client-side hold estimate from acquisition response to transaction completion.
+
+The runner builds the tracked backend tree at each revision and pulls the operational workflow's digest-pinned PostgreSQL 17 image. It builds the renderer from the exact candidate archive with the existing pinned renderer Dockerfile. All containers are confined to the same four reserved CPUs. The database and application share a loopback-only network namespace and have 2 GiB and 4 GiB memory caps. The renderer has a separate network namespace, a two-CPU quota, 2 GiB memory, 256 MiB shared memory and a 768 MiB temporary filesystem. All three disable container swap. The runner records cgroup CPU, memory, I/O and pressure readings and checks the effective resource limits. Images and containers use a unique run token.
+
+Publication arms mount a private disposable scratch directory. A run-scoped Unix socket passes validated render operations to the existing nonroot renderer launcher. It also streams the original PostgreSQL tools through the disposable database container during backup overlap. The application receives no Docker socket. Renderer input and output are confined to the arm's scratch directory. Normal completion, arm failures and SIGINT/SIGTERM retain available reports, logs and exit status and clean up this run's containers. A daemon failure or SIGKILL can require recovery using the recorded IDs and run token.
+
+The manifest binds the exact candidate SHA to ordered workload definitions, image IDs, preflight allocation, per-arm resource snapshots, exits, and SHA-256 hashes of retained evidence. Offline verification checks raw reports independently. An interrupted, incomplete, comparison or scale-only bundle cannot qualify the suite. The older controlled runner and release-evidence format remain available.
+
+### Dedicated host commands
+
+Use a local Linux Docker Engine with cgroup v2, four reserved logical CPUs, a dedicated nonroot Docker operator, OpenSSL, and at least 12 GiB of usable RAM for the full suite. Provision above 12 GiB if kernel reservations reduce the visible allocation. Scale-only and alternating runs require at least 8 GiB. Keep at least 40 GiB available on both the Docker and evidence filesystems. Use a fixed-size dedicated filesystem or quota, keep the evidence path short for the Unix socket, and record filesystem type, mount options, throughput, competing workloads and host pressure for the qualification review.
+
+Run from a clean checkout of the candidate with access to the pinned images and build dependencies. Replace `0-3` with the four reserved CPU IDs and `/data/muk-evidence` with the operator's private evidence path.
+
+```bash
+candidate=$(git rev-parse HEAD)
+python3 scripts/qualify-linux-performance.py --commit "$candidate" --cpuset 0-3 --evidence-root /data/muk-evidence --preflight
+python3 scripts/qualify-linux-performance.py --commit "$candidate" --cpuset 0-3 --evidence-root /data/muk-evidence
+python3 scripts/qualify-linux-performance.py --commit "$candidate" --cpuset 0-3 --evidence-root /data/muk-evidence --compare
+python3 scripts/qualify-linux-performance.py --commit "$candidate" --verify /data/muk-evidence/EXACT-SUITE-DIRECTORY
+```
+
+The comparison runs baseline–candidate–candidate–baseline on the original scale and mixed workloads, with fresh fixtures and the same CPU and memory allocation for each arm. Preserve the reports even when a latency limit is missed. Use `--scale-only` to run just the three controlled scale arms. Neither optional mode substitutes for the full suite.
 
 ## Hosted evidence and interpretation
 
@@ -86,8 +114,6 @@ populations and differences between waves limit attribution.
 | Backup overlap | No controlled result |
 | Private HTTPS ingress and reused HTTP connections | No controlled result |
 
-The original hosted workloads continue to define the required populations, cadence and thresholds. They include 50,000 occurrences, 50 authenticated sessions, applicable read and report p95 below 500 ms, and ordinary write p95 below 1,000 ms. The 400 ms reporting objective is aspirational. Both hours must independently reconcile the full write and download totals. The dedicated runner still needs integration with the isolated renderer and the original endurance and backup-overlap entry points. The hosted recipes already retain those entry points. [Scale and original 120-second workflow](../.github/workflows/performance-qualification.yml) · [Extended endurance and backup overlap workflow](../.github/workflows/operational-reliability.yml)
+The integrated runner has local tests for resource rejection, orchestration, workload definitions, evidence validation and private TLS streaming. A capped disposable PostgreSQL 17 smoke test exported a live snapshot, restored it to a separate synthetic database through the tool bridge, and verified the restored row. Mocked workload reports exercise validation only. The current two-CPU host cannot provide empirical results for any controlled performance lane. The full suite and the alternating comparison remain pending on a qualifying host. Retain all historical failures and the raw evidence from every new arm. [Scale and original 120-second workflow](../.github/workflows/performance-qualification.yml) · [Extended endurance and backup overlap workflow](../.github/workflows/operational-reliability.yml)
 
-Provide a dedicated Linux allocation with four reserved logical CPUs, cgroup v2, a local Docker Engine, at least 8 GiB RAM for the scale runner, and at least 40 GiB free on the Docker and evidence filesystems. The 40 GiB check is a free-space floor. Use a fixed-size dedicated filesystem or volume quota for the full qualification, and record storage type, mount options, throughput and concurrent I/O. Use 12 GiB as the initial full-workload RAM allocation to accommodate the 4 GiB web, 2 GiB database and 2 GiB renderer caps with 4 GiB for the OS, proxy, job runner and backup processes. Keep component limits constant across arms and verify the headroom against observed peaks. The existing isolated renderer uses a two-CPU quota, 256 MiB of shared memory and a 768 MiB temporary filesystem. Pin it to the same reserved CPU set for the matched contention assessment. Record competing workloads, CPU throttling, swap, cgroup pressure and host pressure. Reuse the original digest-pinned renderer build and measure the final image ID. Run fresh fixtures for every arm, with separately recorded render, verification and streaming occupancy, backup windows, PostgreSQL connection use and waits, reporting SQL and advisory-lock duration.
-
-Run private HTTPS independently of direct HTTP acceptance. Capture client latency, proxy admission, actual requests served on reused downstream and upstream connections, backend queue delay and SQL execution. Count socket redispatch separately, including wakes that never reached WSGI. Compare matched timing populations and preserve failed or inconclusive arms. Final acceptance still requires all fourteen hosted workflows on the exact delivered SHA, including the mandatory one-hour jobs.
+Phase 07F remains blocked pending the controlled evidence, accepted target topology qualification and all fourteen hosted workflows on the exact delivered SHA, including both mandatory one-hour jobs. Other Q05 release and named staff acceptance gates still apply.
