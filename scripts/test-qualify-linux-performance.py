@@ -28,13 +28,15 @@ runner = load(HERE / 'qualify-linux-performance.py')
 evidence = load(HERE / 'linux-performance-evidence.py')
 bridge = load(HERE / 'linux-performance-bridge.py')
 https = load(HERE.parent / 'backend' / 'performance_https.py')
+packager = load(HERE / 'package-linux-qualification.py')
 COMMIT = 'a' * 40
 IMAGE = 'sha256:' + 'b' * 64
 
 
 def snapshot(memory=4, cpu_count=4):
-    return {'cpu.max': f'{cpu_count * 100000} 100000', 'cpuset.cpus.effective': '0-3',
-            'memory.max': str(memory * runner.GIB), 'memory.swap.max': '0', 'memory.events': 'oom_kill 0'}
+    limits = {'cpu.max': f'{cpu_count * 100000} 100000', 'memory.max': str(memory * runner.GIB)}
+    return {**limits, 'cpuset.cpus.effective': '0-3', 'memory.swap.max': '0', 'memory.events': 'oom_kill 0',
+            'host_cgroup_limits': {'docker.scope': limits, '.': {}}}
 
 
 def measure(count, status='200', budget=None):
@@ -145,10 +147,13 @@ class ResourceTests(unittest.TestCase):
 
     def test_effective_container_cpu_memory_and_swap(self):
         expected = snapshot()
+        hierarchy = expected.pop('host_cgroup_limits')
         data = dict.fromkeys(runner.CGROUP_FILES, '') | expected
-        with patch.object(runner, 'docker', side_effect=lambda *_args: ''.join(
-                f'@@{key}\n{value}\n' for key, value in data.items())):
-            self.assertEqual(runner.container_snapshot('app', '0,1,2,3', 4 * runner.GIB), data)
+        with (patch.object(runner, 'docker', side_effect=lambda *args: '123' if args[0] == 'inspect' else ''.join(
+                f'@@{key}\n{value}\n' for key, value in data.items())),
+              patch.object(runner, 'host_cgroup_limits', return_value=hierarchy)):
+            self.assertEqual(runner.container_snapshot('app', '0,1,2,3', 4 * runner.GIB),
+                             {**data, 'host_cgroup_limits': hierarchy})
             for key, value, message in (
                 ('cpuset.cpus.effective', '0-1', 'cgroup allocation'),
                 ('cpu.max', '300000 100000', 'CPU quota'),
@@ -159,6 +164,9 @@ class ResourceTests(unittest.TestCase):
                 with self.subTest(key=key, value=value), patch.dict(data, {key: value}):
                     with self.assertRaisesRegex(RuntimeError, message):
                         runner.container_snapshot('app', '0-3', 4 * runner.GIB)
+            with patch.dict(hierarchy['.'], {'memory.max': str(11 * runner.GIB)}):
+                with self.assertRaisesRegex(RuntimeError, 'below 12 GiB'):
+                    runner.container_snapshot('app', '0-3', 4 * runner.GIB, shared_memory=12 * runner.GIB)
 
     def test_two_cpu_preflight_reports_boundary(self):
         readings = {'/sys/devices/system/cpu/online': '0-1', '/proc/meminfo': 'MemTotal: 1900000 kB\n'}
@@ -217,25 +225,44 @@ class EvidenceTests(unittest.TestCase):
                                 'renderer_snapshots': [snapshot(2, 2)] * 4 if arm['duration_seconds'] else []})
                 if arm['private_https']:
                     runner.write_json(root / f'run-{index}-https.json', transport())
-            summary = {'schema': 1, 'mode': 'suite', 'status': 'pass', 'source_commit': COMMIT,
+            source = {'git_tree': 'c' * 40, 'files_sha256': {'example': 'd' * 64},
+                      'python_lock': {'django': '5.2.17'},
+                      'npm_lock': {'node_modules/react': '19.1.1'}, 'npm_direct': ['node_modules/react']}
+            inventory = {'image': IMAGE, 'os': 'linux', 'architecture': 'amd64',
+                         'python': '3.13.4', 'packages': {'django': '5.2.17'}}
+            summary = {'schema': 2, 'mode': 'suite', 'status': 'pass', 'source_commit': COMMIT,
                        'workloads': arms, 'results': results, 'postgres_image_id': IMAGE,
                        'app_images': {COMMIT: IMAGE}, 'renderer_images': {COMMIT: IMAGE},
                        'environment': 'controlled-linux-docker', 'cpu_count': 4, 'cpuset': '0-3',
                        'docker_engine_cpus': 4, 'docker_engine_memory_bytes': runner.FULL_MEMORY,
-                       'preflight_blockers': []}
+                       'preflight_blockers': [], 'postgres_image': evidence.POSTGRES, 'source_inputs': source,
+                       'docker_architecture': 'amd64', 'runtime': {'app': inventory,
+                           'renderer': {**inventory, 'node': 'v22.5.1',
+                                        'npm_packages': {'node_modules/react': '19.1.1'}},
+                           'postgres': {'image': IMAGE, 'os': 'linux', 'architecture': 'amd64',
+                                        'version': 'postgres (PostgreSQL) 17.9 (Debian 17.9)'}}}
             runner.write_json(root / 'summary.json', summary)
             runner.hash_evidence(root)
-            self.assertTrue(evidence.verify_bundle(root, COMMIT))
-            self.assertFalse(evidence.verify_bundle(root, 'c' * 40))
+            self.assertTrue(evidence.verify_bundle(root, COMMIT, source))
+            self.assertFalse(evidence.verify_bundle(root, 'c' * 40, source))
+            self.assertFalse(evidence.verify_bundle(root, COMMIT, {**source, 'git_tree': 'e' * 40}))
+            inventory['packages']['django'] = '5.2.18'
+            runner.write_json(root / 'summary.json', summary)
+            runner.hash_evidence(root)
+            self.assertFalse(evidence.verify_bundle(root, COMMIT, source))
+            inventory['packages']['django'] = '5.2.17'
+            runner.write_json(root / 'summary.json', summary)
+            runner.hash_evidence(root)
             report_file = root / 'run-1.json'
             report_file.write_text(report_file.read_text() + '\n')
-            self.assertFalse(evidence.verify_bundle(root, COMMIT))
+            self.assertFalse(evidence.verify_bundle(root, COMMIT, source))
             runner.hash_evidence(root)
-            self.assertTrue(evidence.verify_bundle(root, COMMIT))
+            self.assertTrue(evidence.verify_bundle(root, COMMIT, source))
             results[-1]['status'] = 'inconclusive'
             runner.write_json(root / 'summary.json', summary)
             runner.hash_evidence(root)
-            self.assertFalse(evidence.verify_bundle(root, COMMIT))
+            self.assertFalse(evidence.verify_bundle(root, COMMIT, source))
+
 
     def test_https_requires_real_reuse_counters(self):
         arm = evidence.definition('private-https', COMMIT)
@@ -244,6 +271,38 @@ class EvidenceTests(unittest.TestCase):
         altered = transport()
         altered['counts']['upstream_reused'] = 0
         self.assertFalse(evidence.report_passed(report, arm, 0, altered))
+
+
+class PackageTests(unittest.TestCase):
+    def test_exact_source_round_trip_preserves_baseline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / 'repo'
+            repo.mkdir()
+            git = packager.git
+            git('init', '-q', root=repo)
+            source = repo / packager.PROVISIONING
+            source.parent.mkdir()
+            for revision in ('baseline', 'candidate'):
+                source.write_text(revision + '\n')
+                git('add', packager.PROVISIONING, root=repo)
+                git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                    'commit', '-qm', revision, root=repo)
+                if revision == 'baseline':
+                    baseline = git('rev-parse', 'HEAD', root=repo).decode().strip()
+            candidate = git('rev-parse', 'HEAD', root=repo).decode().strip()
+            (repo / '.env').write_text('synthetic untracked input\n')
+            output = root / 'out'
+            packager.package(repo, candidate, output, baseline)
+            subprocess.run(['sha256sum', '--strict', '--check', 'SHA256SUMS'], cwd=output,
+                           check=True, capture_output=True)
+            clone = root / 'clone'
+            git('clone', '-q', '--no-checkout', str(output / 'source.bundle'), str(clone), root=root)
+            git('switch', '--detach', candidate, root=clone)
+            self.assertFalse((clone / '.env').exists())
+            self.assertEqual(git('show', f'{baseline}:{packager.PROVISIONING}', root=clone), b'baseline\n')
+            self.assertEqual((clone / packager.PROVISIONING).read_text(), 'candidate\n')
+
 
 
 class OrchestrationTests(unittest.TestCase):

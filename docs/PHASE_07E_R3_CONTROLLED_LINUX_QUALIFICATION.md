@@ -6,7 +6,7 @@ Engineering qualification remains open and Phase 07F remains blocked. The starti
 
 | Layer | Observed |
 | --- | --- |
-| Physical Windows host | A read-only Windows query reported an Intel Celeron N4020 with two logical processors and two processor registry entries. No user `.wslconfig` was present. The ordinary Codex sandbox blocked the Windows interop call. |
+| Physical Windows host | HP ProBook x360 11 G5 EE with an Intel Celeron N4020, two physical cores, two logical processors and 3.82 GB usable RAM. No user `.wslconfig` was present. |
 | WSL guest | Ubuntu 24.04.5 LTS, x86-64, kernel 6.18.58.1-microsoft-standard-WSL2. The kernel exposes only CPUs 0–1 as possible, present and online. About 1.8 GiB RAM and 1.0 GiB swap are visible. |
 | Visible session cgroups | The process belongs to `/non-systemd`. Its effective CPU set is `0-1`, its CPU quota is unlimited, and its memory cap is unlimited. The preflight records the visible ancestor controls as well. |
 | Codex process | Affinity matches the two online guest CPUs. The process is sandboxed. It cannot read the local Docker API socket or invoke Windows interop without escalation. |
@@ -34,9 +34,11 @@ The runner builds the tracked backend tree at each revision and pulls the operat
 
 Publication arms mount a private disposable scratch directory. A run-scoped Unix socket passes validated render operations to the existing nonroot renderer launcher. It also streams the original PostgreSQL tools through the disposable database container during backup overlap. The application receives no Docker socket. Renderer input and output are confined to the arm's scratch directory. Normal completion, arm failures and SIGINT/SIGTERM retain available reports, logs and exit status and clean up this run's containers. A daemon failure or SIGKILL can require recovery using the recorded IDs and run token.
 
-The manifest binds the exact candidate SHA to ordered workload definitions, image IDs, preflight allocation, per-arm resource snapshots, exits, and SHA-256 hashes of retained evidence. Offline verification checks raw reports independently. An interrupted, incomplete, comparison or scale-only bundle cannot qualify the suite. The older controlled runner and release-evidence format remain available.
+The manifest binds the exact candidate SHA and Git tree to ordered workload definitions, image IDs, Python and npm package inventories, the Node and PostgreSQL runtime versions, source file hashes, preflight allocation, per-arm resource snapshots, exits, and SHA-256 hashes of retained evidence. A host-side cgroup lookup checks ancestor quotas for each container in addition to its in-container CPU, memory and swap controls. Offline verification reads the expected source fingerprints and dependency locks from the exact Git commit. An interrupted, incomplete, comparison or scale-only bundle cannot qualify the suite. The older controlled runner and release-evidence format remain available.
 
 ### Dedicated host commands
+
+The portable source package carries the exact committed candidate and its comparison baseline to an independent Ubuntu host. The provisioning guide covers package export and transfer, Ubuntu and Docker setup, execution, and evidence collection. [Dedicated Ubuntu provisioning guide](PHASE_07E_R3_UBUNTU_PROVISIONING.md)
 
 Use a local Linux Docker Engine with cgroup v2, four reserved logical CPUs, a dedicated nonroot Docker operator, OpenSSL, and at least 12 GiB of usable RAM for the full suite. Provision above 12 GiB if kernel reservations reduce the visible allocation. Scale-only and alternating runs require at least 8 GiB. Keep at least 40 GiB available on both the Docker and evidence filesystems. Use a fixed-size dedicated filesystem or quota, keep the evidence path short for the Unix socket, and record filesystem type, mount options, throughput, competing workloads and host pressure for the qualification review.
 
@@ -117,3 +119,9 @@ populations and differences between waves limit attribution.
 The integrated runner has local tests for resource rejection, orchestration, workload definitions, evidence validation and private TLS streaming. A capped disposable PostgreSQL 17 smoke test exported a live snapshot, restored it to a separate synthetic database through the tool bridge, and verified the restored row. Mocked workload reports exercise validation only. The current two-CPU host cannot provide empirical results for any controlled performance lane. The full suite and the alternating comparison remain pending on a qualifying host. Retain all historical failures and the raw evidence from every new arm. [Scale and original 120-second workflow](../.github/workflows/performance-qualification.yml) · [Extended endurance and backup overlap workflow](../.github/workflows/operational-reliability.yml)
 
 Phase 07F remains blocked pending the controlled evidence, accepted target topology qualification and all fourteen hosted workflows on the exact delivered SHA, including both mandatory one-hour jobs. Other Q05 release and named staff acceptance gates still apply.
+
+| Evidence provenance | What it can establish |
+| --- | --- |
+| Development laptop | Unit and integration behavior, package round-trip, negative preflight, and a capped PostgreSQL smoke test. |
+| GitHub Actions | Functional and regression results for the exact delivered commit, including the existing hosted workload recipes. |
+| Dedicated Ubuntu allocation | Controlled latency and correctness, backup overlap and private HTTPS reuse under the required allocation. |

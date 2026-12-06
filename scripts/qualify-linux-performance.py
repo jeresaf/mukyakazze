@@ -24,7 +24,6 @@ from uuid import uuid4
 
 
 REFERENCE_CPUS = 4
-POSTGRES = 'postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
 APP_MEMORY, DB_MEMORY = '4g', '2g'
 GIB = 1024 ** 3
 MIN_MEMORY = 8 * GIB
@@ -44,7 +43,7 @@ def cpu_set(value):
     return cpus
 
 
-def container_snapshot(container, cpus, memory, cpu_quota=REFERENCE_CPUS):
+def container_snapshot(container, cpus, memory, cpu_quota=REFERENCE_CPUS, shared_memory=MIN_MEMORY):
     raw = docker('exec', container, 'sh', '-ec',
                  'for name do printf "@@%s\\n" "$name"; cat "/sys/fs/cgroup/$name"; done',
                  'snapshot', *CGROUP_FILES)
@@ -61,6 +60,15 @@ def container_snapshot(container, cpus, memory, cpu_quota=REFERENCE_CPUS):
         raise RuntimeError('Container CPU quota differs from the requested allocation')
     if data['memory.swap.max'] != '0':
         raise RuntimeError('Container swap is enabled')
+    pid = int(docker('inspect', '--format', '{{.State.Pid}}', container))
+    if pid <= 0:
+        raise RuntimeError('Container process is absent from the host cgroup hierarchy')
+    data['host_cgroup_limits'] = host_cgroup_limits(membership=Path(f'/proc/{pid}/cgroup'))
+    groups = data['host_cgroup_limits']
+    leaf = next(iter(groups))
+    if leaf == '.' or groups[leaf].get('cpu.max') != data['cpu.max'] or groups[leaf].get('memory.max') != data['memory.max']:
+        raise RuntimeError('Host cgroup lookup does not identify the container limits')
+    check_host_cgroup_limits({name: limits for name, limits in groups.items() if name != leaf}, shared_memory)
     return data
 
 
@@ -87,11 +95,11 @@ def host_cgroup_limits(root=Path('/sys/fs/cgroup'), membership=Path('/proc/self/
     return limits
 
 
-def check_host_cgroup_limits(limits, minimum_memory=MIN_MEMORY):
+def check_host_cgroup_limits(limits, minimum_memory=MIN_MEMORY, minimum_cpus=REFERENCE_CPUS):
     for group, controls in limits.items():
         quota, period = controls.get('cpu.max', 'max 100000').split()
-        if quota != 'max' and int(quota) < REFERENCE_CPUS * int(period):
-            raise RuntimeError(f'Host cgroup {group} CPU quota is below four CPUs')
+        if quota != 'max' and int(quota) < minimum_cpus * int(period):
+            raise RuntimeError(f'Host cgroup {group} CPU quota is below {minimum_cpus} CPUs')
         memory = controls.get('memory.max', 'max')
         if memory != 'max' and int(memory) < minimum_memory:
             raise RuntimeError(f'Host cgroup {group} memory limit is below {minimum_memory // GIB} GiB')
@@ -139,6 +147,7 @@ def write_json(path, value):
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 EVIDENCE = runpy.run_path(str(SCRIPT_DIR / 'linux-performance-evidence.py'))
+POSTGRES = EVIDENCE['POSTGRES']
 
 
 def publication_bridge(*args):
@@ -213,7 +222,9 @@ def preflight(metadata, cpuset, directory, minimum_memory):
         endpoint, engine = engine_info()
         metadata.update(docker_engine_cpus=engine['NCPU'], docker_engine_memory_bytes=engine['MemTotal'],
                         docker_version=engine['ServerVersion'], docker_root=engine['DockerRootDir'],
-                        docker_storage_driver=engine['Driver'])
+                        docker_storage_driver=engine['Driver'],
+                        docker_architecture={'x86_64': 'amd64', 'aarch64': 'arm64'}.get(
+                            engine['Architecture'], engine['Architecture']))
         if engine['NCPU'] < REFERENCE_CPUS:
             problems.append('Docker exposes fewer than four CPUs')
         # Linux reports usable RAM after kernel reservation. Size the allocation
@@ -257,6 +268,47 @@ def build_image(revision, tag, renderer=False):
         with archive.open('rb') as stream:
             checked('docker', 'build', '--pull', *options, '-t', tag, '-', stdin=stream)
     return docker('image', 'inspect', '--format', '{{.Id}}', tag)
+
+
+def probe_runtime(component, image, cpus, token):
+    identity = json.loads(docker('image', 'inspect', '--format', '{{json .}}', image))
+    entry, args = 'postgres', ['--version']
+    if component != 'postgres':
+        entry = 'python'
+        args = ['-c', '''
+import importlib.metadata
+import json
+from pathlib import Path
+import platform
+import subprocess
+import sys
+
+components = {"python": platform.python_version(),
+              "packages": {dist.metadata["Name"]: dist.version for dist in importlib.metadata.distributions()}}
+if sys.argv[1] == "renderer":
+    components["node"] = subprocess.check_output(["node", "--version"], text=True).strip()
+    app = Path("/app/apps/admin-web")
+    lock = json.loads((app / "node_modules/.package-lock.json").read_text())
+    components["npm_packages"] = {
+        name: json.loads((app / name / "package.json").read_text())["version"]
+        for name in lock["packages"]
+    }
+print(json.dumps(components))
+''', component]
+    name = f'muk-perf-probe-{token}-{component}'
+    memory = APP_MEMORY if component == 'app' else DB_MEMORY
+    try:
+        output = docker('run', '--rm', '--pull', 'never', '--name', name, '--network', 'none',
+                        '--cpuset-cpus', cpus, '--cpus', '4', '--memory', memory, '--memory-swap', memory,
+                        '--entrypoint', entry, image, *args)
+    except (KeyboardInterrupt, OSError, subprocess.SubprocessError):
+        subprocess.run(['docker', 'rm', '-f', '-v', name], capture_output=True, timeout=60)
+        raise
+    values = {'version': output} if component == 'postgres' else json.loads(output)
+    if 'packages' in values:
+        normalize = EVIDENCE['normalized_name']
+        values['packages'] = {normalize(name): version for name, version in values['packages'].items()}
+    return {**values, 'image': identity['Id'], 'architecture': identity['Architecture'], 'os': identity['Os']}
 
 
 def wait_for_database(db_id):
@@ -314,12 +366,14 @@ def prepare_publication(directory, private_https):
         (directory / 'tls.key').chmod(0o600)
 
 
-def snapshot(app, db, cpus):
-    return {'host_pressure': host_pressure(), 'app': container_snapshot(app, cpus, 4 * GIB),
-            'db': container_snapshot(db, cpus, 2 * GIB)}
+def snapshot(app, db, cpus, shared_memory):
+    return {'host_pressure': host_pressure(),
+            'app': container_snapshot(app, cpus, 4 * GIB, shared_memory=shared_memory),
+            'db': container_snapshot(db, cpus, 2 * GIB, shared_memory=shared_memory)}
 
 
-def run_arm(workload, result, *, token, out, cpus, db_image, app_image, renderer, endpoint):
+def run_arm(workload, result, *, token, out, cpus, db_image, app_image, renderer, endpoint,
+            shared_memory=MIN_MEMORY):
     index = result['replicate']
     db_name, app_name = (f'muk-perf-{service}-{token}-{index}' for service in ('db', 'app'))
     created = []
@@ -354,7 +408,7 @@ def run_arm(workload, result, *, token, out, cpus, db_image, app_image, renderer
 
                 def observe(container):
                     result['renderer_snapshots'].append({
-                        'container_id': container, **container_snapshot(container, cpus, 2 * GIB, 2),
+                        'container_id': container, **container_snapshot(container, cpus, 2 * GIB, 2, shared_memory),
                     })
 
                 service = publication_bridge(directory, db_id, renderer, cpus, Path('backend/isolated_renderer.py'),
@@ -372,13 +426,13 @@ def run_arm(workload, result, *, token, out, cpus, db_image, app_image, renderer
             app_id = app.stdout.strip()
             with service:
                 docker('start', app_id)
-                result['before'] = snapshot(app_id, db_id, cpus)
+                result['before'] = snapshot(app_id, db_id, cpus, shared_memory)
                 docker('exec', app_id, 'mkfifo', '/tmp/qualification-exit')
                 docker('exec', app_id, 'touch', '/tmp/qualification-start')
                 completion = checked('docker', 'exec', app_id, 'cat', '/tmp/qualification-exit',
                                      capture_output=True, text=True, timeout=1800 + workload['duration_seconds'])
                 result['exit_code'] = int(completion.stdout)
-                result['after'] = snapshot(app_id, db_id, cpus)
+                result['after'] = snapshot(app_id, db_id, cpus, shared_memory)
             result['oom_killed'] = any(
                 dict(line.split() for line in result['after'][name]['memory.events'].splitlines()).get('oom_kill') != '0'
                 for name in ('app', 'db'))
@@ -463,7 +517,7 @@ def main():
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     print(f'Evidence: {out}', flush=True)
     manifest = out / 'summary.json'
-    metadata = {'schema': 1, 'source_commit': commit, 'mode': mode, 'workloads': workloads,
+    metadata = {'schema': 2, 'source_commit': commit, 'mode': mode, 'workloads': workloads,
                 'environment': 'controlled-linux-docker', 'host_release': platform.release(),
                 'wsl': 'microsoft' in platform.release().lower(),
                 'host_affinity': sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else [],
@@ -474,7 +528,8 @@ def main():
     tags = []
     lock = None
     try:
-        endpoint = preflight(metadata, args.cpuset, evidence_root, FULL_MEMORY if mode == 'suite' else MIN_MEMORY)
+        shared_memory = FULL_MEMORY if mode == 'suite' else MIN_MEMORY
+        endpoint = preflight(metadata, args.cpuset, evidence_root, shared_memory)
         if args.preflight:
             metadata['status'] = 'preflight-passed'
             return 0
@@ -497,6 +552,15 @@ def main():
             tag = f'muk-perf-renderer:{token}'
             tags.append(tag)
             metadata['renderer_images'][commit] = build_image(commit, tag, renderer=True)
+            metadata['source_inputs'] = EVIDENCE['source_inputs'](commit)
+            metadata['runtime'] = {component: probe_runtime(component, image, args.cpuset, token)
+                                   for component, image in (
+                                       ('postgres', db_image),
+                                       ('app', metadata['app_images'][commit]),
+                                       ('renderer', metadata['renderer_images'][commit]),
+                                   )}
+            if not EVIDENCE['runtime_matches'](metadata, metadata['source_inputs']):
+                raise RuntimeError('Measured runtime versions differ from the exact source dependency pins')
         write_json(manifest, metadata)
         for index, workload in enumerate(workloads, 1):
             print(f'Qualification {index}/{len(workloads)} {workload["lane"]} at {workload["source_commit"]}', flush=True)
@@ -506,7 +570,7 @@ def main():
             try:
                 run_arm(workload, result, token=token, out=out, cpus=args.cpuset, db_image=db_image,
                         app_image=metadata['app_images'][revision], renderer=metadata['renderer_images'].get(revision),
-                        endpoint=endpoint)
+                        endpoint=endpoint, shared_memory=shared_memory)
             finally:
                 write_json(manifest, metadata)
         statuses = {result['status'] for result in metadata['results']}

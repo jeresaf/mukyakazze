@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 import re
 import runpy
+import subprocess
 
 BASELINE = '876c67c556342eed5f9be38735cb7f799e27d87a'
+POSTGRES = 'postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9'
 COUNT_64_MIB = 64 * 1024**2
 IMAGE = re.compile(r'sha256:[a-f0-9]{64}')
 SCALE_LANES = ('scale-1', 'scale-2', 'scale-3')
@@ -44,6 +46,61 @@ def read_json(path):
         return obj
 
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+
+
+def normalized_name(name):
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+
+def source_inputs(commit):
+    paths = ('backend/requirements.txt', 'backend/requirements.lock.txt', 'backend/Dockerfile',
+             'deploy/renderer/Dockerfile', 'apps/admin-web/package-lock.json',
+             'backend/performance_qualification.py', 'backend/publication_performance.py',
+             'backend/performance_https.py', '.github/workflows/performance-qualification.yml',
+             '.github/workflows/operational-reliability.yml', 'scripts/qualify-linux-performance.py',
+             'scripts/linux-performance-evidence.py', 'scripts/linux-performance-bridge.py')
+    files = {}
+    for path in paths:
+        contents = subprocess.check_output(['git', 'show', f'{commit}:{path}'], timeout=30)
+        files[path] = hashlib.sha256(contents).hexdigest()
+        if path == 'backend/requirements.lock.txt':
+            packages = {}
+            for line in contents.decode().splitlines():
+                if not line.strip() or line.lstrip().startswith('#'):
+                    continue
+                name, version = line.split('==')
+                packages[normalized_name(name)] = version
+        if path == 'apps/admin-web/package-lock.json':
+            lock = json.loads(contents)['packages']
+            npm = {name: entry['version'] for name, entry in lock.items() if name}
+            direct = sorted(f'node_modules/{name}' for group in ('dependencies', 'devDependencies')
+                            for name in lock[''][group])
+    tree = subprocess.check_output(['git', 'rev-parse', f'{commit}^{{tree}}'], text=True, timeout=30).strip()
+    return {'git_tree': tree, 'files_sha256': files, 'python_lock': packages, 'npm_lock': npm, 'npm_direct': direct}
+
+
+def runtime_matches(summary, source):
+    commit = summary['source_commit']
+    if summary['postgres_image'] != POSTGRES or summary['source_inputs'] != source:
+        return False
+    runtime = summary['runtime']
+    for component, image in (('app', summary['app_images'][commit]),
+                             ('renderer', summary['renderer_images'][commit])):
+        measured = runtime[component]
+        if (measured['image'] != image or measured['os'] != 'linux'
+                or measured['architecture'] != summary['docker_architecture']
+                or not re.fullmatch(r'3\.13\.\d+', measured['python'])
+                or any(measured['packages'].get(name) != version for name, version in source['python_lock'].items())
+                or measured['packages'].keys() - source['python_lock'].keys() - {'pip', 'setuptools', 'wheel'}):
+            return False
+    db = runtime['postgres']
+    installed = runtime['renderer']['npm_packages']
+    return (bool(re.fullmatch(r'v22\.\d+\.\d+', runtime['renderer']['node']))
+            and all(name in installed for name in source['npm_direct'])
+            and all(source['npm_lock'].get(name) == version for name, version in installed.items())
+            and db['image'] == summary['postgres_image_id'] and db['os'] == 'linux'
+            and db['architecture'] == summary['docker_architecture']
+            and bool(re.fullmatch(r'postgres \(PostgreSQL\) 17\.\d+(?: .*)?', db['version'])))
 
 
 def section_passed(section):
@@ -163,7 +220,7 @@ def report_passed(report, workload, exit_code, transport=None):
         return False
 
 
-def verify_bundle(root, commit):
+def verify_bundle(root, commit, source=None):
     """Recompute suite acceptance from evidence. Comparison and partial bundles cannot qualify."""
     try:
         checksums = {}
@@ -184,7 +241,7 @@ def verify_bundle(root, commit):
                 return False
         summary = read_json(root / 'summary.json')
         expected = plan(commit, 'suite')
-        if (summary['schema'] != 1 or summary['mode'] != 'suite' or summary['source_commit'] != commit
+        if (summary['schema'] != 2 or summary['mode'] != 'suite' or summary['source_commit'] != commit
                 or summary['environment'] != 'controlled-linux-docker' or summary['cpu_count'] != 4
                 or summary['preflight_blockers'] != [] or summary['docker_engine_cpus'] < 4
                 or summary['docker_engine_memory_bytes'] < 12 * 1024**3
@@ -192,7 +249,8 @@ def verify_bundle(root, commit):
                 or len(summary['results']) != len(expected)
                 or not IMAGE.fullmatch(summary['postgres_image_id'])
                 or not IMAGE.fullmatch(summary['app_images'][commit])
-                or not IMAGE.fullmatch(summary['renderer_images'][commit])):
+                or not IMAGE.fullmatch(summary['renderer_images'][commit])
+                or not runtime_matches(summary, source if source is not None else source_inputs(commit))):
             return False
         for index, (workload, result) in enumerate(zip(expected, summary['results']), 1):
             if (result['workload'] != workload or result['status'] != 'pass' or result['replicate'] != index
@@ -214,7 +272,7 @@ def verify_bundle(root, commit):
             if not report_passed(report, workload, result['exit_code'], transport):
                 return False
         return True
-    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return False
 
 
@@ -231,7 +289,27 @@ def cpus(value):
 
 def valid_snapshot(data, cpuset, memory_gib, cpu_count):
     quota, period = map(int, data['cpu.max'].split())
+    memory = memory_gib * 1024**3
+    groups = data['host_cgroup_limits']
+    leaf = max(groups, key=len)
     return (len(cpus(cpuset)) == 4 and cpus(data['cpuset.cpus.effective']) == cpus(cpuset)
             and period > 0 and quota == period * cpu_count and data['memory.swap.max'] == '0'
-            and int(data['memory.max']) == memory_gib * 1024**3
+            and int(data['memory.max']) == memory
+            and leaf != '.' and groups[leaf].get('cpu.max') == data['cpu.max']
+            and groups[leaf].get('memory.max') == data['memory.max']
+            and valid_ancestor_limits({name: controls for name, controls in groups.items() if name != leaf},
+                                      4, 12 * 1024**3)
             and dict(line.split() for line in data['memory.events'].splitlines()).get('oom_kill') == '0')
+
+
+def valid_ancestor_limits(limits, cpu_count, memory):
+    if '.' not in limits:
+        return False
+    for controls in limits.values():
+        quota, period = controls.get('cpu.max', 'max 100000').split()
+        mem = controls.get('memory.max', 'max')
+        if int(period) <= 0 or (quota != 'max' and int(quota) < cpu_count * int(period)):
+            return False
+        if mem != 'max' and int(mem) < memory:
+            return False
+    return True
