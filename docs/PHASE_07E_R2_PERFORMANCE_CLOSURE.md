@@ -1,5 +1,7 @@
 # Phase 07E-R2 performance investigation
 
+The R3 follow-up records the Ubuntu WSL allocation check, the newer candidate’s two hosted hour results and the outstanding controlled Linux evidence. [Phase 07E-R3 qualification](PHASE_07E_R3_CONTROLLED_LINUX_QUALIFICATION.md)
+
 Engineering closure remains open. The current comparison starts at
 `72fa4dbae00e25834eca8a657aee5f68e1420c0a`. Its last fully qualified
 engineering baseline is `876c67c556342eed5f9be38735cb7f799e27d87a`.
