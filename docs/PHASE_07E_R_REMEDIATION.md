@@ -53,4 +53,8 @@ Runtime stays at 4×4 with original 500 ms read and 1,000 ms ordinary write budg
 
 ## Acceptance record
 
+Phase 07E-R2 retains the latest failed and passing hour, adds same-allocation
+worker-layout comparisons and records the engineering gate as open pending
+the exact-commit results. [Performance closure record](PHASE_07E_R2_PERFORMANCE_CLOSURE.md)
+
 Accept engineering only after the mandatory exact-commit workflows and individual latency and correctness gates are verified. Keep source-bound browser, timing, artifact-integrity and recovery evidence alongside the release record. Staff observations and signatures stay blank until the authorized exercise. Owner approvals for privacy, retention, media rights, infrastructure, and deployment remain separate. [UAT matrix](UAT_ACCEPTANCE_MATRIX.md) · [Defect register](STAFF_ACCEPTANCE_FORM.md) · [Eighteen Q05 gates](PHASE_07D_DISASTER_RECOVERY_AND_STORAGE.md#eighteen-q05-gates)

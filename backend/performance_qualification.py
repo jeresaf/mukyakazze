@@ -9,6 +9,8 @@ import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, time as clock
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
@@ -18,12 +20,14 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from performance_diagnostics import client_release, occupancy_evidence, record_request, request_evidence, sample_resources
+from performance_executor import executor_evidence
+from performance_topology import PRIMARY_PORT, Pool, configured_layout, fixture_port
 
 PROFILES = {'smoke': (5000, 10, 3), 'scale': (50000, 50, 2), 'capacity': (50000, 100, 1)}
 DAY = date(2027, 1, 1)
 IMPORT_DAY = date(2028, 1, 1)
 BASE = '/api/v1/admin/'
-HOST, PORT = '127.0.0.1', 8091
+HOST, PORT = '127.0.0.1', PRIMARY_PORT
 SERVER_CONFIGS = {'4x8': (4, 8), '4x4': (4, 4), '8x2': (8, 2), '4x2': (4, 2)}
 BUDGET_MS = {'statistics': 500, 'listing': 500, 'search': 500,
              'date_filter': 500, 'report': 500, 'create': 1000}
@@ -88,6 +92,7 @@ class BrowserlessClient:
         self.user_id = str(user_id)
         self.cookies = {'sessionid': session_key}
         self.csrf = None
+        self.layout = configured_layout()
         self.diagnostics = defaultdict(lambda: defaultdict(list))
 
     def request(self, method, path, payload=None, multipart=None):
@@ -107,7 +112,7 @@ class BrowserlessClient:
         elif payload is not None:
             body = json.dumps(payload).encode()
             headers['Content-Type'] = 'application/json'
-        connection = HTTPConnection(HOST, PORT, timeout=180)
+        connection = HTTPConnection(HOST, fixture_port(self.layout, method, path), timeout=180)
         started = time.perf_counter()
         released = client_release.get()
         try:
@@ -433,6 +438,7 @@ def main():
     require(profile in PROFILES, 'Invalid workload profile')
     total, workers, rounds = PROFILES[profile]
     server_name, processes, threads = server_config()
+    layout = configured_layout()
     os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
     import django
     django.setup()
@@ -448,27 +454,27 @@ def main():
     comparison = os.getenv('PERF_OPS_COMPARISON') == '1'
     if comparison:
         report['exploratory_comparison'] = True
+    if layout:
+        report['server']['exploratory_layout'] = os.environ['PERF_R2_LAYOUT']
+        report['server']['workers'] = sum(pool.workers for pool in layout)
+        report['server']['threads_per_worker'] = layout[0].threads if len(layout) == 1 else None
+        report['server']['pools'] = [asdict(pool) for pool in layout]
+        report['server']['maximum_persistent_web_connections'] = sum(pool.threads * pool.workers for pool in layout)
     output = Path('performance-results.json')
     try:
         clients, category, venue, promoter = seed(total, workers, report)
-        with tempfile.TemporaryFile() as log:
-            server = subprocess.Popen([sys.executable,__file__,'serve'], stdout=log, stderr=log)
+        with tempfile.TemporaryFile() as log, ExitStack() as cleanup:
+            pools = layout or (Pool('shared', PORT, processes, threads),)
+            servers = []
             try:
-                for _ in range(60):
-                    require(server.poll() is None, 'HTTP server exited during startup')
-                    connection = HTTPConnection(HOST, PORT, timeout=2)
-                    try:
-                        connection.request('GET','/health/ready/')
-                        response = connection.getresponse(); response.read()
-                        if response.status == 200:
-                            break
-                    except OSError:
-                        pass
-                    finally:
-                        connection.close()
-                    time.sleep(1)
-                else:
-                    raise RuntimeError('HTTP server did not become ready')
+                for pool in pools:
+                    command = [sys.executable, __file__, 'serve']
+                    if layout:
+                        command.append(pool.name)
+                    server = subprocess.Popen(command, stdout=log, stderr=log)
+                    cleanup.callback(stop_server, server)
+                    servers.append(server)
+                    wait_for_server(server, pool.port)
                 with sample_resources(report.setdefault('legacy_diagnostics', {}), listener_port=PORT):
                     if profile == 'capacity':
                         run_capacity(clients, report)
@@ -485,17 +491,18 @@ def main():
                         report['legacy_diagnostics']['mixed_request_p95'] = request_evidence(clients)
                 if profile == 'scale' and os.getenv('PERF_PUBLICATION_MIXED') == '1':
                     from publication_performance import run_publication_workload
-                    run_publication_workload(clients, total, report, server_pid=server.pid)
+                    run_publication_workload(clients, total, report, server_pids=[server.pid for server in servers])
                 report['gin_index']['after_workload'] = gin_snapshot()
             finally:
-                report['server_exit_before_cleanup'] = server.poll()
-                server.terminate()
-                try:
-                    server.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    server.kill(); server.wait()
+                if servers:
+                    report['server_exit_before_cleanup'] = servers[0].poll()
+                if layout:
+                    report['pool_exits_before_cleanup'] = [server.poll() for server in servers]
+                cleanup.close()
                 if os.getenv('PERF_OPS_OCCUPANCY') == '1':
                     report['worker_ownership'] = occupancy_evidence(log)
+                if layout:
+                    report['executor_distribution'] = executor_evidence(log)
     finally:
         output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
         print(json.dumps(report,indent=2),flush=True)
@@ -511,14 +518,49 @@ def main():
                     'Publication endurance qualification failed; see retained evidence')
 
 
-def serve():
+def wait_for_server(server, port):
+    for _ in range(60):
+        require(server.poll() is None, 'HTTP server exited during startup')
+        connection = HTTPConnection(HOST, port, timeout=2)
+        try:
+            connection.request('GET', '/health/ready/')
+            response = connection.getresponse()
+            response.read()
+            if response.status == 200:
+                return
+        except OSError:
+            pass
+        finally:
+            connection.close()
+        time.sleep(1)
+    raise RuntimeError('HTTP server did not become ready')
+
+
+def stop_server(server):
+    if server.poll() is not None:
+        return
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+
+
+def serve(pool_name='shared'):
     # Production-grade WSGI server on loopback, isolated qualification only.
     guard()
     _, processes, threads = server_config()
+    layout = configured_layout()
+    pool = next((pool for pool in layout if pool.name == pool_name), None) if layout else Pool('shared', PORT, processes, threads)
+    require(pool is not None and pool.name == pool_name, 'Unknown qualification worker pool')
+    if layout:
+        os.environ['PERF_WORKER_POOL'] = pool.name
     worker_class = 'operational_worker.ObservedWorker' if os.getenv('PERF_OPS_ATTRIBUTION') == '1' else 'gthread'
     os.execv(sys.executable, [sys.executable, '-m', 'gunicorn',
-             '--bind', f'{HOST}:{PORT}', '--worker-class', worker_class,
-             '--workers', str(processes), '--threads', str(threads), '--backlog', '256',
+             '--bind', f'{HOST}:{pool.port}', '--worker-class', worker_class,
+             '--workers', str(pool.workers), '--threads', str(pool.threads), '--backlog', '256',
+             '--worker-connections', str(pool.connections),
              '--timeout', '180', '--graceful-timeout', '10',
              'performance_wsgi:application'])
 
@@ -546,8 +588,8 @@ def run_capacity(clients, report):
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['serve']:
-        serve()
+    if sys.argv[1:2] == ['serve'] and len(sys.argv) <= 3:
+        serve(*sys.argv[2:])
     else:
         require(not sys.argv[1:], 'Invalid arguments')
         main()

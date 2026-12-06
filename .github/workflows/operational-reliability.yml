@@ -108,3 +108,49 @@ jobs:
           path: backend/performance-results.json
           if-no-files-found: warn
           retention-days: 30
+  worker-layout-comparison:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [admission, distribution, split2, split4]
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env: {POSTGRES_DB: muk_perf_ci, POSTGRES_USER: muk_perf_ci, POSTGRES_PASSWORD: disposable-07er2-paired}
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U muk_perf_ci -d muk_perf_ci" --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: synthetic-07er2-matched-key-never-used-for-service-0123456789
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1'
+      POSTGRES_DB: muk_perf_ci
+      POSTGRES_USER: muk_perf_ci
+      POSTGRES_PASSWORD: disposable-07er2-paired
+      POSTGRES_HOST: '127.0.0.1'
+      PERF_DISPOSABLE_DATABASE: muk_perf_ci
+      PERF_PROFILE: scale
+      PERF_SERVER_CONFIG: 4x4
+      PERF_GIN_FASTUPDATE: 'off'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: python -m pip install -r backend/requirements.lock.txt
+      - name: Alternate an original layout and a worker alternative
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PERF_R2_ALTERNATIVE: ${{ matrix.layout }}
+        run: |
+          git archive HEAD | docker build --pull -f deploy/renderer/Dockerfile -t muk-ops-renderer -
+          bash deploy/recovery/compare-worker-layouts.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: phase07er2-${{ matrix.layout }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/muk-07er2-${{ matrix.layout }}/
+          if-no-files-found: warn
+          retention-days: 30

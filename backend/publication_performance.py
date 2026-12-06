@@ -58,7 +58,7 @@ def seed_publication(clients):
     return fleet, routes, expected, jobs, root, REAL_IMAGE, edition['id'], fixture, publisher
 
 
-def run_publication_workload(clients, total, report, *, server_pid):
+def run_publication_workload(clients, total, report, *, server_pids):
     from django.db import connections
 
     from editorial.models import DistributionEvent, RenderJob
@@ -70,6 +70,12 @@ def run_publication_workload(clients, total, report, *, server_pid):
     data = report['publication_mixed'] = {'correctness_passed': False, 'waves': 12,
                                          'concurrent_http_sessions': len(clients)}
     fleet, receipts, expected, jobs, root, image, edition, fixture, publisher = seed_publication(clients)
+    if os.getenv('PERF_R2_LAYOUT') is not None:
+        outsider = fleet[4]
+        status, _, _ = outsider.request('GET', receipts[fleet[0].user_id])
+        data['unauthorized_receipt_status'] = status
+        require(status == 404, 'Unentitled requester reached receipt artifact')
+        outsider.diagnostics.clear()
     data['measurements'] = {}
     outcomes = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'publication_download')}
     started, overlap = monotonic(), 0
@@ -126,14 +132,15 @@ def run_publication_workload(clients, total, report, *, server_pid):
     data['correctness_passed'] = True
     data['latency_targets_met'] = all(data['measurements'][key]['budget_met'] for key in outcomes if key in BUDGET_MS)
     if os.getenv('PERF_PUBLICATION_ENDURANCE') == '1':
-        run_endurance(fleet, root, fixture, publisher, report, server_pid=server_pid)
+        run_endurance(fleet, root, fixture, publisher, report, server_pids=server_pids)
 
 
-def workload_resources(server_pid, root, wave):
+def workload_resources(server_pids, root, wave):
     from django.conf import settings
     from django.db import connection
 
-    children = Path(f'/proc/{server_pid}/task/{server_pid}/children').read_text().split()
+    children = [child for pid in server_pids
+                for child in Path(f'/proc/{pid}/task/{pid}/children').read_text().split()]
     rss, descriptors = [], []
     for pid in children:
         process = Path('/proc') / pid
@@ -160,7 +167,7 @@ def workload_resources(server_pid, root, wave):
             'fixture_bytes': allocated}
 
 
-def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
+def run_endurance(fleet, root, fixture, publisher, report, *, server_pids):
     from django.conf import settings
     from django.db import connections
 
@@ -173,6 +180,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     duration = int(os.getenv('PERF_OPS_DURATION', '120'))
     require(duration in (120, 900, 3600), 'Unsupported endurance duration')
     extended = duration > 120
+    large_transfers = extended or os.getenv('PERF_R2_LAYOUT') is not None
     backup_experiment = os.getenv('PERF_DR_BACKUP') == '1'
     interval = 5
     waves = duration // interval
@@ -197,7 +205,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
         try:
             approved = corrected(fixture)
             job, path, edition, _ = publish(approved, root, publisher, real=True,
-                                            pdf_bytes=MAX_FILE_BYTES if extended else None)
+                                            pdf_bytes=MAX_FILE_BYTES if large_transfers else None)
             files = list(job.artifacts.exclude(name='caption.txt').order_by('size').values('name', 'sha256', 'size'))
             receipts = {key: grant_to(path, publisher, User.objects.get(pk=key))['id'] for key in recipients}
             timings = {'deployment_seconds': round(monotonic() - tick, 3),
@@ -227,8 +235,8 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
                     'Compilation returned the wrong revision')
         elif client.user_id in routes and wave % 2 == 0:
             label = 'publication_download'
-            maximum = extended and index == 4 and wave % 6 == 0
-            record = files[-1 if (maximum or not extended and wave % 4) else 0]
+            maximum = large_transfers and index == 4 and wave % 6 == 0
+            record = files[-1 if (maximum or not large_transfers and wave % 4) else 0]
             url = f'{RECEIPTS}{routes[client.user_id]}/artifacts/{record["name"]}/'
             status, elapsed, raw = client.request('GET', url)
             require(status == 200, f'Endurance download returned HTTP {status}')
@@ -284,8 +292,8 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
             for label, status, elapsed in observed:
                 samples[label].append((status, elapsed))
             data['waves_completed'] = wave + 1
-            if extended and (wave in (waves-1, waves//4, waves//2, 3*waves//4) or wave == 1):
-                checkpoints.append(workload_resources(server_pid, root, wave+1))
+            if large_transfers and (wave in (waves-1, waves//4, waves//2, 3*waves//4) or wave == 1):
+                checkpoints.append(workload_resources(server_pids, root, wave+1))
             sleep(max(0, started + (wave + 1) * interval - monotonic()))
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['measurements'] = {name: summarize(rows, BUDGET_MS.get(name)) for name, rows in samples.items()}
@@ -296,11 +304,14 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pid):
     data['download_bytes_smallest_and_largest'] = [files[0]['size'], files[-1]['size']]
     data['download_count'] = len(samples['publication_download'])
     data['write_count'] = len(samples['create'])
-    if extended:
+    if large_transfers:
         data['maximum_transfer'] = summarize(exact_cap)
         data['maximum_transfer']['verified_bytes'] = len(exact_cap) * MAX_FILE_BYTES
         data['resource_checkpoints'] = checkpoints
         require(len(exact_cap) >= duration // 60, 'Insufficient maximum-size verified transfers')
+    if duration == 3600:
+        require((data['write_count'], data['download_count'], len(exact_cap)) == (3600, 1436, 119),
+                'Hour-long qualification request populations changed')
     if backup_experiment:
         captures = [trial.result() for trial in backup_trials]
         restores = [trial.result() for trial in restore_trials]

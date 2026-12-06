@@ -34,9 +34,13 @@ class ObservedWorker(ThreadWorker):
         self._waiting = self._active = 0
         self._sampled = 0
         self._occupancy = os.getenv('PERF_OPS_OCCUPANCY') == '1'
+        self._queue_detail = self._occupancy and os.getenv('PERF_QUEUE_DETAIL') == '1'
+        self._pool = os.getenv('PERF_WORKER_POOL', 'shared')
 
     def enqueue_req(self, conn):
         conn.muk_queued_at = monotonic_ns()
+        if self._queue_detail:
+            conn.muk_dispatches = getattr(conn, 'muk_dispatches', 0) + 1
         with self._guard:
             self._waiting += 1
             if self._occupancy:
@@ -44,6 +48,10 @@ class ObservedWorker(ThreadWorker):
         return super().enqueue_req(conn)
 
     def handle(self, conn):
+        if self._queue_detail:
+            admitted = monotonic_ns()
+            queued = conn.muk_queued_at
+            dispatches = conn.muk_dispatches
         token = worker_wait.set(milliseconds(conn.muk_queued_at))
         with self._guard:
             self._waiting -= 1
@@ -56,6 +64,10 @@ class ObservedWorker(ThreadWorker):
         try:
             return super().handle(conn)
         finally:
+            if self._queue_detail:
+                emit('fixture_executor', worker=self.pid, pool=self._pool, threads=self.cfg.threads,
+                     queued=queued, admitted=admitted, finished=monotonic_ns(),
+                     reused=dispatches > 1, route=(observation or {}).get('request_type', 'unparsed'))
             if observation is not None and 'request_type' in observation:
                 emit('fixture_occupancy', request_type=observation['request_type'], status=observation.get('status', 0),
                      occupancy_ms=milliseconds(started), **{key: observation[key] for key in ('active_at_enqueue', 'queued_at_enqueue')})
@@ -73,6 +85,19 @@ class ObservedWorker(ThreadWorker):
             with self._guard:
                 active, waiting = self._active, self._waiting
             emit('worker_sample', worker=self.pid, active=active, waiting=waiting)
+
+    def run(self):
+        if self._queue_detail:
+            self._executor_lifecycle('online')
+        try:
+            super().run()
+        finally:
+            if self._queue_detail:
+                self._executor_lifecycle('offline')
+
+    def _executor_lifecycle(self, action):
+        emit('fixture_executor_worker', worker=self.pid, pool=self._pool, threads=self.cfg.threads,
+             action=action, tick=monotonic_ns())
 
 
 def post_worker_init(worker):

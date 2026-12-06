@@ -1,0 +1,72 @@
+"""Summarize matched trials while retaining failed gates as observations."""
+import json
+from pathlib import Path
+import sys
+
+GROUPS = ('standalone', 'mixed', 'publication_mixed', 'publication_endurance')
+LABELS = ('control-first', 'alternative-second', 'alternative-first', 'control-second')
+
+
+def summarize(root, alternative):
+    allocation = json.loads((root / 'allocation.json').read_text())
+    trials = {}
+    for label in LABELS:
+        file = root / f'{label}.json'
+        trial = trials[label] = {'exit': int((root / f'{label}.exit').read_text()), 'groups': {}}
+        if not file.exists():
+            continue
+        report = json.loads(file.read_text())
+        groups = dict(report, standalone=report)
+        server = report['server']
+        executor = report.get('executor_distribution', {})
+        expected = 'control' if label.startswith('control') else alternative
+        expected_pools = {'admin', 'transfer'} if expected.startswith('split') else {'shared'}
+        trial['profile_valid'] = (
+            report['source_commit'] == allocation['source_commit']
+            and report['seed_occurrences'] == 50_000
+            and report['concurrent_sessions'] == 50
+            and server['affinity_cpu_count'] == len(allocation['affinity'])
+            and server['maximum_persistent_web_connections'] == allocation['maximum_persistent_web_connections']
+            and server['exploratory_layout'] == expected
+            and len(report.get('pool_exits_before_cleanup', [])) == len(expected_pools)
+            and all(exit_code is None for exit_code in report['pool_exits_before_cleanup'])
+            and set(executor.get('pools', {})) == expected_pools
+            and sum(worker['threads'] for worker in executor['workers']) == 16
+            and groups.get('publication_mixed', {}).get('unauthorized_receipt_status') == 404
+            and groups.get('publication_endurance', {}).get('requested_duration_seconds') == 120
+            and groups.get('publication_endurance', {}).get('maximum_transfer', {}).get('requests', 0) >= 2
+        )
+        trial['groups'] = {
+            name: {
+                'correctness_passed': groups[name].get('correctness_passed', False),
+                'latency_targets_met': groups[name].get('latency_targets_met', False),
+                'measurements': groups[name].get('measurements', {}),
+            }
+            for name in GROUPS if name in groups
+        }
+        trial['executors'] = executor
+    pairs = (('control-first', 'alternative-second'), ('control-second', 'alternative-first'))
+    deltas = {}
+    valid = all(trial.get('profile_valid') and trial['exit'] == 0
+                and all(trial['groups'].get(group, {}).get('correctness_passed') for group in GROUPS)
+                for trial in trials.values())
+    if valid:
+        for group in GROUPS:
+            delta = deltas[group] = {}
+            metrics = trials[LABELS[0]]['groups'][group]['measurements']
+            for metric in metrics:
+                delta[metric] = [
+                    round(trials[b]['groups'][group]['measurements'][metric]['p95_ms']
+                          - trials[a]['groups'][group]['measurements'][metric]['p95_ms'], 2)
+                    for a, b in pairs
+                ]
+    result = {'alternative': alternative, 'order': LABELS, 'complete': bool(valid),
+              'trials': trials, 'alternative_minus_control_p95_ms': deltas}
+    (root / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
+    return bool(valid)
+
+
+if __name__ == '__main__':
+    root, alternative = sys.argv[1:]
+    if not summarize(Path(root), alternative):
+        raise SystemExit('Matched comparison incomplete, see retained experiment evidence')
