@@ -52,6 +52,7 @@ class ObservedWorker(ThreadWorker):
             admitted = monotonic_ns()
             queued = conn.muk_queued_at
             dispatches = conn.muk_dispatches
+            reused = getattr(conn, 'muk_http_handled', False)
         token = worker_wait.set(milliseconds(conn.muk_queued_at))
         with self._guard:
             self._waiting -= 1
@@ -65,9 +66,12 @@ class ObservedWorker(ThreadWorker):
             return super().handle(conn)
         finally:
             if self._queue_detail:
+                # gthread may defer a first read through its selector. A later
+                # executor dispatch alone does not establish HTTP keep-alive.
+                conn.muk_http_handled = reused or 'request_type' in observation
                 emit('fixture_executor', worker=self.pid, pool=self._pool, threads=self.cfg.threads,
                      queued=queued, admitted=admitted, finished=monotonic_ns(),
-                     reused=dispatches > 1, route=(observation or {}).get('request_type', 'unparsed'))
+                     redispatched=dispatches > 1, reused=reused, route=observation.get('request_type', 'unparsed'))
             if observation is not None and 'request_type' in observation:
                 emit('fixture_occupancy', request_type=observation['request_type'], status=observation.get('status', 0),
                      occupancy_ms=milliseconds(started), **{key: observation[key] for key in ('active_at_enqueue', 'queued_at_enqueue')})

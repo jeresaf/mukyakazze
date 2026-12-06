@@ -55,8 +55,12 @@ the original 120-second endurance, where reporting p95 was 399.48 ms. The
 15-minute job reported 374.04 ms listing, 382.82 ms date filtering and
 415.55 ms reporting, with 900 writes, 356 downloads and 29 exact-size transfers.
 The separate backup-overlap experiment captured and restored synthetic custody
-and recorded 393.32 ms report p95 across all its waves. Those results remain
-part of the evidence alongside the original failures.
+and recorded 393.32 ms report p95 across all its waves. Reporting p95 was
+392.69 ms in the capture window, 456.82 ms in the restore window and 400.15 ms
+in the other waves. Download p95 was 952.33, 580.77 and 576.59 ms respectively
+from eight, four and 32 requests. Those small windows describe observed
+activity. Their different waves and populations limit attribution.
+Those results remain part of the evidence alongside the original failures.
 [Three scale repeats and 120-second profile](https://github.com/jeresaf/mukyakazze/actions/runs/46739434726) ·
 [15-minute and backup-overlap jobs](https://github.com/jeresaf/mukyakazze/actions/runs/46739435220)
 
@@ -77,8 +81,11 @@ the assigned worker had every thread busy and a peer in its pool had both an
 unused thread and an empty queue. It also measures wait overlapping work on
 verified downloads in the same worker. Concurrent observations can overlap
 and show opportunity, not the result of hypothetically moving those requests.
-The implementation tracks dispatches on reused connections and keeps raw
-worker identifiers and monotonic times out of published results.
+The implementation counts sockets dispatched again after waiting for data
+separately from connections that have already served an HTTP request. Raw
+worker identifiers and monotonic times stay out of published results. The
+first comparison's `reused_dispatches` counted all repeat dispatches.
+Interpret that historical counter as socket redispatch.
 
 Each comparison uses the same four-CPU Linux allocation, pinned PostgreSQL
 image, actual isolated renderer, Python dependencies and backend SHA in
@@ -107,15 +114,61 @@ the same database, storage and limits. Production ingress and application
 worker settings continue to use the existing architecture.
 [Gunicorn worker and connection settings](https://docs.gunicorn.org/en/stable/settings.html)
 
+### Matched results
+
+All sixteen arms on `cb4fc4b8da7437231be1b87eef746b161f9657d4` satisfied
+workload correctness and sustained 10 requests per second in the
+120-second large-transfer experiment. Each reachability probe denied the
+unentitled recipient with HTTP 404. All arms used a four-CPU allocation and
+sixteen WSGI threads. Sampled PostgreSQL connections peaked at 18 or 19,
+including the fixture clients and sampler.
+
+The values below are alternative-minus-control p95 differences in
+milliseconds, in AB then BA order. A positive value is slower.
+
+| Alternative | Ordinary mixed reporting | Publication mixed reporting | Large-transfer endurance reporting | Large-transfer endurance download |
+| --- | ---: | ---: | ---: | ---: |
+| Admission | +31.27 / +151.44 | −5.34 / −33.60 | −111.05 / −47.33 | −16.96 / +42.77 |
+| Distribution | +8.03 / −12.06 | +62.03 / +33.90 | −53.53 / +0.34 | −31.52 / −76.79 |
+| Bounded transfer pool | +57.07 / +21.62 | +71.16 / +33.82 | +29.70 / +44.78 | +25.57 / +28.84 |
+| Dedicated transfer pool | +1.84 / −24.42 | +27.07 / +6.59 | +20.65 / +6.75 | +29.67 / −58.99 |
+
+Admission reduced reporting dispatches that encountered a full local worker
+and an idle peer from 351 to 178 in AB order and from 380 to 186 in BA order,
+out of 682 per arm. That directly confirms some queued traffic was stranded
+at an individual worker. The 120-second report executor queue p95 fell from
+459.3 to 326.2 ms and from 472.5 to 381.1 ms. Time before headers outside
+the measured queue, connect and WSGI intervals rose from 10.2 to 30.1 ms and
+from 10.3 to 17.9 ms. The cap improved the publication workloads and made
+ordinary mixed reporting slower in both orders. Neither admission arm met
+every diagnostic latency gate.
+
+Eight workers increased peak sampled web-worker RSS to 794–801 MiB versus
+429–514 MiB in its paired controls, and increased publication mixed report
+p95 in both trial orders. Both dedicated layouts eliminated transfer
+overlap in administrative executors. Reporting p95 still rose in both
+publication profiles, in both trial orders. The layouts used 12 or 14
+administrative threads while receipt workers had their own admission
+queues. Neither split is an accepted replacement. Queue asymmetry is a
+measured contributor. It does not by itself explain the historical
+standalone miss or all SQL and renderer variance.
+
+The individual jobs retain machine-readable group gates, exact-size
+transfer samples, executor observations and trial resource allocations.
+[Admission](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985646090) ·
+[Distribution](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985646091) ·
+[Bounded transfer pool](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985645810) ·
+[Dedicated transfer pool](https://github.com/jeresaf/mukyakazze/actions/runs/47619020179/job/145985646058)
+
 ## Architecture decision and qualification
 
-Keep the shared deployment topology while equivalent-allocation experiments
-are reviewed. Current measurements point to executor queueing plus SQL service
-variance. They do not identify a specific query or transaction whose change has
-been measured to help. The replay and correctness workloads exercise identical
-application code in each pool. Leave a separate service out of deployment
-until an alternative repeatedly improves administrative tails and sustains
-transfer throughput under the original limits. Before promoting any pool
+Retain the shared deployment topology. The same-allocation alternatives
+made different workloads slower, including a repeatable reporting regression
+for admission and both transfer layouts. The existing report advisory locks
+fence writers across multiple reads. Keep the transaction and its locks
+until measurements on a matching workload identify a safe improvement.
+The replay and correctness workloads exercise identical application code in
+each pool. Before promoting any pool
 change, exercise per-account and global limits across processes, concurrent
 revocation and withdrawal, current approval, deletion fencing, lease lifetime
 through response close, interrupted streaming and restart. Keep MFA,
