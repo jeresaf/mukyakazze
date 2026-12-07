@@ -1,40 +1,36 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
+import { NextResponse, type NextRequest } from 'next/server';
 import {
   categoriesResponseSchema, errorSchema, eventResponseSchema, filtersSchema, slugSchema, version,
-} from '../../../../lib/contract';
-import { FixtureUnavailable, InvalidFilters, openReader } from '../../../../lib/reader';
+} from '../../../../../lib/contract';
+import { FixtureUnavailable, InvalidFilters, openReader } from '../../../../../lib/reader';
 
 type Code = 'invalid_filters' | 'not_found' | 'method_not_allowed' | 'unavailable';
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  res.setHeader('Cache-Control', 'no-store');
+type Context = { params: Promise<{ resource?: string[] }> };
+
+async function read(request: NextRequest, { params }: Context) {
+  const headers = new Headers({ 'Cache-Control': 'no-store' });
   const send = (status: number, payload: unknown) => {
-    if (req.method === 'HEAD') {
-      res.status(status).setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end();
-    } else {
-      res.status(status).json(payload);
+    if (request.method === 'HEAD') {
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      return new Response(null, { status, headers });
     }
+    return NextResponse.json(payload, { status, headers });
   };
   const fail = (status: number, error: Code) => send(status, errorSchema.parse({ version, error }));
 
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.setHeader('Allow', 'GET, HEAD');
-    return fail(405, 'method_not_allowed');
-  }
-
   try {
     const reader = await openReader();
-    const route = req.query.resource ?? [];
-    const params = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams;
-    const raw = Object.fromEntries(params);
-    if (params.size !== Object.keys(raw).length) throw new InvalidFilters();
+    const { resource: route = [] } = await params;
+    const search = request.nextUrl.searchParams;
+    const raw = Object.fromEntries(search);
+    if (search.size !== Object.keys(raw).length) throw new InvalidFilters();
     if (route.length === 1 && route[0] === 'events') {
       const filters = filtersSchema.safeParse(raw);
       if (!filters.success) throw new InvalidFilters();
       return send(200, await reader.list(filters.data));
     }
-    if (params.size) throw new InvalidFilters();
+    if (search.size) throw new InvalidFilters();
     if (route.length === 1 && route[0] === 'categories') {
       return send(200, categoriesResponseSchema.parse({ version, categories: await reader.categories() }));
     }
@@ -47,7 +43,20 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   } catch (error) {
     if (error instanceof InvalidFilters) return fail(400, 'invalid_filters');
     if (!(error instanceof FixtureUnavailable)) console.error('Public prototype reader failed');
-    res.setHeader('Retry-After', '60');
+    headers.set('Retry-After', '60');
     return fail(503, 'unavailable');
   }
 }
+
+function methodNotAllowed() {
+  return NextResponse.json(errorSchema.parse({ version, error: 'method_not_allowed' }), {
+    status: 405,
+    headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' },
+  });
+}
+
+export {
+  read as GET, read as HEAD,
+  methodNotAllowed as POST, methodNotAllowed as PUT, methodNotAllowed as PATCH,
+  methodNotAllowed as DELETE, methodNotAllowed as OPTIONS,
+};

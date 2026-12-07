@@ -27,7 +27,7 @@ export default function Home(props: Props) {
       <div className="wrap hero-grid">
         <div className="hero-intro">
           <p className="kicker">The Kampala event guide</p>
-          <h1>Good things<br />going on<span>.</span></h1>
+          <h1>Good things{' '}<br />going on<span>.</span></h1>
           <p className="lede">Find live music, studio sessions, markets and things to do around Kampala.</p>
           <Search />
           <div className="hero-links"><a href="/events">Browse all events</a><a href="/calendar">Open calendar</a></div>

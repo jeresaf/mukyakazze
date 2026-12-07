@@ -12,7 +12,7 @@ const events = '/api/public/v1/events';
 
 test('homepage navigation, search and static pages', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Good thingsgoing on.');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Good things going on.');
   await page.getByRole('searchbox', { name: 'Search events' }).fill('Studio');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page).toHaveURL(/\/events\?q=Studio$/);

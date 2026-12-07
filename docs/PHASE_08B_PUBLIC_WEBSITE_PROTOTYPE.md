@@ -12,7 +12,7 @@ The application has no database client, Django client, staff authentication, sha
 
 ## Pages and components
 
-The homepage presents a featured fixture, upcoming cards, an event search and four category links. Browse supports native GET forms, date and category filters and numbered pages. The event route uses a stable public slug and shows Kampala dates and times, the venue, organizer, and free, priced or unavailable pricing. Overnight times display both civil dates. Calendar groups events by their Kampala start date and supplies a desktop month grid and a mobile-friendly agenda. About and Contact identify their text as placeholder copy. Header, footer, cards, date and search controls, pagination and feedback states are shared components. The paper palette uses local system fonts and three original local raster illustrations.
+The homepage presents a featured fixture, upcoming cards, an event search and four category links. Browse supports native GET forms, date and category filters and numbered pages. The event route uses a stable public slug and shows Kampala dates and times, the venue, organizer, and free, priced or unavailable pricing. Overnight times display both civil dates. Calendar groups events by Kampala start date in a desktop month grid and a mobile agenda. Calendar search and category filters stay in the URL when changing months. About and Contact identify their text as placeholder copy. Header, footer, cards, date and search controls, pagination and feedback states are shared components. The yellow, ink and warm paper palette uses local system fonts and three original local raster illustrations.
 
 ## Version 1 contract
 
@@ -32,15 +32,17 @@ The server sends no-store for content, noindex/nofollow/noarchive, framing and c
 
 ## Local startup and qualification
 
-From the repository root:
+Use Node.js 22.22.0 or later. On a fresh checkout, install the locked dependencies with `npm --prefix apps/public-web ci`. The recovered checkout already had the locked packages installed.
+
+Start the prototype from the repository root.
 
 ```sh
-cd apps/public-web
-npm ci
-PUBLIC_WEB_MODE=synthetic NEXT_TELEMETRY_DISABLED=1 npm run dev
+PUBLIC_WEB_MODE=synthetic NEXT_TELEMETRY_DISABLED=1 npm --prefix apps/public-web run dev
 ```
 
-Open **http://localhost:3080**. Stop the foreground process with Ctrl+C. The built loopback equivalent is `npm run build` followed by `PUBLIC_WEB_MODE=synthetic NEXT_TELEMETRY_DISABLED=1 npm start`. Use one server at a time. The smoke and browser suites reserve the same loopback port, so stop the interactive server first.
+Open **http://localhost:3080**. Stop the foreground process with Ctrl+C. The built loopback equivalent is `npm --prefix apps/public-web run build` followed by `PUBLIC_WEB_MODE=synthetic NEXT_TELEMETRY_DISABLED=1 npm --prefix apps/public-web start`. Use one server at a time. The smoke and browser suites reserve the same loopback port, so stop the interactive server first. For the December 2026 schedule after the fixtures have passed, open [the December calendar](http://localhost:3080/calendar?month=2026-12).
+
+Run the qualification commands from `apps/public-web`, one at a time. Prefer hosted CI for the production build and full browser suite on a memory-constrained laptop.
 
 ```sh
 npm run typecheck
@@ -50,7 +52,11 @@ npx playwright install chromium --only-shell
 npm test
 ```
 
-The public qualification workflow runs separately from the fourteen existing administrative workflows. The browser suite uses a single worker and a temporary fixture copy, with keyboard and reflow checks at 320, 360, 390, 768, 1024 and 1440 CSS pixels. Automated axe checks run on the homepage, browse, calendar and long-title detail at 320 and 1440 pixels. Record local and hosted outcomes below. Automated checks do not replace owner review with assistive technology and manual zoom.
+The public qualification workflow runs separately from the fourteen existing administrative workflows. The browser suite uses a single worker and a temporary fixture copy, with keyboard and reflow checks at 320, 360, 390, 768, 1024 and 1440 CSS pixels. Automated axe checks run on the homepage, browse, calendar and long-title detail at 320 and 1440 pixels. Manual zoom and assistive technology review remain part of owner qualification.
+
+## Recovery and verification
+
+The recovered Git index contained the prototype and CI workflow on top of `5d313f192038a8b4dad0d5c4c1be6db1bd5c0d24`. The installed direct dependency versions matched the lockfile. The recovered browser run stopped during page setup, with a timeout and a subsequent broken pipe. The first recovery pass passed typechecking, the production build, the disabled-mode smoke test and the disposable-fixture 503 test. The same pass exposed a query key collision in the Pages Router API and missing local Chromium libraries. The GET/HEAD API now uses a Route Handler that reads URL search parameters separately from route parameters. Use the [public qualification workflow](https://github.com/jeresaf/mukyakazze/actions/workflows/public-prototype-qualification.yml) to verify the build, smoke test and Chromium suite for the delivered commit.
 
 ## Remaining decisions and Phase 08C entry
 
