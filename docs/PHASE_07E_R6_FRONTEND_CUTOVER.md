@@ -124,5 +124,6 @@ routes. The PostgreSQL and Django
 container IDs, image IDs, start times and mounts matched the pre-cutover
 snapshot. The PostgreSQL data volume remains mounted at
 `/var/lib/postgresql/data`. The original frontend image is available via
-the private rollback override. Owner post-cutover administrator acceptance
-is pending.
+the private rollback override. On 7 December 2026, the owner confirmed
+post-cutover administrator sign-in, Overview and navigation, role visibility,
+and access to representative existing records and unpublished drafts.
