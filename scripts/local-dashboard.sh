@@ -32,7 +32,8 @@ else
     endpoint=$DOCKER_HOST
 fi
 [[ $endpoint == unix:///* ]] || fail 'Select a local Unix-socket Docker context.'
-engine info --format '{{.ServerVersion}}' >/dev/null || fail 'Docker is unavailable. Check systemctl status docker and socket permissions.'
+timeout -k 2s 25s docker version --format '{{.Server.Version}}' >/dev/null ||
+    fail 'Docker is unavailable. Check systemctl status docker and socket permissions.'
 
 # Lock mutations from this checkout, including the entire stop/start sequence.
 case "$action" in
