@@ -65,6 +65,24 @@ jobs:
           done
           echo 'Application did not become ready' >&2
           exit 1
+      - name: Verify encrypted dashboard backup and isolated restore
+        if: matrix.suite == 'standard'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v age >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y age
+          fi
+          umask 077
+          scratch=$(mktemp -d)
+          trap 'rm -f "$scratch/identity" "$scratch/dashboard.age"; rmdir "$scratch"' EXIT
+          age-keygen -o "$scratch/identity" 2>/dev/null
+          recipient=$(age-keygen -y "$scratch/identity")
+          db=$(docker compose ps -q db)
+          image=$(docker inspect --format '{{.Image}}' "$db")
+          timeout -k 5s 120s python3 scripts/local-dashboard-backup.py "$db" "$recipient" "$scratch/dashboard.age"
+          scripts/local-dashboard-restore-check.sh "$scratch/dashboard.age" "$scratch/identity" "$image"
       - name: Provision disposable browser test administrators
         shell: bash
         run: |

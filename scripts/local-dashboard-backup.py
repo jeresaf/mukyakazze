@@ -15,6 +15,7 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch('[a-f0-9]{12,64}', args.container) or not re.fullmatch('age1[0-9a-z]{58}', args.recipient):
         parser.error('Expected one container ID and a public age X25519 recipient.')
+    os.umask(0o077)
     destination = args.destination.absolute()
     if destination.exists() or not destination.parent.is_dir():
         parser.error('Expected a new output file in a private existing directory.')
@@ -22,7 +23,7 @@ def main():
         encrypted = Path(folder) / 'backup.age'
         with subprocess.Popen(
             ['docker', 'exec', args.container, 'sh', '-ec',
-             'exec pg_dump -Fc --no-owner --no-acl -U "$POSTGRES_USER" "$POSTGRES_DB"'],
+             'export PGOPTIONS="-c default_transaction_read_only=on"; exec pg_dump -Fc --no-owner --no-acl -U "$POSTGRES_USER" "$POSTGRES_DB"'],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ) as dump:
             try:
