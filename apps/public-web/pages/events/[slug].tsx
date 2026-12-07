@@ -5,14 +5,17 @@ import { detailSchema, slugSchema, type Detail } from '../../lib/contract';
 import { handleFailure, type Failure } from '../../lib/http';
 import { openReader } from '../../lib/reader';
 
-type Props = { event: Detail } | Failure;
+type Props = { event: Detail } | Failure | { status: 404 };
 
 export const getServerSideProps: GetServerSideProps<Props> = async ({ params, res }) => {
   try {
     const reader = await openReader();
     const slug = slugSchema.safeParse(params?.slug);
     const event = slug.success ? await reader.event(slug.data) : null;
-    return event ? { props: { event: detailSchema.parse(event) } } : { notFound: true };
+    if (event) return { props: { event: detailSchema.parse(event) } };
+    res.statusCode = 404;
+    res.setHeader('Cache-Control', 'no-store');
+    return { props: { status: 404 } };
   } catch (error) {
     return { props: handleFailure(error, res) };
   }

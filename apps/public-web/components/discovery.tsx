@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Category, Page, Summary } from '../lib/contract';
 import { eventTime } from '../lib/dates';
+import { Meta } from './layout';
 
 export type Query = Record<string, string | undefined>;
 
@@ -119,6 +120,7 @@ export function Problem({ status }: { status: 400 | 404 | 503 }) {
   };
   const [title, description] = states[status];
   return <section className="wrap page-intro">
+    <Meta title={title} />
     <h1>{title}</h1><p>{description}</p>
     {status === 503 ? <a href="/">Retry the event guide</a> : <a href="/events">Browse events</a>}
   </section>;
