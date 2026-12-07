@@ -39,14 +39,16 @@ The restore check runs the exact local PostgreSQL image with one CPU, a 384 MiB 
 
 ## Windows launcher and pre-update acceptance
 
-From PowerShell in the repository, run the launcher directly or install an optional desktop shortcut. If Docker is down, `-StartDocker` tries the WSL systemd service using noninteractive sudo. If sudo needs the owner's authorization, start Docker in WSL with `sudo systemctl start docker` and retry. The launcher checks readiness again over Windows localhost before opening the browser.
+Use `scripts/start-local-dashboard.cmd` for this laptop. In Windows Explorer, browse to `\\wsl.localhost\Ubuntu-24.04\home\hp\Projects\mukyakazze\scripts`, then right-click the launcher and select **Show more options → Send to → Desktop (create shortcut)**. Keep the shortcut pointed to the repository copy. The command launcher uses the existing Windows script policy and opens the browser only after checks in WSL and on Windows localhost. If Docker is down, it tries the WSL systemd service using noninteractive sudo. If sudo requires the owner's authorization, run `sudo systemctl start docker` in Ubuntu and then retry.
+
+On a Windows host where PowerShell scripts are already permitted, the optional parameterized launcher supports another distribution or path and can create its shortcut directly.
 
 ```powershell
 .\scripts\start-local-dashboard.ps1 -Distribution Ubuntu-24.04 -StartDocker
 .\scripts\start-local-dashboard.ps1 -Distribution Ubuntu-24.04 -StartDocker -InstallDesktopShortcut
 ```
 
-Use `wsl.exe --list --quiet` to find the correct distribution name. The shortcut uses the current Windows PowerShell executable and this script's existing path. Normal PowerShell policy still applies.
+Use `wsl.exe --list --quiet` to find the correct distribution name. The PowerShell shortcut uses the current Windows PowerShell executable and the repository script path.
 
 The owner signs in on the retained dashboard with the existing administrator account and any configured MFA. Authentication and sign-out generate normal session and audit activity. Do not share credentials, recovery codes, session cookies or screenshots with private data. Confirm the Overview, navigation and role visibility, and that representative existing records and unpublished drafts remain visible. Keep retained acceptance read-only apart from normal authentication activity. Perform the write scenarios below in a separate synthetic installation.
 
