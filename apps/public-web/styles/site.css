@@ -53,14 +53,14 @@ img { max-width: 100%; height: auto; display: block; }
 .featured-body p { margin: 0; }
 .event-art { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
 .category-tag { display: inline-flex; align-items: center; min-height: 44px; font-weight: 750; font-size: .77rem; text-transform: uppercase; letter-spacing: .06em; }
-.featured h2 a, .event-card h3 a { text-decoration: none; }
-.featured h2 a:hover, .event-card h3 a:hover { text-decoration: underline; }
+.featured h2 a, .card-title a { text-decoration: none; }
+.featured h2 a:hover, .card-title a:hover { text-decoration: underline; }
 .section, .page-intro { padding-block: clamp(2rem, 5vw, 4rem); }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: 1.3rem; }
 .section-title a { font-size: .94rem; font-weight: 700; }
 .cards { display: grid; gap: 1rem; }
 .event-card { background: var(--white); border: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
-.event-card h3 { margin: 0 0 .85rem; }
+.card-title { margin: 0 0 .85rem; font-size: 1.55rem; letter-spacing: -.025em; }
 .card-body { flex: 1; }
 .card-body p { margin: 0 0 .4rem; color: var(--muted); }
 .card-body .card-price { color: var(--ink); font-weight: 750; margin: .8rem 0 0; }
@@ -126,6 +126,7 @@ button:hover, .button:hover { background: #f1c500; }
   .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .category-links { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .filters { grid-template-columns: minmax(9rem, 1.35fr) repeat(3, minmax(7rem, 1fr)) auto auto; }
+  .calendar-filters { grid-template-columns: minmax(9rem, 1.35fr) minmax(7rem, 1fr) auto auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }

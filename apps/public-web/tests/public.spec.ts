@@ -67,6 +67,15 @@ test('calendar uses Kampala start dates and links to details', async ({ page }) 
   await page.getByRole('link', { name: 'Next month' }).click();
   await expect(page.getByRole('heading', { name: 'January 2027' })).toBeVisible();
   await expect(page.getByText('No events this month.', { exact: false })).toBeVisible();
+  await page.getByRole('link', { name: 'Previous month' }).click();
+  await page.getByLabel('Category').selectOption('music');
+  await page.getByRole('searchbox').fill('vinyl');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  const agenda = page.getByRole('region', { name: 'Agenda' });
+  await expect(agenda.getByRole('link')).toHaveText(['After Hours Vinyl']);
+  await page.getByRole('link', { name: 'Next month' }).click();
+  await expect(page.getByLabel('Category')).toHaveValue('music');
+  await expect(page.getByText('No matching events this month.', { exact: false })).toBeVisible();
 });
 
 test('versioned GET and HEAD contract, bounded filters and safe summaries', async ({ request }) => {

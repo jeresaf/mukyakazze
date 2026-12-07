@@ -39,9 +39,11 @@ export const dateSchema = z.iso.date().refine(date => date >= '2000-01-01' && da
 const positiveInteger = (max: number, fallback: number) =>
   z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).pipe(z.number().max(max)).optional()
     .transform(value => value ?? fallback);
-export const filtersSchema = z.strictObject({
+export const discoverySchema = z.strictObject({
   q: z.string().max(100).trim().optional(),
   category: slugSchema.optional(),
+});
+export const filtersSchema = discoverySchema.extend({
   from: dateSchema.optional(),
   to: dateSchema.optional(),
   page: positiveInteger(1000, 1),

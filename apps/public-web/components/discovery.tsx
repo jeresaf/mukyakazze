@@ -25,12 +25,12 @@ export function Artwork({ event }: { event: Summary }) {
   return asset && <img className="event-art" src={asset.src} alt={asset.alt} width={asset.width} height={asset.height} />;
 }
 
-export function EventCard({ event }: { event: Summary }) {
+export function EventCard({ event, heading: Heading = 'h3' }: { event: Summary; heading?: 'h2' | 'h3' }) {
   return <article className="event-card">
     <Artwork event={event} />
     <div className="card-body">
       <a className="category-tag" href={eventHref({ category: event.category.slug })}>{event.category.label}</a>
-      <h3><a href={`/events/${event.slug}`}>{event.title}</a></h3>
+      <Heading className="card-title"><a href={`/events/${event.slug}`}>{event.title}</a></Heading>
       <p><EventDate event={event} /></p>
       <p>{event.venue.name} · {event.venue.locality}</p>
       <p className="card-price"><Price price={event.price} /></p>
@@ -68,25 +68,27 @@ export function Loading({ active }: { active: boolean }) {
   return <span className="loading" role="status">{active ? 'Loading events…' : ''}</span>;
 }
 
-export function Search({ categories, query = {} }: { categories?: Category[]; query?: Query }) {
+export function Search({ categories, query = {}, month }: { categories?: Category[]; query?: Query; month?: string }) {
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     const reset = () => setLoading(false);
     window.addEventListener('pageshow', reset);
     return () => window.removeEventListener('pageshow', reset);
   }, []);
-  return <form className={categories ? 'filters' : 'quick-search'} action="/events" method="get"
+  return <form className={month ? 'filters calendar-filters' : categories ? 'filters' : 'quick-search'}
+    action={month ? '/calendar' : '/events'} method="get"
     role="search" aria-label="Find events" onSubmit={() => setLoading(true)}>
+    {month && <input type="hidden" name="month" value={month} />}
     <label>Search events <input type="search" name="q" defaultValue={query.q} maxLength={100} placeholder="Try “studio” or “market”" /></label>
     {categories && <>
       <label>Category <select name="category" defaultValue={query.category ?? ''}>
         <option value="">All categories</option>
         {categories.map(category => <option key={category.id} value={category.slug}>{category.label}</option>)}
       </select></label>
-      <DateFilters from={query.from} to={query.to} />
+      {!month && <DateFilters from={query.from} to={query.to} />}
     </>}
     <button type="submit">{categories ? 'Apply filters' : 'Search'}</button>
-    {categories && <a className="clear" href="/events">Clear filters</a>}
+    {categories && <a className="clear" href={month ? `/calendar?month=${month}` : '/events'}>Clear filters</a>}
     <Loading active={loading} />
   </form>;
 }

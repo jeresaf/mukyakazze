@@ -32,7 +32,7 @@ export default function Events(props: Props) {
     <p>Browse the Kampala guide. Dates and times use East Africa Time.</p>
     <Search categories={categories} query={query} />
     <p className="results" role="status">{total} {total === 1 ? 'event' : 'events'} found</p>
-    {total ? <div className="cards browse-cards">{listing.events.map(event => <EventCard key={event.id} event={event} />)}</div>
+    {total ? <div className="cards browse-cards">{listing.events.map(event => <EventCard key={event.id} event={event} heading="h2" />)}</div>
       : <Empty filtered={Boolean(query.q || query.category || query.from)} />}
     <Pagination pagination={listing.pagination} query={query} />
   </div>;
