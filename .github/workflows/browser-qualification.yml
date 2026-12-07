@@ -48,7 +48,11 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as f:
               f.write(f'E2E_PASSWORD={e2e_password}\n')
           PY
+      - name: Qualify disposable dashboard startup and recovery
+        if: matrix.suite == 'standard'
+        run: bash scripts/test-local-dashboard.sh
       - name: Start isolated application
+        if: matrix.suite == 'recurrence'
         run: docker compose up --build -d
       - name: Wait for application readiness
         shell: bash
