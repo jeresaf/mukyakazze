@@ -1,6 +1,6 @@
 # Phase 08A public website specification
 
-Planning baseline `e8f0066da9ae6c96bf8f8335bd04dcc2d6f9ddfe` on `codex/phase-05-admin-production`. R7 completed retained local administrator acceptance. Q05 remains a prerequisite for public frontend coding under the original roadmap. Confirm Q05 explicitly before starting 08B. Q06/Q07 evidence must support the relevant publication workflows before connecting a real publisher. Phase 07F remains blocked pending dedicated Linux performance qualification and outstanding release acceptance. Phase 08A authorizes planning only.
+Planning baseline `e8f0066da9ae6c96bf8f8335bd04dcc2d6f9ddfe` on `codex/phase-05-admin-production`. R7 completed retained local administrator acceptance. Q05 remains a prerequisite for public frontend coding under the original roadmap. The owner subsequently approved the narrowly scoped [Phase 08B development-sequence amendment](PHASE_08B_PUBLIC_WEBSITE_PROTOTYPE.md) for synthetic loopback prototyping while Q05 remains open. Q06/Q07 evidence must support the relevant publication workflows before connecting a real publisher. Phase 07F remains blocked pending dedicated Linux performance qualification and outstanding release acceptance. Phase 08A authorizes planning only.
 
 Read with the [architecture, data contract and threat model](PHASE_08A_PUBLIC_DATA_ARCHITECTURE.md) and [visual and component specification](PHASE_08A_PUBLIC_WEBSITE_DESIGN.md).
 
@@ -46,7 +46,7 @@ Development receives no retained environment file, database DSN, staff cookie, i
 | Phase | Deliverable | Entry and exit |
 | --- | --- | --- |
 | 08A | Requirements, data boundary, design and isolated prototype plan | Document decisions and obtain owner review. No implementation. |
-| 08B | Loopback-only Next.js prototype and fixture contract | Confirm Q05 and approve MVP. Review mobile/desktop navigation and UI states against synthetic content. |
+| 08B | Loopback-only Next.js prototype and fixture contract | Proceed under the owner-approved synthetic loopback amendment. Review mobile/desktop navigation and UI states against synthetic content. |
 | 08C | Read model, export schema and connector qualification | Approve public audience, roles, content fields and withdrawal SLA. Exercise release, revocation, outages, replay and restore with synthetic data in isolation. |
 | 08D | Event browsing and discovery | Wire prototype to isolated reader. Qualify filters, browse, SEO and accessibility. Add calendar/directories when prioritized. |
 | 08E | Magazine publication adapter if approved | Confirm Q06/Q07 publication evidence and public rights, accessible edition format and dedicated egress. Qualify artifact verification and withdrawal. |

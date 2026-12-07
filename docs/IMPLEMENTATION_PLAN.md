@@ -1,5 +1,5 @@
 # Delivery roadmap and phase gates
-Admin release is the first milestone. No public frontend coding before Q05 acceptance.
+Admin release is the first milestone. The owner approved a narrow development-sequence amendment for Phase 08B: synthetic, loopback-only public prototype coding may proceed before Q05 acceptance. This approval covers neither production deployment, connection to real administrative records, nor external publication. Q05 and Phase 07F remain open.
 | Phase | Work packages | Exit gate |
 |---|---|---|
 | 00 | source inventory, requirements, mapping, ADR, logical model, workflows, permission/API design, baseline | Q00 design review; current package |
@@ -10,7 +10,7 @@ Admin release is the first milestone. No public frontend coding before Q05 accep
 | 05 | workbook import/export, reporting, operational security, backup and restore, staging/UAT | Q05 admin go-live |
 | 06 | renderer adapter and snapshot contract, HTML/PNG/PDF/caption | Q06 |
 | 07 | final approval, versioned release, corrections and distribution | Q07 |
-| 08 | responsive public Next.js frontend | Q08 |
+| 08 | responsive public Next.js frontend, starting with the isolated [Phase 08B prototype](PHASE_08B_PUBLIC_WEBSITE_PROTOTYPE.md) | Q08 |
 | 09 | MCP/AI draft assistance | scoped permission and human review |
 | 10 | external promoter/commercial expansion | separate owner acceptance |
 | 11 | mobile and other integrations | separate owner acceptance |

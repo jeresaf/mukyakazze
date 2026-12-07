@@ -1,0 +1,8 @@
+{
+  "inactive": [
+    { "slug": "private-sentinel", "status": "private", "title": "CANARY_PRIVATE_TALA" },
+    { "slug": "withdrawn-sentinel", "status": "withdrawn", "title": "CANARY_WITHDRAWN_KATO" },
+    { "slug": "unpublished-sentinel", "status": "unpublished", "title": "CANARY_UNPUBLISHED_NAKI" }
+  ],
+  "nestedVenueField": { "internalContact": "CANARY_CONTACT_WENDO" }
+}

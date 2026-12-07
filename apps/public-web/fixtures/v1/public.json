@@ -1,0 +1,329 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "cat-music",
+      "slug": "music",
+      "label": "Music",
+      "description": "Live sounds and late-night sets."
+    },
+    {
+      "id": "cat-arts-culture",
+      "slug": "arts-culture",
+      "label": "Arts & Culture",
+      "description": "Studio visits, installations and independent film."
+    },
+    {
+      "id": "cat-food-markets",
+      "slug": "food-markets",
+      "label": "Food & Markets",
+      "description": "Pop-up kitchens and makers’ stalls."
+    },
+    {
+      "id": "cat-outdoors",
+      "slug": "outdoors",
+      "label": "Outdoors",
+      "description": "Fresh-air outings and guided walks."
+    }
+  ],
+  "events": [
+    {
+      "id": "evt-paper-lantern-studio-session",
+      "slug": "paper-lantern-studio-session",
+      "title": "Paper Lantern Studio Session",
+      "startsAt": "2026-12-10T18:30:00+03:00",
+      "endsAt": "2026-12-10T21:00:00+03:00",
+      "category": {
+        "slug": "arts-culture",
+        "label": "Arts & Culture"
+      },
+      "venue": {
+        "name": "Demo Courtyard",
+        "locality": "Kampala Central"
+      },
+      "asset": {
+        "src": "/art/lantern.png",
+        "alt": "Golden paper lantern with red bands against a deep green ground",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "free",
+        "amount": 0
+      },
+      "description": "Fold paper lanterns with local makers in a shared studio. Materials are provided for this fictional workshop.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-saturday-makers-table",
+      "slug": "saturday-makers-table",
+      "title": "Saturday Makers’ Table",
+      "startsAt": "2026-12-12T10:00:00+03:00",
+      "endsAt": "2026-12-12T16:00:00+03:00",
+      "category": {
+        "slug": "food-markets",
+        "label": "Food & Markets"
+      },
+      "venue": {
+        "name": "Demo Market Hall",
+        "locality": "Bugolobi"
+      },
+      "asset": {
+        "src": "/art/market.png",
+        "alt": "Illustrated market stall with a striped canopy and pottery",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "free",
+        "amount": 0
+      },
+      "description": "Browse pottery, printed textiles and small-batch snacks at a fictional makers’ market.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-morning-on-the-ridge",
+      "slug": "morning-on-the-ridge",
+      "title": "Morning on the Ridge",
+      "startsAt": "2026-12-13T07:00:00+03:00",
+      "endsAt": "2026-12-13T10:30:00+03:00",
+      "category": {
+        "slug": "outdoors",
+        "label": "Outdoors"
+      },
+      "venue": {
+        "name": "Demo Ridge Gate",
+        "locality": "Kampala"
+      },
+      "asset": {
+        "src": "/art/hills.png",
+        "alt": "Golden sunrise over green hills and a winding footpath",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "priced",
+        "amount": 25000
+      },
+      "description": "A fictional guided sunrise walk with short stops to sketch the skyline.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-after-hours-vinyl",
+      "slug": "after-hours-vinyl",
+      "title": "After Hours Vinyl",
+      "startsAt": "2026-12-15T23:00:00+03:00",
+      "endsAt": "2026-12-16T02:00:00+03:00",
+      "category": {
+        "slug": "music",
+        "label": "Music"
+      },
+      "venue": {
+        "name": "Demo Listening Room",
+        "locality": "Kololo"
+      },
+      "asset": {
+        "src": "/art/lantern.png",
+        "alt": "Golden paper lantern with red bands against a deep green ground",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "priced",
+        "amount": 40000
+      },
+      "description": "A fictional vinyl listening session that ends the following morning.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-matinee-short-films",
+      "slug": "matinee-short-films",
+      "title": "A Matinee of Short Films and Conversations with the Fictional Filmmakers",
+      "startsAt": "2026-12-17T14:00:00+03:00",
+      "endsAt": null,
+      "category": {
+        "slug": "arts-culture",
+        "label": "Arts & Culture"
+      },
+      "venue": {
+        "name": "Demo Screening Room",
+        "locality": "Ntinda"
+      },
+      "asset": null,
+      "price": {
+        "kind": "unknown",
+        "amount": null
+      },
+      "description": "A fictional afternoon of independent short films and conversation.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-street-kitchen-notebook",
+      "slug": "street-kitchen-notebook",
+      "title": "Street Kitchen Notebook",
+      "startsAt": "2026-12-19T11:00:00+03:00",
+      "endsAt": "2026-12-19T14:00:00+03:00",
+      "category": {
+        "slug": "food-markets",
+        "label": "Food & Markets"
+      },
+      "venue": {
+        "name": "Demo Kitchen",
+        "locality": "Kampala Central"
+      },
+      "asset": {
+        "src": "/art/market.png",
+        "alt": "Illustrated market stall with a striped canopy and pottery",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "priced",
+        "amount": 30000
+      },
+      "description": "A fictional tasting table exploring Kampala-inspired recipes.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-hilltop-sketch-club",
+      "slug": "hilltop-sketch-club",
+      "title": "Hilltop Sketch Club",
+      "startsAt": "2026-12-20T09:00:00+03:00",
+      "endsAt": "2026-12-20T12:00:00+03:00",
+      "category": {
+        "slug": "outdoors",
+        "label": "Outdoors"
+      },
+      "venue": {
+        "name": "Demo Ridge Gate",
+        "locality": "Kampala"
+      },
+      "asset": {
+        "src": "/art/hills.png",
+        "alt": "Golden sunrise over green hills and a winding footpath",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "free",
+        "amount": 0
+      },
+      "description": "An open-air sketching meetup with a fictional guide.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-courtyard-acoustic",
+      "slug": "courtyard-acoustic",
+      "title": "Courtyard Acoustic",
+      "startsAt": "2026-12-22T18:00:00+03:00",
+      "endsAt": "2026-12-22T21:00:00+03:00",
+      "category": {
+        "slug": "music",
+        "label": "Music"
+      },
+      "venue": {
+        "name": "Demo Courtyard",
+        "locality": "Kampala Central"
+      },
+      "asset": null,
+      "price": {
+        "kind": "unknown",
+        "amount": null
+      },
+      "description": "Three fictional acoustic sets in a small courtyard.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-holiday-print-room",
+      "slug": "holiday-print-room",
+      "title": "Holiday Print Room",
+      "startsAt": "2026-12-27T12:00:00+03:00",
+      "endsAt": "2026-12-27T16:00:00+03:00",
+      "category": {
+        "slug": "arts-culture",
+        "label": "Arts & Culture"
+      },
+      "venue": {
+        "name": "Demo Print Lab",
+        "locality": "Mengo"
+      },
+      "asset": {
+        "src": "/art/lantern.png",
+        "alt": "Golden paper lantern with red bands against a deep green ground",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "priced",
+        "amount": 20000
+      },
+      "description": "Explore monoprint techniques in a fictional printmaking class.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    },
+    {
+      "id": "evt-new-year-market",
+      "slug": "new-year-market",
+      "title": "New Year Market",
+      "startsAt": "2026-12-31T16:00:00+03:00",
+      "endsAt": "2027-01-01T01:00:00+03:00",
+      "category": {
+        "slug": "food-markets",
+        "label": "Food & Markets"
+      },
+      "venue": {
+        "name": "Demo Market Hall",
+        "locality": "Bugolobi"
+      },
+      "asset": {
+        "src": "/art/market.png",
+        "alt": "Illustrated market stall with a striped canopy and pottery",
+        "width": 640,
+        "height": 480,
+        "type": "image/png"
+      },
+      "price": {
+        "kind": "free",
+        "amount": 0
+      },
+      "description": "A fictional evening market with food and printed goods.",
+      "organizer": {
+        "name": "Demo Events Collective"
+      },
+      "address": null
+    }
+  ]
+}
