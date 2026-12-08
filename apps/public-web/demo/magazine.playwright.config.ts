@@ -5,5 +5,5 @@ export default defineConfig({
   testMatch: 'magazine.spec.ts',
   workers: 1,
   timeout: 360_000,
-  use: { browserName: 'chromium', headless: true },
+  use: { browserName: 'chromium', headless: true, actionTimeout: 10_000, navigationTimeout: 15_000 },
 });

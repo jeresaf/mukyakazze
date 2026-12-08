@@ -95,7 +95,9 @@ test('publishes, reads, verifies and revokes an invented weekly magazine through
     const publisher = await login('publisher');
     const emergency = await login('emergency');
     await eventAction(registrar, 'Register synthetic event');
+    await verifier.reload();
     await eventAction(verifier, 'Verify');
+    await preparer.reload();
     await eventAction(preparer, 'Request publication');
     const eventBefore = await request.get(eventDetail);
     expect(eventBefore.status()).toBe(404);

@@ -29,6 +29,8 @@ The starting candidate's administrative baseline failed repetition 1 of 3. Its s
 
 ## Requirements traceability
 
+The first expanded browser run on `72b43a59d9ddfdee450eddd638b6d309b7214469` timed out before verification. The verifier form had loaded before event registration. The follow-up refreshes each staff view after the upstream state change and adds bounded Playwright action and navigation timeouts. [First expanded browser run](https://github.com/jeresaf/mukyakazze/actions/runs/48043031530)
+
 PASS denotes executed evidence on the stated candidate or a reviewed control where noted. Evidence awaiting a new run stays NOT EXECUTED on the new candidate. BLOCKED identifies an external prerequisite.
 
 | Requirement | Classification | Evidence and scope |
