@@ -154,7 +154,8 @@ test('qualifies private staff, integrated discovery, synchronization and recover
     if (process.env.PHASE08D_UNIX_PERMISSIONS === '1') {
       // Exercise a separate OS principal against the very same demo files.
       const access = (path: string, mode: string) =>
-        execFileSync('sudo', ['-n', '-u', 'nobody', 'test', mode, path], { stdio: 'ignore' });
+        execFileSync('sudo', ['-n', 'runuser', '-u', 'nobody', '--', '/usr/bin/test', mode, path],
+          { stdio: ['ignore', 'ignore', 'pipe'] });
       execFileSync('sudo', ['setfacl', '-m', 'u:nobody:--x', root, join(root, 'reader')]);
       execFileSync('sudo', ['setfacl', '-m', 'u:nobody:r--', file.projection, file.anchor]);
       try {
