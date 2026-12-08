@@ -37,9 +37,24 @@ python backend/manage.py dispatch_public_magazine
 | Phase 06 offline contract and layout | Local run passed 21 snapshot canonicalization, bundle validation, layout and nonbrowser export tests. Three browser-dependent export cases were deselected. The input was invented, and the tests exercised deterministic output, tampered bundles, escaping, output protection and caption handling. |
 | Phase 06 custody and Phase 09C PNG | A temporary local POSIX custody store verified a generated fixture PNG against its inventory. Phase 09C produced a separately stored 640 × 800 PNG, stripped its private metadata, rejected a private text canary and preserved the source bytes. The custody reader rejected a same-size byte mutation. The fixture used in-memory inventory, so this does not establish PostgreSQL adoption or custody of real renderer output. |
 | Public and staff integration | Both frontend type checks and the magazine, operational wire and recovery test files passed. A disposable SQLite magazine replay passed release, an environment mismatch check, lease expiry and withdrawal. Django system checks passed with the feature disabled and with both disposable streams enabled. Migration model consistency reported no drift against the model state. PostgreSQL migration history verification was unavailable locally. |
-| Genuine Phase 06 through the public website | Pending hosted CI. The workflow is set up to run real Django editorial approval and compilation, bundle production, the isolated pinned renderer, PDF and PNG custody registration and verification, separate public approval and release, the Next.js browser and accessibility checks, and withdrawal and projection recovery. No Phase 09C renderer, Chromium or genuine end-to-end pass is claimed. |
+| Genuine Phase 06 through the public website | Passed in hosted CI on `5d6dcf103b4ab6e6b3db2464f8759193c95ab21a`. The run exercised Django editorial approval, compilation, bundle production, the pinned isolated renderer, PDF and PNG custody verification, independent public approval and release, public Chromium and axe checks, withdrawal and projection recovery. |
 
-The hosted artifact is designed to record the exact source SHA, renderer image identity, private custody manifest and artifact hashes, public DTO and PNG hashes, and measured withdrawal time. Record its run and conclusions only after the exact delivered SHA has completed. Manual assistive-technology review, external hosting, eligible public PDF delivery, and target-scale qualification remain open.
+### Passing hosted evidence
+
+The dedicated job passed on 9 December 2026 in Nairobi time. The verified ZIP contains `acceptance.json` and `operational-magazine.json`, both bound to the exact delivered SHA. Phase 06G verified 11 event occurrences and two six-page renders. The operational run used the second render, validated its private PDF and PNG, and checked independent MFA-backed approval, explicit release, public browsing and HTML reading at a mobile viewport, zero axe WCAG 2 A/AA violations, guarded PNG delivery and private-text exclusion. It also verified independent stream availability, supersession, suspension and resumption, restore from an older projection, corruption denial and withdrawal after permission revocation. Measured withdrawal was **28 ms** against the 60-second objective. [Passing workflow](https://github.com/jeresaf/mukyakazze/actions/runs/48147043378/job/147763719502) · [Evidence archive](https://github.com/jeresaf/mukyakazze/actions/runs/48147043378/artifacts/16209691127)
+
+| Evidence | Exact value |
+| --- | --- |
+| Renderer image | `sha256:73def99681a38d14b3ef56366f35599564fb4b992852321f58d6ab53a39cfad9` |
+| Source editorial snapshot | `101447ed4a65082ef67714f60f58f5f0664b9c81948244c56d0c2a27634cb4d8` |
+| Source custody manifest | `727727603e0619de3a1d9db51e44d7063ba2d0cf1090c6bf8859546c54925a5c` |
+| Source private PDF | `af872dbdc11bca8dd2c2cac1f32d4bf99551fdf6746ea532dc5431e298e5425b` |
+| Source private PNG | `78deac21b1f7a11731592a2eeb14d1510b0afb181029064968608349ee10733e` |
+| Public snapshot | `fe8aa9a1d35c67383bbd5e44084390780ca1e385a306566674a1576a9b0dd66a` |
+| Public cover | `2eca6f01b092f54582f5b0d20499c11fb189d0b4579def7448bb776c2a816ff2` |
+| Evidence ZIP SHA-256 | `bf6aa71fcd09b33f9bbc69316ba09d48fe9d5994f122bcce9053f9bca98d3492` |
+
+All twenty push-triggered workflows completed on the delivered SHA. Eighteen passed, including the standalone Phase 06G and the Phase 09B event workflows. The administrative performance baseline failed one 4×4 scale-latency repetition. Operational reliability failed the 15-minute and both 60-minute jobs. Those jobs reported scale latency or publication endurance failures. Their thresholds and earlier failures remain in force. Manual assistive-technology review, external hosting, eligible public PDF delivery, and target-scale qualification remain open. [Delivered commit checks](https://github.com/jeresaf/mukyakazze/commit/5d6dcf103b4ab6e6b3db2464f8759193c95ab21a/checks) · [Administrative performance](https://github.com/jeresaf/mukyakazze/actions/runs/48147043346) · [Operational reliability](https://github.com/jeresaf/mukyakazze/actions/runs/48147042934)
 
 All nineteen existing workflow definitions are preserved byte-for-byte. The dedicated twentieth workflow opts into the Phase 09C extension of the Phase 06G harness. The original performance thresholds and historical misses remain in the existing records. [Performance evidence](PHASE_07E_R_REMEDIATION.md#preserved-performance-failures)
 
@@ -51,8 +66,12 @@ On `4834a23bf1fe099b69dcd898cdc92d5afe379a39`, nineteen workflows passed. The de
 
 On `9d470254a6d8f83807a485b8417a277abb772c97`, the dedicated run passed the genuine Phase 06 browser scenario, custody verification and disposable publication migrations. It reached independent public approval and release, verified the public metadata and PNG, and used Chromium to read the public edition. The accessibility scan stopped because axe requires an explicit Playwright browser context. The correction changes the test setup and preserves the WCAG assertions. The access-control and recovery assertions after that scan still need a complete hosted run. [Third magazine attempt](https://github.com/jeresaf/mukyakazze/actions/runs/48146097867)
 
-The reviewed baseline implementation was delivered to `codex/phase-05-admin-production` through a scoped workspace approval. The earlier upload rejection and the local handoff remain recorded. Phase 09C qualification requires a passing hosted result for the corrected candidate.
+The reviewed baseline implementation was delivered to `codex/phase-05-admin-production` through a scoped workspace approval. The earlier upload rejection and the local handoff remain recorded. The corrected candidate was delivered through scoped workspace approval and passed the dedicated Phase 09C workflow.
 
 ## Phase 09D
 
-The next milestone can coordinate the event and magazine staff queues, common synchronization and recovery visibility, and the actual operational duties from the Phase 09A plan. Its acceptance should exercise both engines in one staff workflow with independently recoverable streams, current role coverage and clear health and revocation evidence. Keep production cutover and the existing acceptance gates subject to their separate approvals.
+- [x] Record the genuine Phase 09C compiler, renderer, custody, independent authorization and public Chromium pass on the exact delivered SHA.
+- [ ] Define a combined staff queue for both operational engines with role-based actions, source version, synchronization state and revocation status.
+- [ ] Keep event and magazine transport keys, projections, anchors and recovery procedures separate. Verify that each remains available when the other stream is unavailable.
+- [ ] Define and exercise a disposable staff scenario covering case routing, separate approval, release, supersession, withdrawal, recovery and observable synchronization for both engines.
+- [ ] Preserve the unresolved administrative performance failures and existing thresholds in the Phase 09D qualification record. Keep production readiness and deployment under their existing approval gates.
