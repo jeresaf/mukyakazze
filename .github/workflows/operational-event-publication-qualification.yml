@@ -101,7 +101,15 @@ jobs:
             '
           ) > "$phase_dir/vite.log" 2>&1 &
           vite_pid=$!
-          for port in 3191 3192 3194; do
-            curl --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 2 "http://127.0.0.1:$port/" >/dev/null
+          for endpoint in 3191/about 3192/health/live/ 3194/; do
+            ready=0
+            for attempt in {1..20}; do
+              if curl --fail --silent --max-time 2 "http://127.0.0.1:$endpoint" >/dev/null; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            test "$ready" = 1
           done
-          python backend/manage.py shell -c 'from publishing.qualification import run; run()'
+          python -u backend/manage.py shell -c 'from publishing.qualification import run; run()'

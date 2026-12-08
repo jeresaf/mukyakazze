@@ -43,7 +43,7 @@ const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/sync' || req.headers.host !== `127.0.0.1:${port}`) {
       return respond(res, 404, { error: 'unavailable' });
     }
-    const body = await readBody(req, 550_000);
+    const body = await readBody(req, 550_000, true);
     const signature = req.headers['x-publication-mac'];
     if (typeof signature !== 'string' || !equal(signature, mac(key, labels.request, body))) {
       return respond(res, 403, { error: 'denied' });

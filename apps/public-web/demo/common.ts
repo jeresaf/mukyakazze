@@ -49,7 +49,7 @@ export function mac(key: Buffer, domain: string, payload: string) {
   return createHmac('sha256', key).update(domain + '\0' + payload).digest('hex');
 }
 
-export async function readBody(req: IncomingMessage, limit: number) {
+export async function readBody(req: IncomingMessage, limit: number, strictUtf8 = false) {
   let length = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
@@ -57,7 +57,8 @@ export async function readBody(req: IncomingMessage, limit: number) {
     if (length > limit) throw new Error('Request too large');
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  const bytes = Buffer.concat(chunks);
+  return strictUtf8 ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) : bytes.toString('utf8');
 }
 
 export function respond(res: ServerResponse, status: number, body: unknown) {

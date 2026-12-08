@@ -12,7 +12,7 @@ export const stream = 'operational-events';
 const imageLimit = 2 * 1024 * 1024;
 export const snapshotSchema = z.strictObject({
   event: detailSchema, category: categorySchema,
-  image: z.strictObject({ sha256: digest, bytes: z.number().int().positive().max(imageLimit) }).nullable(),
+  image: z.strictObject({ version: z.literal(1), sha256: digest, bytes: z.number().int().positive().max(imageLimit) }).nullable(),
 }).refine(({ event, category, image }) =>
   event.category.slug === category.slug && event.category.label === category.label &&
   Boolean(event.asset) === Boolean(image));
@@ -27,6 +27,7 @@ const batches = z.strictObject({
 export const labels = { batch: '09B batch', request: '09B request', ack: '09B acknowledgement' };
 
 export function canonical(value: unknown): string {
+  if (typeof value === 'string' && /[\uD800-\uDFFF]/u.test(value)) throw new Error('Unsupported Unicode');
   if (value === null || typeof value === 'boolean' || typeof value === 'string' ||
       (typeof value === 'number' && Number.isSafeInteger(value))) return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';

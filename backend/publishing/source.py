@@ -133,14 +133,14 @@ def verify_image(asset):
                 pass
         finally:
             temporary.unlink(missing_ok=True)
-    staged_bytes({'sha256': checksum, 'bytes': len(data)})
+    staged_bytes({'version': 1, 'sha256': checksum, 'bytes': len(data)})
     return {'width': clean.width, 'height': clean.height, 'bytes': len(data), 'sha256': checksum,
             'type': 'image/png', 'alt': reviewed(re.sub(r'\s+', ' ', asset.alt_text).strip(), 180)}
 
 
 def staged_bytes(image):
     checksum, size = image['sha256'], image['bytes']
-    if not re.fullmatch(r'[a-f0-9]{64}', checksum) or not 0 < size <= IMAGE_LIMIT:
+    if image['version'] != 1 or not re.fullmatch(r'[a-f0-9]{64}', checksum) or not 0 < size <= IMAGE_LIMIT:
         raise Conflict('Invalid derivative descriptor.')
     fd = os.open(image_root() / (checksum + '.png'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:

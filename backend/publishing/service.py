@@ -136,7 +136,7 @@ def command(request, occurrence_id, values):
                 image = verify_image(row.poster)
                 snapshot['event']['asset'] = {**{k: image[k] for k in ('width', 'height', 'type', 'alt')},
                                               'src': f"/api/public/v1/assets/{identity}/{number}/{image['sha256']}"}
-            snapshot['image'] = {k: image[k] for k in ('sha256', 'bytes')} if image else None
+            snapshot['image'] = {'version': 1, 'sha256': image['sha256'], 'bytes': image['bytes']} if image else None
             revision = Revision.objects.create(
                 subject=subject, number=number, predecessor_id=subject.active_id, preparer=actor,
                 source_digest=source_digest, source_binding=source_binding, snapshot=snapshot, review=values['review'],
