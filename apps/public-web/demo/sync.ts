@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { createAuthority } from '../connector/authority.ts';
@@ -13,6 +12,7 @@ import { createMagazineAuthority } from '../magazine/authority.ts';
 import { createMagazineIngestion } from '../magazine/projection.ts';
 import { codec } from '../magazine/contract.ts';
 import { atomic, equal, ingestPort, jsonFile, loopback, mac, magazinePaths, paths, readBody, respond } from './common.ts';
+import { syncClock } from './sync-clock.ts';
 
 const entry = z.strictObject({ body: z.string(), mac: z.string() });
 const request = z.discriminatedUnion('kind', [
@@ -24,26 +24,6 @@ const ack = z.strictObject({
   quarantine: z.boolean(), target: z.number().int().nonnegative(),
 });
 const endpoint = `http://${loopback}:${ingestPort}/sync`;
-
-export function syncClock(wallTime = Date.now, monotonicTime = () => performance.now()) {
-  let wall = wallTime();
-  let monotonic = monotonicTime();
-  let resumeAt = monotonic;
-  return () => {
-    const now = wallTime();
-    const elapsed = monotonicTime();
-    const correction = now - wall - (elapsed - monotonic);
-    if (Math.abs(correction) > 2000) {
-      wall = now;
-      monotonic = elapsed;
-      // Forward corrections only shorten wall deadlines. The projection
-      // also has an immutable monotonic deadline for every signed issuance.
-      if (correction < 0 || elapsed < resumeAt) resumeAt = elapsed + leaseMs;
-    }
-    if (elapsed < resumeAt) throw new Error('Clock uncertain');
-    return now;
-  };
-}
 
 export async function serveIngestion(root: string, signal: AbortSignal) {
   function receiver(state: ReturnType<typeof paths> | ReturnType<typeof magazinePaths>, magazine: boolean) {

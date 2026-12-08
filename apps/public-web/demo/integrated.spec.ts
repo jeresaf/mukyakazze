@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAuthority } from '../connector/authority.ts';
 import { jsonFile, mac, paths } from './common.ts';
-import { syncClock } from './sync.ts';
+import { syncClock } from './sync-clock.ts';
 
 const publicUrl = 'http://127.0.0.1:3081';
 const staffOrigin = 'http://127.0.0.1:3082';
