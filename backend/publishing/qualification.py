@@ -67,9 +67,10 @@ def login(actor):
     AccountSecurity.objects.create(user=actor, factor=seal(actor.pk, seed))
     client.get(ADMIN + 'auth/session/')
     post(client, 'auth/login/', {'email': actor.email, 'password': PASSWORD}, 202)
-    previous = timezone.now() - timedelta(seconds=30)
-    post(client, 'auth/challenge/', {'code': pyotp.TOTP(seed).at(previous)}, 200)
-    post(client, 'auth/step-up/', {'password': PASSWORD, 'code': pyotp.TOTP(seed).now()}, 200)
+    otp = pyotp.TOTP(seed)
+    post(client, 'auth/challenge/', {'code': otp.now()}, 200)
+    next_step = AccountSecurity.objects.get(user=actor).last_step + 1
+    post(client, 'auth/step-up/', {'password': PASSWORD, 'code': otp.at(next_step * 30)}, 200)
     return client
 
 
@@ -221,7 +222,7 @@ def run():
         cookie = release.cookies['sessionid'].value
         browser_env = {key: value for key, value in os.environ.items()
                        if key in ('PATH', 'HOME', 'PLAYWRIGHT_BROWSERS_PATH')}
-        browser_env.update({'PHASE09B_TEST_SLUG': event['slug'],
+        browser_env.update({'PHASE09B_TEST_SLUG': event['slug'], 'PHASE09B_TEST_OCCURRENCE': pk,
                             'PHASE09B_TEST_SESSION': base64.b64encode(cookie.encode()).decode()})
         subprocess.run(['node', 'operational/browser.mjs'], cwd=ROOT / 'apps/public-web', env=browser_env, check=True, timeout=90)
         image_file = Path(os.environ['MUK_EVENT_PUBLICATION_IMAGES']) / (old_image.split('/')[-1] + '.png')
@@ -262,7 +263,9 @@ def run():
         assert synchronize(key_bytes())
         check(url, 404)
         check(new_image, 404)
-        assert time.monotonic() - withdrawn < 60
+        withdrawal_ms = round((time.monotonic() - withdrawn) * 1000)
+        assert withdrawal_ms < 60_000
+        print(f'Phase 09B event and image withdrawal confirmed in {withdrawal_ms} ms.', flush=True)
         stop_receiver(receiver)
         os.replace(frozen, os.environ['PUBLIC_WEB_OPER_PROJECTION'])
         check(api_url, 503)
@@ -333,6 +336,14 @@ def run():
         assert synchronize(key_bytes())
         check(sibling_url, 404)
 
+        stale = prepare(prep, sibling, with_image=False)['id']
+        command(prep, sibling, 'submit', revision=stale)
+        command(approval, sibling, 'approve', revision=stale)
+        Venue.objects.filter(pk=venue.pk).update(version=venue.version + 1)
+        command(fresh, sibling, 'release', 409, revision=stale)
+        assert synchronize(key_bytes())
+        check(sibling_url, 404)
+
         # An actual two-step legacy import stays private and unverified.
         book = Workbook()
         book.active.title = 'Events'
@@ -354,6 +365,12 @@ def run():
         assert synchronize(key_bytes())
         assert not json.loads(check('/api/public/v1/events', 200))['events']
         assert Stream.objects.get(pk=1).acknowledged == Outbox.objects.count()
+        stop_receiver(receiver)
+        time.sleep(30.1)
+        check('/api/public/v1/events', 503)
+        receiver = start_receiver()
+        assert synchronize(key_bytes())
+        check('/api/public/v1/events', 200)
         stop_receiver(receiver)
         anchor = Path(os.environ['PUBLIC_WEB_OPER_ANCHOR'])
         anchor.rename(anchor.with_suffix('.missing'))

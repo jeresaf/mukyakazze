@@ -83,10 +83,15 @@ export function PublicEventWorkspace() {
     <p>Complete fresh verification in Account security before recording a publication decision.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    <label>Occurrence<select disabled={busy} value={selected} onChange={e => { setSelected(e.target.value); setError(''); setNotice(''); }}>
-      <option value="">Select an occurrence</option>
-      {events.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}
-    </select></label>
+    <div>
+      <label htmlFor="public-event-occurrence">Occurrence</label>
+      <select id="public-event-occurrence" disabled={busy} value={selected} onChange={e => {
+        setSelected(e.target.value); setError(''); setNotice('');
+      }}>
+        <option value="">Select an occurrence</option>
+        {events.map(event => <option key={event.id} value={event.id}>{event.title}</option>)}
+      </select>
+    </div>
     <button disabled={busy} onClick={() => setRefresh(value => value + 1)}>Refresh publication status</button>
     {selected && !detail && !error && <LoadingStatus>Loading publication…</LoadingStatus>}
     {detail && <>
