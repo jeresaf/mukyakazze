@@ -76,11 +76,11 @@ function connect(port: number) {
 }
 
 async function probe(port: number, route: string) {
-  try { return (await fetch(`${base}:${port}${route}`, { signal: AbortSignal.timeout(1500) })).ok; }
+  try { return (await fetch(`${base}:${port}${route}`, { signal: AbortSignal.timeout(6000) })).ok; }
   catch { return false; }
 }
 
-async function waitFor(check: () => Promise<boolean>, seconds = 40) {
+async function waitFor(check: () => Promise<boolean>, seconds = 120) {
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end && !signal.signal.aborted) {
     if (await check()) return;
@@ -109,9 +109,9 @@ async function runSupervisor() {
     for (const port of [publicPort, staffPort, ingestPort]) if (await connect(port)) throw new Error('A demo port is occupied');
     launch(['--experimental-strip-types', script, 'ingest', root]);
     await waitFor(() => connect(ingestPort));
-    launch(['--experimental-strip-types', script, 'dispatch', root]);
     launch(['--experimental-strip-types', script, 'staff', root]);
     await waitFor(() => probe(staffPort, '/health'));
+    launch(['--experimental-strip-types', script, 'dispatch', root]);
     launch(['node_modules/next/dist/bin/next', 'start', '-H', loopback, '-p', String(publicPort)], {
       PUBLIC_WEB_DEMO_BUILD: '1', PUBLIC_WEB_MODE: 'synthetic-projection',
       PUBLIC_WEB_PROJECTION: state.projection, PUBLIC_WEB_ANCHOR: state.anchor,

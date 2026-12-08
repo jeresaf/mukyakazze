@@ -91,7 +91,8 @@ export async function dispatch(root: string, signal: AbortSignal) {
   const authority = createAuthority(state.source);
   const now = syncClock();
   let backoff = 250;
-  let lastError = false;
+  let lastError: string | null = null;
+  let stage = 'status';
   const saved = z.strictObject({ sequence: z.number().int().nonnegative(), digest: z.string() });
   let previous: z.infer<typeof saved> | null = null;
   try {
@@ -105,7 +106,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
       const nonce = randomUUID();
       const body = JSON.stringify({ ...input, nonce });
       const result = await fetch(endpoint, { method: 'POST', body, headers: { 'x-publication-mac': mac(key, '08D request', body) },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) });
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
       if (!result.ok) throw new Error('Transport unavailable');
       const payload = entry.extend({ signature: z.string() }).omit({ mac: true }).parse(await result.json());
       if (!equal(payload.signature, mac(key, '08D acknowledgement', payload.body))) throw new Error('Invalid acknowledgement');
@@ -115,16 +116,21 @@ export async function dispatch(root: string, signal: AbortSignal) {
     }
     while (!signal.aborted) {
       try {
+        stage = 'source';
         const file = statSync(state.source);
         if (file.ino !== identity.ino || file.dev !== identity.dev) throw new Error('Source changed');
+        stage = 'status';
         const current = await send({ kind: 'status' });
+        stage = 'clock';
         const issued = now();
+        stage = 'source';
         const message = authority.export(current.sequence, key, issued);
         const batch = authenticate(message.body, message.mac, key);
         if (batch.watermark.sequence < current.target ||
             (previous && (batch.watermark.sequence < previous.sequence ||
               authority.sequenceDigest(previous.sequence) !== previous.digest))) throw new Error('Source watermark regressed');
         const expected = batch.entries.at(-1)?.sequence ?? current.sequence;
+        stage = 'apply';
         const received = await send({ kind: 'batch', message, reconcile: expected === batch.watermark.sequence });
         if (received.sequence !== expected || received.target !== batch.watermark.sequence ||
             (expected === batch.watermark.sequence && received.quarantine) || now() - issued >= leaseMs) {
@@ -133,13 +139,13 @@ export async function dispatch(root: string, signal: AbortSignal) {
         if (!previous || received.sequence >= previous.sequence) previous = { sequence: received.sequence, digest: received.digest };
         atomic(state.status, { ack: previous, checkedAt: Date.now(), status: received.sequence === received.target ? 'current' : 'catching-up' });
         if (lastError) console.log('Publication transport recovered');
-        lastError = false;
+        lastError = null;
         backoff = 250;
         await delay(received.sequence < received.target ? 25 : 1500, undefined, { signal });
       } catch {
         if (signal.aborted) break;
-        if (!lastError) console.log('Publication transport unavailable');
-        lastError = true;
+        if (lastError !== stage) console.log(`Publication transport unavailable (${stage})`);
+        lastError = stage;
         atomic(state.status, { ack: previous, checkedAt: Date.now(), status: 'unavailable' });
         await delay(backoff, undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 4000);
