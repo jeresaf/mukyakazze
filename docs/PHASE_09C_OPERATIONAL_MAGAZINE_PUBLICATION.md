@@ -32,7 +32,20 @@ python backend/manage.py dispatch_public_magazine
 
 ## Qualification evidence
 
-The candidate workflow uploads the exact source SHA, renderer image identity, private custody manifest and artifact hashes, public DTO and PNG hashes, and measured withdrawal time. Hosted results belong to the exact candidate workflow run. Local Chromium is unavailable and no local browser pass is claimed. Manual assistive-technology review, external hosting, eligible public PDF delivery, and target-scale qualification remain open.
+| Lane | Evidence and status |
+| --- | --- |
+| Phase 06 offline contract and layout | Local run passed 21 snapshot canonicalization, bundle validation, layout and nonbrowser export tests. Three browser-dependent export cases were deselected. The input was invented, and the tests exercised deterministic output, tampered bundles, escaping, output protection and caption handling. |
+| Phase 06 custody and Phase 09C PNG | A temporary local POSIX custody store verified a generated fixture PNG against its inventory. Phase 09C produced a separately stored 640 × 800 PNG, stripped its private metadata, rejected a private text canary and preserved the source bytes. The custody reader rejected a same-size byte mutation. The fixture used in-memory inventory, so this does not establish PostgreSQL adoption or custody of real renderer output. |
+| Public and staff integration | Both frontend type checks and the magazine, operational wire and recovery test files passed. A disposable SQLite magazine replay passed release, an environment mismatch check, lease expiry and withdrawal. Django system checks passed with the feature disabled and with both disposable streams enabled. Migration model consistency reported no drift against the model state. PostgreSQL migration history verification was unavailable locally. |
+| Genuine Phase 06 through the public website | Pending hosted CI. The workflow is set up to run real Django editorial approval and compilation, bundle production, the isolated pinned renderer, PDF and PNG custody registration and verification, separate public approval and release, the Next.js browser and accessibility checks, and withdrawal and projection recovery. No Phase 09C renderer, Chromium or genuine end-to-end pass is claimed. |
+
+The hosted artifact is designed to record the exact source SHA, renderer image identity, private custody manifest and artifact hashes, public DTO and PNG hashes, and measured withdrawal time. Record its run and conclusions only after the exact delivered SHA has completed. Manual assistive-technology review, external hosting, eligible public PDF delivery, and target-scale qualification remain open.
+
+All nineteen existing workflow definitions are preserved byte-for-byte. The dedicated twentieth workflow opts into the Phase 09C extension of the Phase 06G harness. The original performance thresholds and historical misses remain in the existing records. [Performance evidence](PHASE_07E_R_REMEDIATION.md#preserved-performance-failures)
+
+## Delivery status
+
+The implementation is committed locally on `codex/phase-05-admin-production`. The workspace mounts `.git` read-only during normal execution. Scoped elevated local staging and commit succeeded. Automatic approval review rejected uploading the source to GitHub, so delivery and exact-SHA hosted verification remain pending authorization through the approved delivery mechanism. A local patch, changed-file inventory and application instructions accompany the review handoff outside the tracked tree.
 
 ## Phase 09D
 
