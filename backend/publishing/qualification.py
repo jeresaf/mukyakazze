@@ -61,16 +61,16 @@ def user(role, *permissions):
     return actor
 
 
-def login(actor):
+def login(actor, *, password=PASSWORD):
     client = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
     seed = pyotp.random_base32()
     AccountSecurity.objects.create(user=actor, factor=seal(actor.pk, seed))
     client.get(ADMIN + 'auth/session/')
-    post(client, 'auth/login/', {'email': actor.email, 'password': PASSWORD}, 202)
+    post(client, 'auth/login/', {'email': actor.email, 'password': password}, 202)
     otp = pyotp.TOTP(seed)
     post(client, 'auth/challenge/', {'code': otp.now()}, 200)
     next_step = AccountSecurity.objects.get(user=actor).last_step + 1
-    post(client, 'auth/step-up/', {'password': PASSWORD, 'code': otp.at(next_step * 30)}, 200)
+    post(client, 'auth/step-up/', {'password': password, 'code': otp.at(next_step * 30)}, 200)
     return client
 
 

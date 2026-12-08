@@ -261,4 +261,4 @@ def login_existing(actor):
     # The original browser session has done its work. Use a fresh test factor
     # without changing the rendering requester's account generation.
     AccountSecurity.objects.filter(user=actor).delete()
-    return login(actor)
+    return login(actor, password=os.environ['MUK_06G_PASSWORD'])
