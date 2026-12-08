@@ -47,6 +47,10 @@ async function read(request: NextRequest, { params }: Context) {
     }
     if (search.size) throw new InvalidFilters();
     if (route.length === 4 && route[0] === 'assets') {
+      if (process.env.PUBLIC_WEB_MODE === 'operational-projection') {
+        headers.set('Accept-Ranges', 'none');
+        if (request.headers.has('range')) return new Response(null, { status: 416, headers });
+      }
       const asset = await reader.asset(`/api/public/v1/${route.join('/')}`);
       if (!asset) return fail(404, 'not_found');
       headers.set('Content-Type', 'image/png');

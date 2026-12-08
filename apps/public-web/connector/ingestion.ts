@@ -39,6 +39,7 @@ export function createStreamIngestion<T>(path: string, anchorPath: string, key: 
   initialize(db: Store): void;
   validate(db: Store): unknown;
   apply(db: Store, operation: T, suspended: number): number;
+  entryDigest?: (entry: StreamBatch<T>['entries'][number]) => string;
 }, sampleClock = sampleLeaseClock) {
   if (resolve(path) === resolve(anchorPath)) throw new Error('Projection and recovery anchor must be separate');
   const db = database(path);
@@ -61,7 +62,9 @@ export function createStreamIngestion<T>(path: string, anchorPath: string, key: 
         try {
           transaction(anchor, () => {
             const prior = trustedHead(anchor);
-            if (prior && (watermark.stream !== prior.stream || watermark.sequence < prior.sequence || watermark.issuedAt < prior.issuedAt ||
+            if (prior && (watermark.stream !== prior.stream ||
+                (watermark.stream === 'operational-events' && prior.stream === 'operational-events' && watermark.environment !== prior.environment) ||
+                watermark.sequence < prior.sequence || watermark.issuedAt < prior.issuedAt ||
                 (watermark.sequence === prior.sequence && (watermark.digest !== prior.digest ||
                   watermark.suspended !== prior.suspended)))) throw new Error('Conflicting publication watermark');
             // Identically timed proof can never reset the lease.
@@ -75,7 +78,7 @@ export function createStreamIngestion<T>(path: string, anchorPath: string, key: 
           });
           let last = entries[0]?.sequence ? entries[0].sequence - 1 : sequence;
           for (const entry of entries) {
-            const entryDigest = hash(entry);
+            const entryDigest = (adapter.entryDigest ?? hash)(entry);
             if (entry.sequence !== last + 1 || entry.sequence > watermark.sequence) throw new Error('Unordered publication batch');
             last = entry.sequence;
             if (entry.sequence <= sequence) {

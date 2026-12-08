@@ -14,7 +14,7 @@ export function eventHref(filters: Query) {
 export function Price({ price }: { price: Summary['price'] }) {
   if (price.kind === 'free') return <>Free</>;
   if (price.kind === 'unknown') return <>Price unavailable</>;
-  return <>UGX {new Intl.NumberFormat('en-UG').format(price.amount)}</>;
+  return <>{price.kind === 'from' ? 'From ' : ''}UGX {new Intl.NumberFormat('en-UG').format(price.amount)}</>;
 }
 
 export function EventDate({ event }: { event: Summary }) {

@@ -8,6 +8,7 @@ import {
 import { kampalaDate, offsetDate } from './dates';
 import { readProjection } from '../connector/projection-store';
 import { syntheticPng } from '../connector/protocol';
+import { operationalImage, readOperational } from '../operational/events';
 
 const storeSchema = z.strictObject({
   version: z.literal(version),
@@ -34,8 +35,9 @@ export async function openReader(now = Date.now()): Promise<PublicReader> {
       const raw = await readFile(join(process.cwd(), 'fixtures/v1/public.json'), 'utf8');
       store = storeSchema.parse(JSON.parse(raw));
       if (store.events.some(event => event.asset && !event.asset.src.startsWith('/art/'))) throw new FixtureUnavailable();
-    } else if (mode === 'synthetic-projection') {
-      const snapshots = readProjection(process.env.PUBLIC_WEB_PROJECTION ?? '', process.env.PUBLIC_WEB_ANCHOR ?? '', now);
+    } else if (mode === 'synthetic-projection' || mode === 'operational-projection') {
+      const snapshots = mode === 'operational-projection' ? readOperational(now) :
+        readProjection(process.env.PUBLIC_WEB_PROJECTION ?? '', process.env.PUBLIC_WEB_ANCHOR ?? '', now);
       const categories = new Map(snapshots.map(row => [row.category.slug, row.category]));
       store = { version, categories: [...categories.values()], events: snapshots.map(row => row.event) };
     } else {
@@ -49,6 +51,9 @@ export async function openReader(now = Date.now()): Promise<PublicReader> {
     Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id, 'en'));
   return {
     async asset(path) {
+      if (mode === 'operational-projection') {
+        try { return operationalImage(path); } catch { throw new FixtureUnavailable(); }
+      }
       return mode === 'synthetic-projection' && ordered.some(event => event.asset?.src === path) ?
         Uint8Array.from(syntheticPng) : null;
     },

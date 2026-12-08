@@ -50,10 +50,16 @@ export function trustedHead(db: ReturnType<typeof database>) {
   return row ? watermarkSchema.parse(JSON.parse(row.watermark as string)) : null;
 }
 
-export function readSnapshots(db: ReturnType<typeof database>): Snapshot[] {
+export function readSnapshots(db: ReturnType<typeof database>): Snapshot[];
+export function readSnapshots<T extends { category: Snapshot['category'] }>(
+  db: ReturnType<typeof database>, schema: z.ZodType<T>,
+): T[];
+export function readSnapshots<T extends { category: Snapshot['category'] }>(
+  db: ReturnType<typeof database>, schema?: z.ZodType<T>,
+) {
   const rows = db.prepare('SELECT snapshot FROM events WHERE snapshot IS NOT NULL LIMIT 1001').all();
   if (rows.length > 1000) throw new Error('Projection limit exceeded');
-  const snapshots = rows.map(row => snapshotSchema.parse(JSON.parse(row.snapshot as string)));
+  const snapshots = rows.map(row => (schema ?? snapshotSchema).parse(JSON.parse(row.snapshot as string)));
   const categories = new Map<string, string>();
   const ids = new Map<string, string>();
   for (const { category } of snapshots) {
@@ -68,11 +74,12 @@ export function readSnapshots(db: ReturnType<typeof database>): Snapshot[] {
 }
 
 export function readProjection(path: string, anchorPath: string, now: number, sampleClock = sampleLeaseClock) {
-  return readWithLease(path, anchorPath, now, 'synthetic-events', readSnapshots, sampleClock);
+  return readWithLease(path, anchorPath, now, 'synthetic-events', db => readSnapshots(db), sampleClock);
 }
 
-export function readWithLease<T>(path: string, anchorPath: string, now: number, stream: 'synthetic-events' | 'synthetic-magazine',
-  read: (db: ReturnType<typeof database>) => T, sampleClock = sampleLeaseClock) {
+export function readWithLease<T>(path: string, anchorPath: string, now: number,
+  stream: 'synthetic-events' | 'synthetic-magazine' | 'operational-events',
+  read: (db: ReturnType<typeof database>) => T, sampleClock = sampleLeaseClock, environment?: string) {
   const db = database(path, true);
   try {
     const anchor = database(anchorPath, true);
@@ -84,7 +91,9 @@ export function readWithLease<T>(path: string, anchorPath: string, now: number, 
           const head = trustedHead(anchor);
           const lease = anchor.prepare('SELECT issued_at, boot_id, expires_monotonic FROM trusted_lease').get();
           const clock = sampleClock();
-          if (!head || head.stream !== stream || !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
+          if (!head || head.stream !== stream ||
+              (head.stream === 'operational-events' && head.environment !== environment) ||
+              !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
               typeof lease.expires_monotonic !== 'number' || clock.monotonic >= lease.expires_monotonic ||
               state.quarantine || state.suspended || head.suspended ||
               state.sequence !== head.sequence || state.digest !== head.digest ||

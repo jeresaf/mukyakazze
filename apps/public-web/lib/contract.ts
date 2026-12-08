@@ -21,6 +21,7 @@ export const assetSchema = z.strictObject({
 const price = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('free'), amount: z.literal(0) }),
   z.strictObject({ kind: z.literal('priced'), amount: z.number().int().positive().max(100_000_000) }),
+  z.strictObject({ kind: z.literal('from'), amount: z.number().int().positive().max(100_000_000) }),
   z.strictObject({ kind: z.literal('unknown'), amount: z.null() }),
 ]);
 const summaryFields = {

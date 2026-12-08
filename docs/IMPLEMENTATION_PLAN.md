@@ -15,6 +15,10 @@ Admin release is the first milestone. The owner approved a narrow development-se
 | 10 | external promoter/commercial expansion | separate owner acceptance |
 | 11 | mobile and other integrations | separate owner acceptance |
 
+## Approved operational integration workstream
+
+The owner approved the [Phase 09A design](PHASE_09A_OPERATIONAL_INTEGRATION_PLAN.md) as a workstream for the outstanding Q05–Q08 integration requirements. Phase 09B qualifies the actual Django event engine with invented records in an isolated disposable environment. Phase 09C is the next proposed milestone for genuine Phase 06 magazine delivery, subject to separate authorization. The original Phase 09 MCP/AI draft-assistance scope remains deferred. Administrative production acceptance, controlled Linux qualification, applicable magazine gates and public production acceptance retain their original requirements. [Phase 09B record](PHASE_09B_OPERATIONAL_EVENT_PUBLICATION.md)
+
 ## Phase 01 work order (ready to hand to implementation agent)
 1. Create new repository or branch from owner-designated baseline. Keep original archive immutable. No remote push without target.
 2. Scaffold backend/ (Django, DRF), apps/admin-web/ (React TS Tailwind), infrastructure/, docs/, tests/, packages/ adapter directories; no public web app yet.

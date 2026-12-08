@@ -1,0 +1,107 @@
+name: Disposable Django event publication qualification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  operational-events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_DB: phase09b_ci
+          POSTGRES_USER: phase09b_ci
+          POSTGRES_PASSWORD: phase09b-disposable-postgres-only
+        ports: ['127.0.0.1:55439:5432']
+        options: --health-cmd "pg_isready -U phase09b_ci -d phase09b_ci" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_SECRET_KEY: phase09b-disposable-ci-secret-unrelated-to-retained-services-only
+      POSTGRES_DB: phase09b_ci
+      POSTGRES_USER: phase09b_ci
+      POSTGRES_PASSWORD: phase09b-disposable-postgres-only
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: '55439'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - run: python -m pip install -r backend/requirements.lock.txt
+      - name: Guard the isolated database and rehearse baseline upgrade
+        run: |
+          test "$POSTGRES_DB:$POSTGRES_USER:$POSTGRES_HOST:$POSTGRES_PORT" = phase09b_ci:phase09b_ci:127.0.0.1:55439
+          python backend/manage.py migrate --noinput
+          python backend/manage.py shell -c 'from django.apps import apps; from django.urls import Resolver404, resolve; from accounts.models import User; from events.models import Event, Occurrence; assert not apps.is_installed("publishing"); actor=User.objects.create_user("historical@example.test"); event=Event.objects.create(title="Historical Phase 09B migration fixture", created_by=actor); Occurrence.objects.create(event=event)'
+          MUK_EVENT_PUBLICATION=1 python backend/manage.py migrate --noinput
+          MUK_EVENT_PUBLICATION=1 python backend/manage.py makemigrations --check --dry-run
+          python -c 'import os, psycopg; c=psycopg.connect(host=os.environ["POSTGRES_HOST"],port=os.environ["POSTGRES_PORT"],dbname=os.environ["POSTGRES_DB"],user=os.environ["POSTGRES_USER"],password=os.environ["POSTGRES_PASSWORD"],autocommit=True); c.execute("CREATE DATABASE phase09b_clean"); c.close()'
+          POSTGRES_DB=phase09b_clean MUK_EVENT_PUBLICATION=1 python backend/manage.py migrate --noinput
+      - name: Build and check public projection
+        working-directory: apps/public-web
+        run: |
+          npm ci
+          npm run typecheck
+          node --experimental-strip-types --test operational/wire.test.mjs operational/recovery.test.mjs
+          npm run build
+          npx playwright install --with-deps chromium --only-shell
+      - name: Build the administrative workspace
+        working-directory: apps/admin-web
+        run: |
+          npm ci
+          npm run build
+      - name: Qualify real Django lifecycle through the operational projection
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$POSTGRES_DB:$POSTGRES_USER:$POSTGRES_HOST:$POSTGRES_PORT" = phase09b_ci:phase09b_ci:127.0.0.1:55439
+          phase_dir=$(mktemp -d)
+          cleanup() {
+            for pid in "${django_pid:-}" "${next_pid:-}" "${vite_pid:-}"; do
+              if test -n "$pid"; then kill "$pid" 2>/dev/null || true; fi
+            done
+            rm -rf "$phase_dir"
+          }
+          trap cleanup EXIT
+          umask 077
+          mkdir "$phase_dir/projection" "$phase_dir/anchor" "$phase_dir/images"
+          head -c 32 /dev/urandom > "$phase_dir/key"
+          export MUK_EVENT_PUBLICATION=1 MUK_EVENT_PUBLICATION_ENV=phase09b-hosted
+          export MUK_EVENT_PUBLICATION_IMAGES="$phase_dir/images" MUK_EVENT_PUBLICATION_KEY="$phase_dir/key"
+          export MUK_MFA_MODE=enforced MUK_MFA_KEYS="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          export PUBLIC_WEB_OPER_ENV=phase09b-hosted PUBLIC_WEB_OPER_PROJECTION="$phase_dir/projection/events.sqlite"
+          export PUBLIC_WEB_OPER_ANCHOR="$phase_dir/anchor/trust.sqlite" PUBLIC_WEB_OPER_KEY="$phase_dir/key"
+          export PUBLIC_WEB_OPER_IMAGES="$phase_dir/images"
+          python backend/manage.py runserver 127.0.0.1:3192 --noreload > "$phase_dir/django.log" 2>&1 &
+          django_pid=$!
+          (
+            cd apps/public-web
+            exec env -i PATH="$PATH" HOME="$HOME" NEXT_TELEMETRY_DISABLED=1 PUBLIC_WEB_MODE=operational-projection \
+              PUBLIC_WEB_OPER_ENV="$PUBLIC_WEB_OPER_ENV" PUBLIC_WEB_OPER_PROJECTION="$PUBLIC_WEB_OPER_PROJECTION" \
+              PUBLIC_WEB_OPER_ANCHOR="$PUBLIC_WEB_OPER_ANCHOR" PUBLIC_WEB_OPER_IMAGES="$PUBLIC_WEB_OPER_IMAGES" \
+              node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3191
+          ) > "$phase_dir/next.log" 2>&1 &
+          next_pid=$!
+          (
+            cd apps/admin-web
+            exec env -i PATH="$PATH" HOME="$HOME" node --input-type=module -e '
+              import {createServer} from "vite";
+              await (await createServer({server:{host:"127.0.0.1",port:3194,strictPort:true,
+                proxy:{"/api":{target:"http://127.0.0.1:3192",changeOrigin:false}}}})).listen();
+            '
+          ) > "$phase_dir/vite.log" 2>&1 &
+          vite_pid=$!
+          for port in 3191 3192 3194; do
+            curl --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 2 "http://127.0.0.1:$port/" >/dev/null
+          done
+          python backend/manage.py shell -c 'from publishing.qualification import run; run()'

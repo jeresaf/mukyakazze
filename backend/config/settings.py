@@ -57,3 +57,15 @@ CUSTODY_RETENTION_DAYS = (render_limit('MUK_CUSTODY_RETENTION_DAYS', 1, 3650)
 CUSTODY_CAPACITY_BYTES = render_limit('MUK_CUSTODY_CAPACITY_MIB', 10240, 262144) * 1024 * 1024
 MAGAZINE_SIMULATION = DEBUG and os.getenv('MUK_MAGAZINE_SIMULATION') == '1'
 MFA_MODE, MFA_KEYS = mfa_settings(os.environ)
+
+# Keep the additive application and its database triggers out of existing
+# installations. The disposable adapter has no production enablement flag.
+EVENT_PUBLICATION = os.getenv('MUK_EVENT_PUBLICATION', '0') == '1'
+if EVENT_PUBLICATION:
+    import re
+
+    if (not DEBUG or DATABASES['default']['HOST'] != '127.0.0.1'
+            or not all(re.fullmatch(r'phase09b_[a-z0-9_]+', DATABASES['default'][field])
+                       for field in ('NAME', 'USER'))):
+        raise ImproperlyConfigured('Event publication requires a dedicated loopback Phase 09B database and role')
+    INSTALLED_APPS = [*INSTALLED_APPS, 'publishing']

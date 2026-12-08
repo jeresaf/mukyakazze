@@ -77,3 +77,12 @@ urlpatterns += [path(base+'magazine-publications/', PublicationIndex.as_view()),
                 path(edition+'recipients/', PublicationRecipients.as_view()), path(edition+'distribution/', PublicationHistory.as_view()),
                 path(receipts, ReceivedEditions.as_view()),
                 path(receipts+'<uuid:grant_id>/artifacts/<str:name>/', ReceivedArtifact.as_view())]
+
+from django.conf import settings
+if settings.EVENT_PUBLICATION:
+    from publishing.api import Events as PublicEventQueue, PreviewImage, Publication as PublicEventPublication
+    urlpatterns += [
+        path(base+'public-events/', PublicEventQueue.as_view()),
+        path(base+'public-events/<uuid:pk>/', PublicEventPublication.as_view()),
+        path(base+'public-events/<uuid:pk>/preview/<uuid:revision>/image/', PreviewImage.as_view()),
+    ]

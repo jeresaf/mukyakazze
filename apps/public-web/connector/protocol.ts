@@ -18,7 +18,7 @@ export const snapshotSchema = z.strictObject({
   event: detailSchema,
   category: categorySchema,
 }).refine(({ event, category }) => event.category.slug === category.slug &&
-  event.category.label === category.label &&
+  event.category.label === category.label && event.price.kind !== 'from' &&
   (event.asset === null || (event.asset.src.startsWith(`/api/public/v1/assets/${event.id}/`) && event.asset.src.endsWith(`/${assetDigest}`) &&
     event.asset.width === 1 && event.asset.height === 1)));
 
@@ -27,10 +27,12 @@ export const operationSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('withdraw'), id, revision }),
   z.strictObject({ kind: z.literal('suspend'), suspended: z.boolean() }),
 ]);
-export const watermarkSchema = z.strictObject({
-  version: z.literal(1), stream: z.enum(['synthetic-events', 'synthetic-magazine']), sequence,
-  digest, issuedAt: sequence, suspended: z.boolean(),
-});
+const watermarkFields = { sequence, digest, issuedAt: sequence, suspended: z.boolean() };
+export const environmentSchema = z.string().regex(/^phase09b-[a-z0-9-]{1,48}$/);
+export const watermarkSchema = z.union([
+  z.strictObject({ version: z.literal(1), stream: z.enum(['synthetic-events', 'synthetic-magazine']), ...watermarkFields }),
+  z.strictObject({ version: z.literal(1), stream: z.literal('operational-events'), environment: environmentSchema, ...watermarkFields }),
+]);
 export type Watermark = z.infer<typeof watermarkSchema>;
 export type StreamBatch<T> = { watermark: Watermark; entries: { sequence: number; previous: string; operation: T }[] };
 

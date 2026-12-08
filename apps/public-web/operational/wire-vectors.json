@@ -1,0 +1,28 @@
+{
+  "document": {
+    "sample": {
+      "Zebra": "Kampala café 🌙\n\"\\",
+      "alpha": "U+2028 ",
+      "timestamp": "2026-12-10T01:15:00.000+03:00",
+      "limits": [
+        -9007199254740991,
+        9007199254740991
+      ]
+    },
+    "entry": {
+      "sequence": 1,
+      "previous": "0000000000000000000000000000000000000000000000000000000000000000",
+      "operation": {
+        "kind": "withdraw",
+        "id": "event-invented",
+        "revision": 9007199254740991
+      }
+    }
+  },
+  "canonical": "{\"entry\":{\"operation\":{\"id\":\"event-invented\",\"kind\":\"withdraw\",\"revision\":9007199254740991},\"previous\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"sequence\":1},\"sample\":{\"Zebra\":\"Kampala café 🌙\\n\\\"\\\\\",\"alpha\":\"U+2028 \",\"limits\":[-9007199254740991,9007199254740991],\"timestamp\":\"2026-12-10T01:15:00.000+03:00\"}}",
+  "documentDigest": "63b7fe1e03e452515c56a30623d2e1288b667013aa1a0493037a1465a0aa7af4",
+  "entryDigest": "f9a63c51e3a24f1b67a0196feeca70ee4cc1fad1ab4dbb878f3343c7e212a1c2",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "batch": "{\"entries\":[{\"operation\":{\"id\":\"event-invented\",\"kind\":\"withdraw\",\"revision\":9007199254740991},\"previous\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"sequence\":1}],\"watermark\":{\"digest\":\"f9a63c51e3a24f1b67a0196feeca70ee4cc1fad1ab4dbb878f3343c7e212a1c2\",\"environment\":\"phase09b-vector\",\"issuedAt\":1796771700000,\"sequence\":1,\"stream\":\"operational-events\",\"suspended\":false,\"version\":1}}",
+  "mac": "6699acc5a96d40ed89523215e7b15c8762279a76e14c553238882cc6659d6c20"
+}
