@@ -27,8 +27,8 @@ const endpoint = `http://${loopback}:${ingestPort}/sync`;
 
 export async function serveIngestion(root: string, signal: AbortSignal) {
   function receiver(state: ReturnType<typeof paths> | ReturnType<typeof magazinePaths>, magazine: boolean) {
-    if (magazine && !existsSync(state.anchor) && (existsSync(state.projection) || existsSync(state.status))) {
-      throw new Error('Magazine recovery evidence is missing');
+    if (!existsSync(state.anchor) && (existsSync(state.projection) || existsSync(state.status))) {
+      throw new Error('Recovery evidence is missing');
     }
     const key = readFileSync(state.key);
     const ingest = (magazine ? createMagazineIngestion : createIngestion)(state.projection, state.anchor, key);
@@ -36,9 +36,15 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
     const anchor = database(state.anchor, true);
     return { key, ingest, projection, anchor };
   }
-  const events = receiver(paths(root), false);
+  const combined = existsSync(magazinePaths(root).key);
+  let events: ReturnType<typeof receiver> | undefined;
+  try { events = receiver(paths(root), false); }
+  catch (error) {
+    if (!combined) throw error;
+    console.log('Event ingestion unavailable');
+  }
   let magazine: ReturnType<typeof receiver> | undefined;
-  if (existsSync(magazinePaths(root).key)) {
+  if (combined) {
     try { magazine = receiver(magazinePaths(root), true); }
     catch { console.log('Magazine ingestion unavailable'); }
   }
@@ -87,7 +93,7 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
 export async function dispatch(root: string, signal: AbortSignal) {
   if (!existsSync(magazinePaths(root).key)) return dispatchStream(root, signal, false);
   await Promise.all([
-    dispatchStream(root, signal, false),
+    dispatchStream(root, signal, false).catch(() => { console.log('Event dispatcher unavailable'); }),
     dispatchStream(root, signal, true).catch(() => { console.log('Magazine dispatcher unavailable'); }),
   ]);
 }

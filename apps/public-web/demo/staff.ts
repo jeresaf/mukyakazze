@@ -121,7 +121,10 @@ export async function serveStaff(root: string, signal: AbortSignal) {
 
       if (req.method === 'POST') {
         const data = await formData(req);
-        if (!equal(session.csrf, data.get('csrf') ?? '')) return page(res, 403, '<p>Request denied.</p>');
+        const current = authority.staffIdentity(session.name);
+        if (!token || sessions.get(token) !== session || session.expires <= Date.now() ||
+            !current?.active || current.generation !== session.generation ||
+            !equal(session.csrf, data.get('csrf') ?? '')) return page(res, 403, '<p>Request denied.</p>');
         if (req.url === `${staffPath}/logout`) {
           if (token) sessions.delete(token);
           res.setHeader('Set-Cookie', `phase08d=; HttpOnly; SameSite=Strict; Path=${staffPath}; Max-Age=0`);

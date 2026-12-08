@@ -53,7 +53,9 @@ function prepare() {
     mode(join(root, name), 0o700);
   }
   if ((existsSync(state.status) || existsSync(state.projection)) &&
-      (!existsSync(state.anchor) || !existsSync(state.key))) throw new Error('Source recovery evidence is missing');
+      (!existsSync(state.key) || (!existsSync(state.anchor) && !existsSync(magazinePaths(root).key)))) {
+    throw new Error('Source recovery evidence is missing');
+  }
   if (!existsSync(state.key)) writeFileSync(state.key, randomBytes(32), { flag: 'wx', mode: 0o600 });
   if (!existsSync(state.credentials)) atomic(state.credentials,
     Object.fromEntries(roles.map(role => [actor(role), randomBytes(18).toString('base64url')])));
@@ -92,6 +94,11 @@ function connect(port: number) {
 async function probe(port: number, route: string) {
   try { return (await fetch(`${base}:${port}${route}`, { signal: AbortSignal.timeout(6000) })).ok; }
   catch { return false; }
+}
+
+async function anyReaderReady() {
+  return await probe(publicPort, '/api/public/v1/categories') ||
+    (magazineMode && await probe(publicPort, '/api/public/v1/editions'));
 }
 
 async function waitFor(check: () => Promise<boolean>, seconds = 120) {
@@ -135,7 +142,7 @@ async function runSupervisor() {
         PUBLIC_WEB_MAGAZINE_DERIVATIVES: magazinePaths(root).derivatives,
       } : {}),
     });
-    await waitFor(() => probe(publicPort, '/api/public/v1/categories'));
+    await waitFor(anyReaderReady);
     console.log('Synthetic demo ready');
     if (!signal.signal.aborted) await new Promise<void>(resolve => signal.signal.addEventListener('abort', () => resolve(), { once: true }));
     if (childFailed) throw new Error('Demo component stopped');
@@ -169,7 +176,7 @@ async function main() {
     worker.unref();
     try {
       await waitFor(async () => owner() === worker.pid && await probe(staffPort, '/health') &&
-        await probe(publicPort, '/api/public/v1/categories'));
+        await anyReaderReady());
     } catch (error) {
       if (owner() === worker.pid) worker.kill('SIGTERM');
       throw error;
