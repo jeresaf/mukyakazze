@@ -6,6 +6,8 @@ import {
   type Detail, type Filters, type PublicReader, type Summary,
 } from './contract';
 import { kampalaDate, offsetDate } from './dates';
+import { readProjection } from '../connector/projection-store';
+import { syntheticPng } from '../connector/protocol';
 
 const storeSchema = z.strictObject({
   version: z.literal(version),
@@ -25,12 +27,20 @@ export class FixtureUnavailable extends Error {}
 export class InvalidFilters extends Error {}
 
 export async function openReader(now = Date.now()): Promise<PublicReader> {
-  if (process.env.PUBLIC_WEB_MODE !== 'synthetic') throw new FixtureUnavailable();
-
+  const mode = process.env.PUBLIC_WEB_MODE ?? (process.env.NODE_ENV === 'development' ? 'synthetic' : undefined);
   let store: z.infer<typeof storeSchema>;
   try {
-    const raw = await readFile(join(process.cwd(), 'fixtures/v1/public.json'), 'utf8');
-    store = storeSchema.parse(JSON.parse(raw));
+    if (mode === 'synthetic') {
+      const raw = await readFile(join(process.cwd(), 'fixtures/v1/public.json'), 'utf8');
+      store = storeSchema.parse(JSON.parse(raw));
+      if (store.events.some(event => event.asset && !event.asset.src.startsWith('/art/'))) throw new FixtureUnavailable();
+    } else if (mode === 'synthetic-projection') {
+      const snapshots = readProjection(process.env.PUBLIC_WEB_PROJECTION ?? '', process.env.PUBLIC_WEB_ANCHOR ?? '', now);
+      const categories = new Map(snapshots.map(row => [row.category.slug, row.category]));
+      store = { version, categories: [...categories.values()], events: snapshots.map(row => row.event) };
+    } else {
+      throw new FixtureUnavailable();
+    }
   } catch {
     throw new FixtureUnavailable();
   }
@@ -38,6 +48,10 @@ export async function openReader(now = Date.now()): Promise<PublicReader> {
   const ordered = store.events.sort((a, b) =>
     Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id, 'en'));
   return {
+    async asset(path) {
+      return mode === 'synthetic-projection' && ordered.some(event => event.asset?.src === path) ?
+        Uint8Array.from(syntheticPng) : null;
+    },
     async categories() { return store.categories; },
     async event(slug) { return ordered.find(event => event.slug === slug) ?? null; },
     async list({ q, category, from, to, page, limit }: Filters) {

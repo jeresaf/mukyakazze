@@ -31,6 +31,14 @@ async function read(request: NextRequest, { params }: Context) {
       return send(200, await reader.list(filters.data));
     }
     if (search.size) throw new InvalidFilters();
+    if (route.length === 4 && route[0] === 'assets') {
+      const asset = await reader.asset(`/api/public/v1/${route.join('/')}`);
+      if (!asset) return fail(404, 'not_found');
+      headers.set('Content-Type', 'image/png');
+      headers.set('Content-Length', String(asset.length));
+      headers.set('X-Content-Type-Options', 'nosniff');
+      return new Response(request.method === 'HEAD' ? null : asset, { headers });
+    }
     if (route.length === 1 && route[0] === 'categories') {
       return send(200, categoriesResponseSchema.parse({ version, categories: await reader.categories() }));
     }

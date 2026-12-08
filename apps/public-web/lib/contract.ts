@@ -12,7 +12,7 @@ const categoryLink = z.strictObject({ slug: slugSchema, label });
 export const venueSchema = z.strictObject({ name: label, locality: label });
 export const organizerSchema = z.strictObject({ name: label });
 export const assetSchema = z.strictObject({
-  src: z.string().regex(/^\/art\/[a-z-]+\.png$/),
+  src: z.string().regex(/^\/(?:art\/[a-z-]+\.png|api\/public\/v1\/assets\/[a-z][a-z0-9-]{1,59}\/[1-9][0-9]{0,15}\/[a-f0-9]{64})$/),
   alt: z.string().min(1).max(180),
   width: z.number().int().min(1).max(2400),
   height: z.number().int().min(1).max(2400),
@@ -79,6 +79,7 @@ export type Category = z.infer<typeof categorySchema>;
 export type Page = z.infer<typeof listSchema>;
 
 export interface PublicReader {
+  asset(path: string): Promise<Uint8Array<ArrayBuffer> | null>;
   list(filters: Filters): Promise<Page>;
   event(slug: string): Promise<Detail | null>;
   categories(): Promise<Category[]>;

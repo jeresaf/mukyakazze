@@ -1,0 +1,34 @@
+name: Public publication connector qualification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-connector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/public-web
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+          cache-dependency-path: apps/public-web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Qualify synthetic connector over isolated loopback
+        run: |
+          sudo unshare --net bash -c '
+            ip link set lo up
+            exec runuser -u "$1" -- env PATH="$2" NEXT_TELEMETRY_DISABLED=1 PUBLIC_WEB_CONNECTOR_HTTP=1 PUBLIC_WEB_ISOLATED=1 node --experimental-strip-types tests/connector.test.mjs
+          ' bash "$(id -un)" "$PATH"
