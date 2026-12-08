@@ -55,6 +55,12 @@ test('blocks heartbeats when wall time diverges from monotonic time', () => {
   expect(now()).toBe(wall);
   wall -= 4000;
   expect(now).toThrow('Clock uncertain');
+  wall += 29_000;
+  monotonic += 29_000;
+  expect(now).toThrow('Clock uncertain');
+  wall += 1000;
+  monotonic += 1000;
+  expect(now()).toBe(wall);
 });
 
 test('qualifies private staff, integrated discovery, synchronization and recovery', async ({ browser, request }) => {

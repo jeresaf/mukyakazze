@@ -23,11 +23,20 @@ const ack = z.strictObject({
 const endpoint = `http://${loopback}:${ingestPort}/sync`;
 
 export function syncClock(wallTime = Date.now, monotonicTime = () => performance.now()) {
-  const wall = wallTime();
-  const monotonic = monotonicTime();
+  let wall = wallTime();
+  let monotonic = monotonicTime();
+  let resumeAt = monotonic;
   return () => {
     const now = wallTime();
-    if (Math.abs(now - wall - (monotonicTime() - monotonic)) > 2000) throw new Error('Clock uncertain');
+    const elapsed = monotonicTime();
+    if (Math.abs(now - wall - (elapsed - monotonic)) > 2000) {
+      // Require a full lease interval of stable measurements, then obtain
+      // a new authenticated watermark before serving again.
+      wall = now;
+      monotonic = elapsed;
+      resumeAt = elapsed + leaseMs;
+    }
+    if (elapsed < resumeAt) throw new Error('Clock uncertain');
     return now;
   };
 }
@@ -50,7 +59,8 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
         return respond(res, 403, { error: 'denied' });
       }
       const command = request.parse(JSON.parse(body));
-      if (command.kind === 'batch') ingest.ingest(command.message, now(), command.reconcile);
+      const checkedAt = now();
+      if (command.kind === 'batch') ingest.ingest(command.message, checkedAt, command.reconcile);
       const current = readState(projection);
       const response = JSON.stringify({ nonce: command.nonce, sequence: current.sequence, digest: current.digest,
         quarantine: Boolean(current.quarantine), target: trustedHead(anchor)?.sequence ?? 0 });
