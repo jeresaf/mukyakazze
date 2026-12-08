@@ -12,7 +12,7 @@ export const withdrawalObjectiveMs = 60_000;
 
 // The only synthetic derivative is generated independently of admin and fixture storage.
 export const syntheticPng = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/2iUAAAAASUVORK5CYII=', 'base64');
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4f4UBAASpAdQJZe+fAAAAAElFTkSuQmCC', 'base64');
 export const assetDigest = createHash('sha256').update(syntheticPng).digest('hex');
 export const snapshotSchema = z.strictObject({
   event: detailSchema,

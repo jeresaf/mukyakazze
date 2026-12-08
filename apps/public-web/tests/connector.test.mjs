@@ -7,6 +7,7 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { crc32, inflateSync } from 'node:zlib';
 import { createAuthority } from '../connector/authority.ts';
 import { createIngestion } from '../connector/ingestion.ts';
 import { readProjection } from '../connector/projection-store.ts';
@@ -247,7 +248,19 @@ test('serves only the projection and invalidates HTTP, metadata, calendar, searc
     await get('/calendar?month=2026-12', 200);
     const image = await fetch(base + assets);
     assert.equal(image.status, 200);
-    assert.deepEqual(Buffer.from(await image.arrayBuffer()), syntheticPng);
+    const bytes = Buffer.from(await image.arrayBuffer());
+    assert.deepEqual(bytes, syntheticPng);
+    assert.equal(bytes.readUInt32BE(16), 1);
+    assert.equal(bytes.readUInt32BE(20), 1);
+    for (let offset = 8; offset < bytes.length;) {
+      const length = bytes.readUInt32BE(offset);
+      const end = offset + 8 + length;
+      assert.equal(crc32(bytes.subarray(offset + 4, end)), bytes.readUInt32BE(end));
+      if (bytes.toString('ascii', offset + 4, offset + 8) === 'IDAT') {
+        assert.equal(inflateSync(bytes.subarray(offset + 8, end)).length, 4);
+      }
+      offset = end + 4;
+    }
     await get(assets.replace(assetDigest, 'a'.repeat(64)), 404);
     const withdrawnAt = Date.now();
     s.decide('withdraw');
