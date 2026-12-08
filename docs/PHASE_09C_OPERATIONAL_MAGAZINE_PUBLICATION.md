@@ -49,6 +49,8 @@ The first delivered SHA, `352eef1bf3d2635cf0d0043a7d368732292dda8f`, triggered a
 
 On `4834a23bf1fe099b69dcd898cdc92d5afe379a39`, nineteen workflows passed. The dedicated Phase 09C run passed the genuine Phase 06 browser scenario and custody verification, then stopped before public approval because the editor login used the Phase 09B fixture password. The follow-up uses the existing run-scoped Phase 06G fixture password for that editor. The original candidate's two administrative scale latency failures remain recorded at the existing thresholds. [Second magazine attempt](https://github.com/jeresaf/mukyakazze/actions/runs/48115748379) · [Original administrative performance run](https://github.com/jeresaf/mukyakazze/actions/runs/48114663192)
 
+On `9d470254a6d8f83807a485b8417a277abb772c97`, the dedicated run passed the genuine Phase 06 browser scenario, custody verification and disposable publication migrations. It reached independent public approval and release, verified the public metadata and PNG, and used Chromium to read the public edition. The accessibility scan stopped because axe requires an explicit Playwright browser context. The correction changes the test setup and preserves the WCAG assertions. The access-control and recovery assertions after that scan still need a complete hosted run. [Third magazine attempt](https://github.com/jeresaf/mukyakazze/actions/runs/48146097867)
+
 The reviewed baseline implementation was delivered to `codex/phase-05-admin-production` through a scoped workspace approval. The earlier upload rejection and the local handoff remain recorded. Phase 09C qualification requires a passing hosted result for the corrected candidate.
 
 ## Phase 09D
