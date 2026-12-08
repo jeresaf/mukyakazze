@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createConnection } from 'node:net';
+import { database } from '../connector/storage.ts';
+import { readState, trustedHead } from '../connector/projection-store.ts';
 import { createAuthority } from '../connector/authority.ts';
 import { actor, atomic, ingestPort, jsonFile, loopback, paths, publicPort, roles, staffPort } from './common.ts';
 import { serveStaff } from './staff.ts';
@@ -172,15 +174,36 @@ async function main() {
     console.log(`Event date ${jsonFile(state.eventDate)}`);
     return;
   }
+  if (command === 'diagnose') {
+    let projection = null;
+    let anchor = null;
+    let sync = null;
+    try {
+      const db = database(state.projection, true);
+      try { projection = readState(db); } finally { db.close(); }
+      const evidence = database(state.anchor, true);
+      try { anchor = trustedHead(evidence); } finally { evidence.close(); }
+      sync = jsonFile(state.status);
+    } catch {
+      console.log('One or more demo stores unavailable');
+    }
+    console.log(JSON.stringify({ supervisor: Boolean(owner()), ingestion: await connect(ingestPort),
+      projection, anchorSequence: anchor?.sequence ?? null,
+      leaseAgeMs: anchor ? Date.now() - anchor.issuedAt : null, sync }));
+    return;
+  }
   if (command === 'status' || command === 'health') {
     const running = Boolean(owner());
     const staff = running && await probe(staffPort, '/health');
     const reader = running && await probe(publicPort, '/api/public/v1/categories');
-    console.log(JSON.stringify({ running, staff, reader }));
+    const existing = command === 'status' ? {
+      fixture: await probe(3080, '/'), administrator: await probe(8081, '/health/ready/'),
+    } : {};
+    console.log(JSON.stringify({ running, staff, reader, ...existing }));
     if (command === 'health' && !(staff && reader)) process.exitCode = 1;
     return;
   }
-  throw new Error('Use start, status, health, credentials or stop');
+  throw new Error('Use start, status, health, diagnose, credentials or stop');
 }
 
 main().catch(error => {

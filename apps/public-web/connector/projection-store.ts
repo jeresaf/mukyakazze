@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { database, transaction } from './storage.ts';
 import { genesis, leaseMs, snapshotSchema, watermarkSchema, type Snapshot } from './protocol.ts';
@@ -21,7 +22,23 @@ export function initializeProjection(db: ReturnType<typeof database>) {
 }
 
 export function initializeAnchor(db: ReturnType<typeof database>) {
-  db.exec('CREATE TABLE IF NOT EXISTS trusted_head (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), watermark TEXT NOT NULL)');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trusted_head (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), watermark TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS trusted_lease (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      issued_at INTEGER NOT NULL, boot_id TEXT NOT NULL, expires_monotonic INTEGER NOT NULL);
+  `);
+}
+
+export interface LeaseClock {
+  bootId: string;
+  monotonic: number;
+}
+
+export function sampleLeaseClock(): LeaseClock {
+  // Linux gives both loopback processes a common monotonic clock and boot ID.
+  const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  if (!z.uuid().safeParse(bootId).success) throw new Error('Lease clock unavailable');
+  return { bootId, monotonic: Number(process.hrtime.bigint() / 1_000_000n) };
 }
 
 export function trustedHead(db: ReturnType<typeof database>) {
@@ -46,7 +63,7 @@ export function readSnapshots(db: ReturnType<typeof database>): Snapshot[] {
   return snapshots;
 }
 
-export function readProjection(path: string, anchorPath: string, now: number) {
+export function readProjection(path: string, anchorPath: string, now: number, sampleClock = sampleLeaseClock) {
   const db = database(path, true);
   try {
     const anchor = database(anchorPath, true);
@@ -56,7 +73,11 @@ export function readProjection(path: string, anchorPath: string, now: number) {
         const state = readState(db);
         return transaction(anchor, () => {
           const head = trustedHead(anchor);
-          if (!head || state.quarantine || state.suspended || head.suspended ||
+          const lease = anchor.prepare('SELECT issued_at, boot_id, expires_monotonic FROM trusted_lease').get();
+          const clock = sampleClock();
+          if (!head || !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
+              typeof lease.expires_monotonic !== 'number' || clock.monotonic >= lease.expires_monotonic ||
+              state.quarantine || state.suspended || head.suspended ||
               state.sequence !== head.sequence || state.digest !== head.digest ||
               head.issuedAt > now || now - head.issuedAt >= leaseMs) throw new Error('Projection unavailable');
           return readSnapshots(db);

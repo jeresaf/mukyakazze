@@ -29,12 +29,13 @@ export function syncClock(wallTime = Date.now, monotonicTime = () => performance
   return () => {
     const now = wallTime();
     const elapsed = monotonicTime();
-    if (Math.abs(now - wall - (elapsed - monotonic)) > 2000) {
-      // Require a full lease interval of stable measurements, then obtain
-      // a new authenticated watermark before serving again.
+    const correction = now - wall - (elapsed - monotonic);
+    if (Math.abs(correction) > 2000) {
       wall = now;
       monotonic = elapsed;
-      resumeAt = elapsed + leaseMs;
+      // Forward corrections only shorten wall deadlines. The projection
+      // also has an immutable monotonic deadline for every signed issuance.
+      if (correction < 0 || elapsed < resumeAt) resumeAt = elapsed + leaseMs;
     }
     if (elapsed < resumeAt) throw new Error('Clock uncertain');
     return now;
@@ -59,8 +60,7 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
         return respond(res, 403, { error: 'denied' });
       }
       const command = request.parse(JSON.parse(body));
-      const checkedAt = now();
-      if (command.kind === 'batch') ingest.ingest(command.message, checkedAt, command.reconcile);
+      if (command.kind === 'batch') ingest.ingest(command.message, now(), command.reconcile);
       const current = readState(projection);
       const response = JSON.stringify({ nonce: command.nonce, sequence: current.sequence, digest: current.digest,
         quarantine: Boolean(current.quarantine), target: trustedHead(anchor)?.sequence ?? 0 });
@@ -142,11 +142,14 @@ export async function dispatch(root: string, signal: AbortSignal) {
         lastError = null;
         backoff = 250;
         await delay(received.sequence < received.target ? 25 : 1500, undefined, { signal });
-      } catch {
+      } catch (error) {
         if (signal.aborted) break;
-        if (lastError !== stage) console.log(`Publication transport unavailable (${stage})`);
-        lastError = stage;
-        atomic(state.status, { ack: previous, checkedAt: Date.now(), status: 'unavailable' });
+        const reason = error instanceof Error && error.message === 'Clock uncertain' ? 'clock' :
+          error instanceof Error && error.name === 'TimeoutError' ? 'timeout' :
+            error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' ? 'storage' : stage;
+        if (lastError !== reason) console.log(`Publication transport unavailable (${reason})`);
+        lastError = reason;
+        atomic(state.status, { ack: previous, checkedAt: Date.now(), status: 'unavailable', reason });
         await delay(backoff, undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 4000);
       }

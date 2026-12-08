@@ -46,12 +46,14 @@ async function action(page: Page, label: string, revision?: number, options?: { 
   expect(response.status()).toBe(303);
 }
 
-test('blocks heartbeats when wall time diverges from monotonic time', () => {
+test('permits forward corrections and fences backward clock changes', () => {
   let wall = 10_000;
   let monotonic = 500;
   const now = syncClock(() => wall, () => monotonic);
   wall += 500;
   monotonic += 500;
+  expect(now()).toBe(wall);
+  wall += 3768;
   expect(now()).toBe(wall);
   wall -= 4000;
   expect(now).toThrow('Clock uncertain');

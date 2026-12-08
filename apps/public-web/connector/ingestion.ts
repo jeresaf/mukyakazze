@@ -1,9 +1,9 @@
 import { database, transaction } from './storage.ts';
 import { assetDigest, authenticate, hash, leaseMs } from './protocol.ts';
-import { initializeAnchor, initializeProjection, readSnapshots, readState, trustedHead } from './projection-store.ts';
+import { initializeAnchor, initializeProjection, readSnapshots, readState, sampleLeaseClock, trustedHead } from './projection-store.ts';
 import { resolve } from 'node:path';
 
-export function createIngestion(path: string, anchorPath: string, key: Buffer) {
+export function createIngestion(path: string, anchorPath: string, key: Buffer, sampleClock = sampleLeaseClock) {
   if (resolve(path) === resolve(anchorPath)) throw new Error('Projection and recovery anchor must be separate');
   const db = database(path);
   initializeProjection(db);
@@ -12,6 +12,7 @@ export function createIngestion(path: string, anchorPath: string, key: Buffer) {
 
   return {
     ingest(message: { body: string; mac: string }, now = Date.now(), reconcile = false) {
+      const clock = sampleClock();
       const { watermark, entries } = authenticate(message.body, message.mac, key);
       if (watermark.issuedAt > now || now - watermark.issuedAt >= leaseMs) throw new Error('Expired publication batch');
 
@@ -27,7 +28,14 @@ export function createIngestion(path: string, anchorPath: string, key: Buffer) {
             if (prior && (watermark.sequence < prior.sequence || watermark.issuedAt < prior.issuedAt ||
                 (watermark.sequence === prior.sequence && (watermark.digest !== prior.digest ||
                   watermark.suspended !== prior.suspended)))) throw new Error('Conflicting publication watermark');
-            anchor.prepare('INSERT OR REPLACE INTO trusted_head VALUES (1, ?)').run(JSON.stringify(watermark));
+            // Identically timed proof can never reset the lease.
+            if (!prior || watermark.issuedAt > prior.issuedAt) {
+              anchor.prepare('INSERT OR REPLACE INTO trusted_lease VALUES (1, ?, ?, ?)')
+                .run(watermark.issuedAt, clock.bootId, clock.monotonic + leaseMs - (now - watermark.issuedAt));
+            }
+            if (!prior || watermark.sequence !== prior.sequence || watermark.issuedAt !== prior.issuedAt) {
+              anchor.prepare('INSERT OR REPLACE INTO trusted_head VALUES (1, ?)').run(JSON.stringify(watermark));
+            }
           });
           let last = entries[0]?.sequence ? entries[0].sequence - 1 : sequence;
           for (const entry of entries) {
@@ -71,10 +79,13 @@ export function createIngestion(path: string, anchorPath: string, key: Buffer) {
           if (sequence > watermark.sequence || (sequence === watermark.sequence && !caughtUp) ||
               (sequence < watermark.sequence && entries.length < 50)) throw new Error('Publication sequence gap');
           if (reconcile && !caughtUp) throw new Error('Projection reconciliation incomplete');
-          readSnapshots(db);
+          const original = readState(db);
+          if (sequence !== original.sequence) readSnapshots(db);
           if (reconcile) quarantine = 0;
-          db.prepare('UPDATE projection_state SET sequence = ?, digest = ?, suspended = ?, quarantine = ?')
-            .run(sequence, digest, suspended, quarantine);
+          if (sequence !== original.sequence || quarantine !== original.quarantine) {
+            db.prepare('UPDATE projection_state SET sequence = ?, digest = ?, suspended = ?, quarantine = ?')
+              .run(sequence, digest, suspended, quarantine);
+          }
           db.exec('RELEASE apply_batch');
           return { sequence, caughtUp, quarantined: Boolean(quarantine) };
         } catch {

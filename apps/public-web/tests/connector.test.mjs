@@ -19,14 +19,14 @@ const secret = 'PRIVATE_08C_CONTACT_AND_EDITORIAL_NOTE';
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/v1/public.json', import.meta.url)));
 const deps = { event: 1, occurrence: 1, category: 1, venue: 1, organizer: 1, price: 1, media: 1 };
 
-function scenario(t) {
+function scenario(t, sampleClock) {
   const dir = mkdtempSync(join(tmpdir(), 'public-08c-'));
   const source = join(dir, 'source.sqlite');
   const projection = join(dir, 'projection.sqlite');
   const anchor = join(dir, 'anchor.sqlite');
   const key = randomBytes(32);
   const authority = createAuthority(source);
-  const ingestion = createIngestion(projection, anchor, key);
+  const ingestion = createIngestion(projection, anchor, key, sampleClock);
   t.after(() => {
     ingestion.close();
     authority.close();
@@ -48,7 +48,7 @@ function scenario(t) {
   const request = (generation = 1) => command('preparer', 'request', { id: event.id, generation, mediaRights: 'Synthetic derivative reviewed' });
   const decide = (kind, revision = 1) => command('publisher', kind, { id: event.id, revision });
   const publish = () => { register(); verify(); request(); decide('approve'); decide('release'); };
-  const read = now => readProjection(projection, anchor, now);
+  const read = now => readProjection(projection, anchor, now, sampleClock);
   const sync = (after, now, reconcile = false) => ingestion.ingest(authority.export(after, key, now), now, reconcile);
   return { dir, source, projection, anchor, key, authority, ingestion, event, snapshot, command, register, verify, request, decide, publish, read, sync };
 }
@@ -330,4 +330,26 @@ test('keeps a partially applied batch unavailable until the full watermark is re
   assert.throws(() => s.read(now));
   assert.deepEqual(s.sync(50, now, true), { sequence: 52, caughtUp: true, quarantined: false });
   assert.deepEqual(s.read(now), []);
+});
+
+test('binds lease freshness to the boot and never renews the monotonic deadline through replay', t => {
+  const clock = { bootId: 'before-restart', monotonic: 1000 };
+  const s = scenario(t, () => clock);
+  s.publish();
+  const now = Date.now();
+  const first = s.authority.export(0, s.key, now);
+  s.ingestion.ingest(first, now, true);
+  assert.equal(s.read(now + 1).length, 1);
+  clock.monotonic += leaseMs - 100;
+  // Even a wall clock running behind or a duplicate request cannot extend the lease.
+  s.ingestion.ingest(first, now + 10);
+  clock.monotonic += 100;
+  assert.throws(() => s.read(now + 10));
+  s.sync(1, now + 11, true);
+  assert.equal(s.read(now + 11).length, 1);
+  clock.bootId = 'after-restart';
+  clock.monotonic = 100;
+  assert.throws(() => s.read(now + 12));
+  s.sync(1, now + 12, true);
+  assert.equal(s.read(now + 12).length, 1);
 });
