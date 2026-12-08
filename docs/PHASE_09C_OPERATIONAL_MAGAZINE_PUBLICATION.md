@@ -45,7 +45,9 @@ All nineteen existing workflow definitions are preserved byte-for-byte. The dedi
 
 ## Delivery status
 
-The implementation is committed locally on `codex/phase-05-admin-production`. The workspace mounts `.git` read-only during normal execution. Scoped elevated local staging and commit succeeded. Automatic approval review rejected uploading the source to GitHub, so delivery and exact-SHA hosted verification remain pending authorization through the approved delivery mechanism. A local patch, changed-file inventory and application instructions accompany the review handoff outside the tracked tree.
+The first delivered SHA, `352eef1bf3d2635cf0d0043a7d368732292dda8f`, triggered all twenty workflows. The dedicated job built the reader and renderer images and brought up disposable PostgreSQL and the admin stack. It stopped before fixture creation because the Phase 06G entry point recognized only its original database name. The follow-up admits the exact Phase 09C hosted database identity for fixture creation and verification. The Phase 06G restore path retains its own database identity. [First hosted attempt](https://github.com/jeresaf/mukyakazze/actions/runs/48114663327)
+
+The reviewed baseline implementation was delivered to `codex/phase-05-admin-production` through a scoped workspace approval. The earlier upload rejection and the local handoff remain recorded. Phase 09C qualification requires a passing hosted result for the corrected candidate.
 
 ## Phase 09D
 

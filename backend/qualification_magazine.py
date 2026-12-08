@@ -316,6 +316,13 @@ if __name__ == '__main__':
 
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
     django.setup()
-    assert settings.DEBUG and settings.MAGAZINE_SIMULATION and settings.DATABASES['default']['NAME'] == 'muk_06g_ci'
     action, target = sys.argv[1:]
+    database = settings.DATABASES['default']
+    identity = (database['NAME'], database['USER'], database['HOST'], str(database['PORT']))
+    if os.getenv('MUK_QUALIFY_OPERATIONAL_MAGAZINE') == '1':
+        assert os.getenv('GITHUB_ACTIONS') == 'true' and action in {'fixtures', 'verify'}
+        assert identity == ('phase09c_ci', 'phase09c_ci', '127.0.0.1', '5547')
+    else:
+        assert identity == ('muk_06g_ci', 'muk_06g_fixture', '127.0.0.1', '5547')
+    assert settings.DEBUG and settings.MAGAZINE_SIMULATION
     {'fixtures': fixtures, 'verify': verify, 'recovery': recovery}[action](Path(target))
