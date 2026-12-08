@@ -22,12 +22,12 @@ const ack = z.strictObject({
 });
 const endpoint = `http://${loopback}:${ingestPort}/sync`;
 
-function clock() {
-  const wall = Date.now();
-  const monotonic = performance.now();
+export function syncClock(wallTime = Date.now, monotonicTime = () => performance.now()) {
+  const wall = wallTime();
+  const monotonic = monotonicTime();
   return () => {
-    const now = Date.now();
-    if (Math.abs(now - wall - (performance.now() - monotonic)) > 2000) throw new Error('Clock uncertain');
+    const now = wallTime();
+    if (Math.abs(now - wall - (monotonicTime() - monotonic)) > 2000) throw new Error('Clock uncertain');
     return now;
   };
 }
@@ -38,7 +38,7 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
   const ingest = createIngestion(state.projection, state.anchor, key);
   const projection = database(state.projection, true);
   const anchor = database(state.anchor, true);
-  const now = clock();
+  const now = syncClock();
   const server = createServer(async (req, res) => {
     try {
       if (req.method !== 'POST' || req.url !== '/sync' || req.headers.host !== `${loopback}:${ingestPort}`) {
@@ -79,7 +79,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
   const key = readFileSync(state.key);
   const identity = statSync(state.source);
   const authority = createAuthority(state.source);
-  const now = clock();
+  const now = syncClock();
   let backoff = 250;
   let lastError = false;
   const saved = z.strictObject({ sequence: z.number().int().nonnegative(), digest: z.string() });

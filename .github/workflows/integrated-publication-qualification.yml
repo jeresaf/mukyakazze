@@ -29,7 +29,6 @@ jobs:
       - run: npx playwright install --with-deps chromium --only-shell
       - name: Run integrated browser lifecycle in a private network namespace
         run: |
-          sudo apt-get install -y acl
           sudo unshare --net bash -c '
             ip link set lo up
             exec runuser -u "$1" -- env PATH="$2" PLAYWRIGHT_BROWSERS_PATH="$3" PHASE08D_UNIX_PERMISSIONS=1 node node_modules/@playwright/test/cli.js test --config demo/playwright.config.ts

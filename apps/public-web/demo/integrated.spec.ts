@@ -3,11 +3,12 @@ import { backup } from 'node:sqlite';
 import { database } from '../connector/storage.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAuthority } from '../connector/authority.ts';
 import { jsonFile, mac, paths } from './common.ts';
+import { syncClock } from './sync.ts';
 
 const publicUrl = 'http://127.0.0.1:3081';
 const staffOrigin = 'http://127.0.0.1:3082';
@@ -44,6 +45,17 @@ async function action(page: Page, label: string, revision?: number, options?: { 
   ]);
   expect(response.status()).toBe(303);
 }
+
+test('blocks heartbeats when wall time diverges from monotonic time', () => {
+  let wall = 10_000;
+  let monotonic = 500;
+  const now = syncClock(() => wall, () => monotonic);
+  wall += 500;
+  monotonic += 500;
+  expect(now()).toBe(wall);
+  wall -= 4000;
+  expect(now).toThrow('Clock uncertain');
+});
 
 test('qualifies private staff, integrated discovery, synchronization and recovery', async ({ browser, request }) => {
   const root = mkdtempSync(join(tmpdir(), 'phase08d-browser-'));
@@ -151,25 +163,6 @@ test('qualifies private staff, integrated discovery, synchronization and recover
     }
     await expect.poll(async () => (await request.get(detail)).status(), { timeout: 9000 }).toBe(200);
 
-    if (process.env.PHASE08D_UNIX_PERMISSIONS === '1') {
-      // Exercise a separate OS principal against the very same demo files.
-      const access = (path: string, mode: string) =>
-        execFileSync('sudo', ['-n', 'runuser', '-u', 'nobody', '--', '/usr/bin/test', mode, path],
-          { stdio: ['ignore', 'ignore', 'pipe'] });
-      execFileSync('sudo', ['setfacl', '-m', 'u:nobody:--x', root, join(root, 'reader')]);
-      execFileSync('sudo', ['setfacl', '-m', 'u:nobody:r--', file.projection, file.anchor]);
-      try {
-        access(file.projection, '-r');
-        access(file.anchor, '-r');
-        for (const path of [file.source, file.key, file.projection, file.anchor, join(root, 'reader')]) {
-          expect(() => access(path, '-w')).toThrow();
-        }
-        expect(() => access(file.source, '-r')).toThrow();
-        expect(() => access(file.key, '-r')).toThrow();
-      } finally {
-        execFileSync('sudo', ['setfacl', '-x', 'u:nobody', root, join(root, 'reader'), file.projection, file.anchor]);
-      }
-    }
     const obsolete = join(root, 'obsolete-projection.sqlite');
     const db = database(file.projection, true);
     try { await backup(db, obsolete); } finally { db.close(); }
@@ -187,6 +180,32 @@ test('qualifies private staff, integrated discovery, synchronization and recover
     await publisher.reload();
     await expect(publisher.getByRole('button', { name: 'Sign in' })).toBeVisible();
     cli('stop');
+    if (process.env.PHASE08D_UNIX_PERMISSIONS === '1') {
+      const reader = join(root, 'reader');
+      const probe = `const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const [projection, anchor, source, key, dir] = process.argv.slice(1);
+        assert.equal(process.getuid(), 65534);
+        for (const path of [projection, anchor]) {
+          fs.closeSync(fs.openSync(path, 'r'));
+          assert.throws(() => fs.openSync(path, 'r+'), {code: 'EACCES'});
+        }
+        for (const path of [source, key]) assert.throws(() => fs.openSync(path, 'r'), {code: 'EACCES'});
+        assert.throws(() => fs.accessSync(dir, fs.constants.W_OK), {code: 'EACCES'});`;
+      chmodSync(root, 0o711);
+      chmodSync(reader, 0o755);
+      chmodSync(file.projection, 0o644);
+      chmodSync(file.anchor, 0o644);
+      try {
+        execFileSync('sudo', ['-n', 'setpriv', '--reuid=65534', '--regid=65534', '--clear-groups',
+          process.execPath, '-e', probe, file.projection, file.anchor, file.source, file.key, reader], { stdio: 'inherit' });
+      } finally {
+        chmodSync(file.projection, 0o600);
+        chmodSync(file.anchor, 0o600);
+        chmodSync(reader, 0o700);
+        chmodSync(root, 0o700);
+      }
+    }
     renameSync(obsolete, file.projection);
     cli('start');
     expect((await request.get(detail)).status()).toBe(404);
