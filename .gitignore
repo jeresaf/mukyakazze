@@ -19,3 +19,5 @@ node_modules/
 dist/
 playwright-report/
 test-results/
+
+apps/public-web/.next-phase08d/

@@ -247,6 +247,29 @@ export function createAuthority(path: string) {
         }, entries }, key);
       }, false);
     },
+    staffIdentity(actor: string) {
+      return staff(actor);
+    },
+    dashboard() {
+      return transaction(db, () => ({
+        suspended: suspended(),
+        sequence: head()?.sequence ?? 0,
+        sources: db.prepare('SELECT id, draft, generation, revisions, cancelled, verifier, verifier_generation, registrar FROM source')
+          .all().map(row => {
+            const source = row as Source;
+            return { id: source.id, generation: source.generation, ready: Boolean(!source.cancelled && verified(source)),
+              snapshot: snapshotSchema.parse(JSON.parse(source.draft)), dependencies: JSON.parse(source.revisions) };
+          }),
+        candidates: db.prepare(`SELECT event_id, revision, source_generation, state, snapshot, digest, replaces, revisions
+          FROM candidate ORDER BY event_id, revision DESC`).all(),
+        history: db.prepare(`SELECT actor, kind, target, reason, result, recorded_at FROM evidence
+          ORDER BY rowid DESC LIMIT 100`).all(),
+      }), false);
+    },
+    sequenceDigest(sequence: number) {
+      if (sequence === 0) return genesis;
+      return db.prepare('SELECT digest FROM outbox WHERE sequence = ?').get(sequence)?.digest ?? null;
+    },
     close: () => db.close(),
   };
 }

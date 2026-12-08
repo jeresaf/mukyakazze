@@ -1,6 +1,7 @@
 const production = process.env.NODE_ENV === 'production';
 
 export default {
+  ...(process.env.PUBLIC_WEB_DEMO_BUILD === '1' ? { distDir: '.next-phase08d' } : {}),
   poweredByHeader: false,
   devIndicators: false,
   experimental: { cpus: 1 },
