@@ -19,6 +19,16 @@ export function paths(root: string) {
   };
 }
 
+export function magazinePaths(root: string) {
+  const base = paths(root);
+  return {
+    source: join(root, 'private/magazine-source.sqlite'), key: join(root, 'private/magazine-key'),
+    status: join(root, 'private/magazine-sync.json'), projection: join(root, 'reader/magazine.sqlite'),
+    anchor: join(root, 'reader/magazine-anchor.sqlite'), derivatives: join(root, 'reader/magazine-derivatives'),
+    eventSource: base.source,
+  };
+}
+
 export function atomic(path: string, data: unknown) {
   const pending = `${path}.${process.pid}.tmp`;
   writeFileSync(pending, JSON.stringify(data), { mode: 0o600 });

@@ -131,3 +131,21 @@ button:hover, .button:hover { background: #f1c500; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+
+.magazine-feature {
+  display: grid;
+  gap: 1.5rem;
+  align-items: start;
+  margin-block: 1.5rem;
+}
+.magazine-feature img {
+  background: #ffd400;
+  border: 1px solid #171715;
+  width: min(100%, 12rem);
+  height: auto;
+}
+.magazine-reading { max-width: 72ch; }
+.magazine-reading section { margin-block: 2rem; }
+@media (min-width: 48rem) {
+  .magazine-feature { grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr); }
+}

@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { createConnection } from 'node:net';
 import { database } from '../connector/storage.ts';
 import { readState, trustedHead } from '../connector/projection-store.ts';
+import { createMagazineAuthority } from '../magazine/authority.ts';
 import { createAuthority } from '../connector/authority.ts';
-import { actor, atomic, ingestPort, jsonFile, loopback, paths, publicPort, roles, staffPort } from './common.ts';
+import { actor, atomic, ingestPort, jsonFile, loopback, magazinePaths, paths, publicPort, roles, staffPort } from './common.ts';
 import { serveStaff } from './staff.ts';
 import { dispatch, serveIngestion } from './sync.ts';
 
@@ -17,7 +18,8 @@ const app = resolve(dirname(script), '..');
 const root = resolve(process.argv[3] ?? join(app, '../../.local/phase08d-demo'));
 const state = paths(root);
 const pidPath = join(root, 'supervisor.json');
-const build = join(app, '.next-phase08d/BUILD_ID');
+const magazineMode = process.env.PUBLIC_WEB_MAGAZINE_DEMO === '1' || existsSync(magazinePaths(root).key);
+const build = join(app, magazineMode ? '.next-phase08e/BUILD_ID' : '.next-phase08d/BUILD_ID');
 const command = process.argv[2];
 const base = `http://${loopback}`;
 const signal = new AbortController();
@@ -62,6 +64,16 @@ function prepare() {
   const authority = createAuthority(state.source);
   try {
     if (fresh) for (const role of roles) authority.setSyntheticStaff(actor(role), role, true);
+    const magazine = magazinePaths(root);
+    if (process.env.PUBLIC_WEB_MAGAZINE_DEMO === '1' && !existsSync(magazine.key)) {
+      if ([magazine.source, magazine.projection, magazine.anchor, magazine.status].some(existsSync)) {
+        throw new Error('Source recovery evidence is missing');
+      }
+      mkdirSync(magazine.derivatives, { mode: 0o700, recursive: true });
+      mode(magazine.derivatives, 0o700);
+      createMagazineAuthority(magazine.source, magazine.derivatives, actor => authority.staffIdentity(actor)).close();
+      writeFileSync(magazine.key, randomBytes(32), { flag: 'wx', mode: 0o600 });
+    }
   } finally {
     authority.close();
   }
@@ -115,8 +127,13 @@ async function runSupervisor() {
     await waitFor(() => probe(staffPort, '/health'));
     launch(['--experimental-strip-types', script, 'dispatch', root]);
     launch(['node_modules/next/dist/bin/next', 'start', '-H', loopback, '-p', String(publicPort)], {
-      PUBLIC_WEB_DEMO_BUILD: '1', PUBLIC_WEB_MODE: 'synthetic-projection',
+      PUBLIC_WEB_DEMO_BUILD: magazineMode ? 'magazine' : '1', PUBLIC_WEB_MODE: 'synthetic-projection',
       PUBLIC_WEB_PROJECTION: state.projection, PUBLIC_WEB_ANCHOR: state.anchor,
+      ...(existsSync(magazinePaths(root).key) ? {
+        PUBLIC_WEB_MAGAZINE_PROJECTION: magazinePaths(root).projection,
+        PUBLIC_WEB_MAGAZINE_ANCHOR: magazinePaths(root).anchor,
+        PUBLIC_WEB_MAGAZINE_DERIVATIVES: magazinePaths(root).derivatives,
+      } : {}),
     });
     await waitFor(() => probe(publicPort, '/api/public/v1/categories'));
     console.log('Synthetic demo ready');
@@ -142,9 +159,9 @@ async function main() {
   if (command === 'staff') return serveStaff(root, signal.signal);
   if (command === 'supervise') return runSupervisor();
   if (command === 'start') {
-    if (!existsSync(build)) throw new Error('Build the separate Phase 08D output first');
-    prepare();
+    if (!existsSync(build)) throw new Error('Build the separate demo output first');
     if (owner()) throw new Error('Demo already running');
+    prepare();
     const log = openSync(join(root, 'private/supervisor.log'), 'a', 0o600);
     const worker = spawn(process.execPath, ['--experimental-strip-types', script, 'supervise', root],
       { cwd: app, detached: true, stdio: ['ignore', log, log] });
@@ -196,11 +213,12 @@ async function main() {
     const running = Boolean(owner());
     const staff = running && await probe(staffPort, '/health');
     const reader = running && await probe(publicPort, '/api/public/v1/categories');
+    const magazine = magazineMode ? running && await probe(publicPort, '/api/public/v1/editions') : undefined;
     const existing = command === 'status' ? {
       fixture: await probe(3080, '/'), administrator: await probe(8081, '/health/ready/'),
     } : {};
-    console.log(JSON.stringify({ running, staff, reader, ...existing }));
-    if (command === 'health' && !(staff && reader)) process.exitCode = 1;
+    console.log(JSON.stringify({ running, staff, reader, magazine, ...existing }));
+    if (command === 'health' && !(staff && reader && magazine !== false)) process.exitCode = 1;
     return;
   }
   throw new Error('Use start, status, health, diagnose, credentials or stop');

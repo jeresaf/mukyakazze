@@ -1,9 +1,11 @@
+import { existsSync } from 'node:fs';
+import { createMagazineAuthority, actions as magazineActions } from '../magazine/authority.ts';
 import { randomUUID } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { createAuthority } from '../connector/authority.ts';
 import { assetDigest, snapshotSchema } from '../connector/protocol.ts';
-import { actor, equal, jsonFile, loopback, paths, readBody, staffPort } from './common.ts';
+import { actor, equal, jsonFile, loopback, magazinePaths, paths, readBody, staffPort } from './common.ts';
 
 const edit = ['approve', 'reject', 'release', 'withdraw'] as const;
 const allowed: Record<string, string[]> = {
@@ -16,6 +18,11 @@ const labels: Record<string, string> = {
 };
 const escape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, character =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
+const magazineLabels = {
+  prepare: 'Prepare magazine edition', approve: 'Approve magazine edition', reject: 'Reject magazine edition',
+  release: 'Release magazine edition', withdraw: 'Withdraw magazine edition', invalidate: 'Invalidate magazine rights or revision',
+  suspend: 'Suspend magazine', resume: 'Resume magazine',
+};
 const id = 'demo-evening';
 const staffPath = '/phase08d-staff';
 const dependencies = (version: number) =>
@@ -65,6 +72,15 @@ export async function serveStaff(root: string, signal: AbortSignal) {
   const credentials = z.record(z.string(), z.string()).parse(jsonFile(state.credentials));
   const date = z.iso.date().parse(jsonFile(state.eventDate));
   const authority = createAuthority(state.source);
+  const magazineState = magazinePaths(root);
+  let magazine: ReturnType<typeof createMagazineAuthority> | undefined;
+  if (existsSync(magazineState.key)) {
+    try {
+      magazine = createMagazineAuthority(magazineState.source, magazineState.derivatives, actor => authority.staffIdentity(actor));
+    } catch { console.log('Magazine staff authority unavailable'); }
+  }
+  const issueDate = new Date(`${date}T12:00:00Z`);
+  issueDate.setUTCDate(issueDate.getUTCDate() - (issueDate.getUTCDay() + 6) % 7);
   const sessions = new Map<string, { name: string; csrf: string; generation: number; expires: number }>();
   const formData = async (req: Parameters<typeof readBody>[0]) => new URLSearchParams(await readBody(req, 12_000));
   const redirect = (res: ServerResponse) => { res.writeHead(303, { Location: staffPath, 'Cache-Control': 'no-store' }); res.end(); };
@@ -112,6 +128,20 @@ export async function serveStaff(root: string, signal: AbortSignal) {
           return redirect(res);
         }
         const kind = data.get('kind') ?? '';
+        if (req.url === `${staffPath}/magazine`) {
+          const action = kind as keyof typeof magazineActions;
+          if (!magazine || !Object.hasOwn(magazineActions, action) || magazineActions[action] !== identity.role) {
+            return page(res, 403, '<p>Request denied.</p>');
+          }
+          magazine.command(session.name, z.uuid().parse(data.get('nonce')), action, data.get('reason') ?? '', {
+            ordinal: z.coerce.number().int().nonnegative().parse(data.get('number')),
+            date: issueDate.toISOString().slice(0, 10),
+            includePdf: data.get('pdf') === 'yes',
+            reviews: action === 'prepare' ? Object.fromEntries(
+              ['privacy', 'rights', 'redistribution', 'accessibility'].map(name => [name, data.get(name)])) : undefined,
+          });
+          return redirect(res);
+        }
         if (req.url !== `${staffPath}/command` || !allowed[identity.role]?.includes(kind)) return page(res, 403, '<p>Request denied.</p>');
         const number = Number(data.get('number'));
         const execute = (command: Parameters<typeof authority.command>[3]) =>
@@ -160,6 +190,42 @@ export async function serveStaff(root: string, signal: AbortSignal) {
       }).join('');
       const history = domain.history.map(row => `<li>${escape(row.kind)} · ${escape(row.actor)} · ${escape(row.reason)}
         <details><summary>Decision evidence</summary><pre>${escape(row.result)}</pre></details></li>`).join('');
+      function magazineForm(action: keyof typeof magazineActions, ordinal = 0) {
+        if (magazineActions[action] !== role) return '';
+        const reviews = action === 'prepare' ? ['Privacy', 'Rights', 'Redistribution', 'Accessibility'].map(name =>
+          `<label>${name} evidence <input name="${name.toLowerCase()}" required maxlength="150"></label> `).join('') +
+          '<label><input name="pdf" type="checkbox" value="yes"> Reviewed synthetic PDF</label> ' : '';
+        return `<form method="post" action="${staffPath}/magazine">
+          <input type="hidden" name="csrf" value="${session!.csrf}"><input type="hidden" name="nonce" value="${randomUUID()}">
+          <input type="hidden" name="kind" value="${action}"><input type="hidden" name="number" value="${ordinal}">
+          ${reviews}<label>Magazine reason <input name="reason" maxlength="500" required></label>
+          <button>${magazineLabels[action]}</button></form>`;
+      }
+      const editions = magazine?.dashboard();
+      let magazineStatus = 'waiting';
+      if (editions) {
+        try {
+          const status = z.object({ status: z.enum(['current', 'catching-up', 'unavailable']), checkedAt: z.number(),
+            ack: z.object({ sequence: z.number() }).nullable() }).parse(jsonFile(magazineState.status));
+          magazineStatus = Date.now() - status.checkedAt > 5000 || status.checkedAt > Date.now() ? 'unavailable' :
+            `${status.ack?.sequence === editions.sequence ? status.status : 'catching-up'} · acknowledged ${status.ack?.sequence ?? 'none'}`;
+        } catch {}
+      }
+      const magazinePanel = editions ? `<section><h2>Synthetic magazine publication</h2>
+        <p>Magazine synchronization ${escape(magazineStatus)}</p>
+        ${magazineForm(editions.suspended ? 'resume' : 'suspend')}${magazineForm('prepare')}
+        ${editions.versions.map(row => {
+          const ordinal = Number(row.ordinal);
+          return `<article><h3>Magazine revision ${ordinal} · ${escape(row.state)}</h3>
+            <p>Binding digest ${escape(row.bound_digest)}</p>
+            ${preview({ edition: JSON.parse(String(row.snapshot)), binding: JSON.parse(String(row.binding)) })}
+            ${row.state === 'pending' ? magazineForm('approve', ordinal) + magazineForm('reject', ordinal) : ''}
+            ${row.state === 'approved' ? magazineForm('release', ordinal) : ''}
+            ${['pending', 'approved', 'released'].includes(String(row.state)) ? magazineForm('withdraw', ordinal) + magazineForm('invalidate', ordinal) : ''}
+          </article>`;
+        }).join('')}
+        <h3>Magazine decision history</h3><ol>${editions.decisions.map(row => `<li>${escape(row.kind)} · ${escape(row.actor)} · ${escape(row.reason)}</li>`).join('')}</ol>
+        </section>` : '';
       return page(res, 200, `<p>Signed in as ${escape(role)}</p>
         <form method="post" action="${staffPath}/logout"><input type="hidden" name="csrf" value="${session.csrf}"><button>Sign out</button></form>
         <section><h2>Synchronization</h2><p>${escape(status)}</p><p>${domain.suspended ? 'Emergency suspension active' : 'Publication enabled'}</p>
@@ -167,7 +233,7 @@ export async function serveStaff(root: string, signal: AbortSignal) {
         <section><h2>${source?.ready ? 'Ready for publication' : 'Synthetic source'}</h2>
         ${source ? preview(source.snapshot) + show('revise', source.generation) + (!source.ready ? show('verify', source.generation) : show('request', source.generation)) : show('register')}</section>
         <section><h2>Publication revisions</h2>${candidates || '<p>No publication requests.</p>'}</section>
-        <section><h2>Publication history</h2><ol>${history}</ol></section>`);
+        <section><h2>Publication history</h2><ol>${history}</ol></section>${magazinePanel}`);
     } catch {
       return page(res, 409, `<p>Command unavailable or stale.</p><a href="${staffPath}">Return to publication queue</a>`);
     }
@@ -178,6 +244,7 @@ export async function serveStaff(root: string, signal: AbortSignal) {
     if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    magazine?.close();
     authority.close();
   }
 }

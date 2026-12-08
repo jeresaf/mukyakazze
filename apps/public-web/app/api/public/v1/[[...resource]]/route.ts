@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import {
   categoriesResponseSchema, errorSchema, eventResponseSchema, filtersSchema, slugSchema, version,
 } from '../../../../../lib/contract';
+import { summarySchema } from '../../../../../magazine/contract';
+import { magazineEdition, MagazineUnavailable } from '../../../../../magazine/reader';
 import { FixtureUnavailable, InvalidFilters, openReader } from '../../../../../lib/reader';
 
 type Code = 'invalid_filters' | 'not_found' | 'method_not_allowed' | 'unavailable';
@@ -20,9 +22,22 @@ async function read(request: NextRequest, { params }: Context) {
   const fail = (status: number, error: Code) => send(status, errorSchema.parse({ version, error }));
 
   try {
-    const reader = await openReader();
     const { resource: route = [] } = await params;
     const search = request.nextUrl.searchParams;
+    if (route[0] === 'editions') {
+      if (search.size) return fail(400, 'invalid_filters');
+      const edition = magazineEdition();
+      if (route.length === 1) {
+        if (!edition) return send(200, { version, editions: [] });
+        const { language: _language, download: _download, events: _events, ...summary } = edition.detail;
+        return send(200, { version, editions: [summarySchema.parse(summary)] });
+      }
+      if (!edition || route[1] !== edition.detail.slug) return fail(404, 'not_found');
+      if (route.length === 2) return send(200, { version, edition: edition.detail });
+      if (route.length === 3 && route[2] === 'reading') return send(200, { version, reading: edition.reading });
+      return fail(404, 'not_found');
+    }
+    const reader = await openReader();
     const raw = Object.fromEntries(search);
     if (search.size !== Object.keys(raw).length) throw new InvalidFilters();
     if (route.length === 1 && route[0] === 'events') {
@@ -50,7 +65,7 @@ async function read(request: NextRequest, { params }: Context) {
     return fail(404, 'not_found');
   } catch (error) {
     if (error instanceof InvalidFilters) return fail(400, 'invalid_filters');
-    if (!(error instanceof FixtureUnavailable)) console.error('Public prototype reader failed');
+    if (!(error instanceof FixtureUnavailable || error instanceof MagazineUnavailable)) console.error('Public prototype reader failed');
     headers.set('Retry-After', '60');
     return fail(503, 'unavailable');
   }

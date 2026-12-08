@@ -12,11 +12,15 @@ export const readState = (db: ReturnType<typeof database>) => stateSchema.parse(
   db.prepare('SELECT sequence, digest, suspended, quarantine FROM projection_state').get());
 
 export function initializeProjection(db: ReturnType<typeof database>) {
+  initializeSequence(db);
+  db.exec('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL, snapshot TEXT)');
+}
+
+export function initializeSequence(db: ReturnType<typeof database>) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS projection_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       sequence INTEGER NOT NULL, digest TEXT NOT NULL, suspended INTEGER NOT NULL, quarantine INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS applied (sequence INTEGER PRIMARY KEY, digest TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL, snapshot TEXT);
   `);
   db.prepare('INSERT OR IGNORE INTO projection_state VALUES (1, 0, ?, 0, 1)').run(genesis);
 }
@@ -64,6 +68,11 @@ export function readSnapshots(db: ReturnType<typeof database>): Snapshot[] {
 }
 
 export function readProjection(path: string, anchorPath: string, now: number, sampleClock = sampleLeaseClock) {
+  return readWithLease(path, anchorPath, now, 'synthetic-events', readSnapshots, sampleClock);
+}
+
+export function readWithLease<T>(path: string, anchorPath: string, now: number, stream: 'synthetic-events' | 'synthetic-magazine',
+  read: (db: ReturnType<typeof database>) => T, sampleClock = sampleLeaseClock) {
   const db = database(path, true);
   try {
     const anchor = database(anchorPath, true);
@@ -75,12 +84,12 @@ export function readProjection(path: string, anchorPath: string, now: number, sa
           const head = trustedHead(anchor);
           const lease = anchor.prepare('SELECT issued_at, boot_id, expires_monotonic FROM trusted_lease').get();
           const clock = sampleClock();
-          if (!head || !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
+          if (!head || head.stream !== stream || !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
               typeof lease.expires_monotonic !== 'number' || clock.monotonic >= lease.expires_monotonic ||
               state.quarantine || state.suspended || head.suspended ||
               state.sequence !== head.sequence || state.digest !== head.digest ||
               head.issuedAt > now || now - head.issuedAt >= leaseMs) throw new Error('Projection unavailable');
-          return readSnapshots(db);
+          return read(db);
         }, false);
       }, false);
     } finally {

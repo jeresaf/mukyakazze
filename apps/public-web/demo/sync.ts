@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
@@ -9,7 +9,10 @@ import { createIngestion } from '../connector/ingestion.ts';
 import { authenticate, leaseMs } from '../connector/protocol.ts';
 import { database } from '../connector/storage.ts';
 import { readState, trustedHead } from '../connector/projection-store.ts';
-import { atomic, equal, ingestPort, jsonFile, loopback, mac, paths, readBody, respond } from './common.ts';
+import { createMagazineAuthority } from '../magazine/authority.ts';
+import { createMagazineIngestion } from '../magazine/projection.ts';
+import { codec } from '../magazine/contract.ts';
+import { atomic, equal, ingestPort, jsonFile, loopback, mac, magazinePaths, paths, readBody, respond } from './common.ts';
 
 const entry = z.strictObject({ body: z.string(), mac: z.string() });
 const request = z.discriminatedUnion('kind', [
@@ -43,17 +46,31 @@ export function syncClock(wallTime = Date.now, monotonicTime = () => performance
 }
 
 export async function serveIngestion(root: string, signal: AbortSignal) {
-  const state = paths(root);
-  const key = readFileSync(state.key);
-  const ingest = createIngestion(state.projection, state.anchor, key);
-  const projection = database(state.projection, true);
-  const anchor = database(state.anchor, true);
+  function receiver(state: ReturnType<typeof paths> | ReturnType<typeof magazinePaths>, magazine: boolean) {
+    if (magazine && !existsSync(state.anchor) && (existsSync(state.projection) || existsSync(state.status))) {
+      throw new Error('Magazine recovery evidence is missing');
+    }
+    const key = readFileSync(state.key);
+    const ingest = (magazine ? createMagazineIngestion : createIngestion)(state.projection, state.anchor, key);
+    const projection = database(state.projection, true);
+    const anchor = database(state.anchor, true);
+    return { key, ingest, projection, anchor };
+  }
+  const events = receiver(paths(root), false);
+  let magazine: ReturnType<typeof receiver> | undefined;
+  if (existsSync(magazinePaths(root).key)) {
+    try { magazine = receiver(magazinePaths(root), true); }
+    catch { console.log('Magazine ingestion unavailable'); }
+  }
   const now = syncClock();
   const server = createServer(async (req, res) => {
     try {
-      if (req.method !== 'POST' || req.url !== '/sync' || req.headers.host !== `${loopback}:${ingestPort}`) {
+      if (req.method !== 'POST' || (req.url !== '/sync' && req.url !== '/magazine-sync') || req.headers.host !== `${loopback}:${ingestPort}`) {
         return respond(res, 404, { error: 'unavailable' });
       }
+      const receiver = req.url === '/magazine-sync' ? magazine : events;
+      if (!receiver) return respond(res, 503, { error: 'unavailable' });
+      const { key, ingest, projection, anchor } = receiver;
       const body = await readBody(req, 550_000);
       const signature = req.headers['x-publication-mac'];
       if (typeof signature !== 'string' || !equal(signature, mac(key, '08D request', body))) {
@@ -78,17 +95,32 @@ export async function serveIngestion(root: string, signal: AbortSignal) {
     if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
-    projection.close();
-    anchor.close();
-    ingest.close();
+    for (const receiver of [events, magazine]) {
+      if (!receiver) continue;
+      receiver.projection.close();
+      receiver.anchor.close();
+      receiver.ingest.close();
+    }
   }
 }
 
 export async function dispatch(root: string, signal: AbortSignal) {
-  const state = paths(root);
+  if (!existsSync(magazinePaths(root).key)) return dispatchStream(root, signal, false);
+  await Promise.all([
+    dispatchStream(root, signal, false),
+    dispatchStream(root, signal, true).catch(() => { console.log('Magazine dispatcher unavailable'); }),
+  ]);
+}
+
+async function dispatchStream(root: string, signal: AbortSignal, magazine: boolean) {
+  const state = magazine ? magazinePaths(root) : paths(root);
   const key = readFileSync(state.key);
   const identity = statSync(state.source);
-  const authority = createAuthority(state.source);
+  const staff = magazine ? createAuthority(paths(root).source) : null;
+  const authority = magazine
+    ? createMagazineAuthority(state.source, magazinePaths(root).derivatives, actor => staff?.staffIdentity(actor))
+    : createAuthority(state.source);
+  const authenticateBatch = magazine ? codec.authenticate : authenticate;
   const now = syncClock();
   let backoff = 250;
   let lastError: string | null = null;
@@ -105,7 +137,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
     async function send(input: Omit<Extract<z.infer<typeof request>, { kind: 'batch' }>, 'nonce'> | { kind: 'status' }) {
       const nonce = randomUUID();
       const body = JSON.stringify({ ...input, nonce });
-      const result = await fetch(endpoint, { method: 'POST', body, headers: { 'x-publication-mac': mac(key, '08D request', body) },
+      const result = await fetch(magazine ? `${endpoint.slice(0, -4)}magazine-sync` : endpoint, { method: 'POST', body, headers: { 'x-publication-mac': mac(key, '08D request', body) },
         signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
       if (!result.ok) throw new Error('Transport unavailable');
       const payload = entry.extend({ signature: z.string() }).omit({ mac: true }).parse(await result.json());
@@ -125,7 +157,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
         const issued = now();
         stage = 'source';
         const message = authority.export(current.sequence, key, issued);
-        const batch = authenticate(message.body, message.mac, key);
+        const batch = authenticateBatch(message.body, message.mac, key);
         if (batch.watermark.sequence < current.target ||
             (previous && (batch.watermark.sequence < previous.sequence ||
               authority.sequenceDigest(previous.sequence) !== previous.digest))) throw new Error('Source watermark regressed');
@@ -138,7 +170,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
         }
         if (!previous || received.sequence >= previous.sequence) previous = { sequence: received.sequence, digest: received.digest };
         atomic(state.status, { ack: previous, checkedAt: Date.now(), status: received.sequence === received.target ? 'current' : 'catching-up' });
-        if (lastError) console.log('Publication transport recovered');
+        if (lastError) console.log(magazine ? 'Magazine transport recovered' : 'Publication transport recovered');
         lastError = null;
         backoff = 250;
         await delay(received.sequence < received.target ? 25 : 1500, undefined, { signal });
@@ -147,7 +179,7 @@ export async function dispatch(root: string, signal: AbortSignal) {
         const reason = error instanceof Error && error.message === 'Clock uncertain' ? 'clock' :
           error instanceof Error && error.name === 'TimeoutError' ? 'timeout' :
             error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR' ? 'storage' : stage;
-        if (lastError !== reason) console.log(`Publication transport unavailable (${reason})`);
+        if (lastError !== reason) console.log(`${magazine ? 'Magazine' : 'Publication'} transport unavailable (${reason})`);
         lastError = reason;
         atomic(state.status, { ack: previous, checkedAt: Date.now(), status: 'unavailable', reason });
         await delay(backoff, undefined, { signal }).catch(() => {});
@@ -156,5 +188,6 @@ export async function dispatch(root: string, signal: AbortSignal) {
     }
   } finally {
     authority.close();
+    staff?.close();
   }
 }

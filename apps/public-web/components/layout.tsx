@@ -5,6 +5,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 const navigation = [
   { href: '/events', label: 'Events' },
   { href: '/calendar', label: 'Calendar' },
+  { href: '/magazine', label: 'Magazine' },
   { href: '/about', label: 'About' },
   { href: '/contact', label: 'Contact' },
 ];
@@ -13,7 +14,7 @@ function Header() {
   const { pathname } = useRouter();
   const menu = useRef<HTMLDetailsElement>(null);
   const links = navigation.map(({ href, label }) => (
-    <a key={href} href={href} aria-current={pathname === href ? 'page' : undefined}>{label}</a>
+    <a key={href} href={href} aria-current={pathname === href || (href === '/magazine' && pathname.startsWith('/magazine/')) ? 'page' : undefined}>{label}</a>
   ));
   return <header className="site-header">
     <a className="skip" href="#main">Skip to content</a>
