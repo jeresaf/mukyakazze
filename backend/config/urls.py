@@ -86,3 +86,11 @@ if settings.EVENT_PUBLICATION:
         path(base+'public-events/<uuid:pk>/', PublicEventPublication.as_view()),
         path(base+'public-events/<uuid:pk>/preview/<uuid:revision>/image/', PreviewImage.as_view()),
     ]
+
+if settings.PUBLIC_MAGAZINE:
+    from publishing.magazine_api import CoverPreview, MagazinePublication as OperationalMagazinePublication, MagazineQueue
+    urlpatterns += [
+        path(base+'public-magazine/', MagazineQueue.as_view()),
+        path(base+'issues/<uuid:pk>/public-magazine/', OperationalMagazinePublication.as_view()),
+        path(base+'issues/<uuid:pk>/public-magazine/<uuid:revision>/cover/', CoverPreview.as_view()),
+    ]

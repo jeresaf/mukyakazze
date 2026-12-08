@@ -20,6 +20,13 @@ def environment():
     return value
 
 
+def magazine_environment():
+    value = os.environ.get('MUK_PUBLIC_MAGAZINE_ENV', '')
+    if not re.fullmatch(r'phase09c-[a-z0-9-]{1,48}', value):
+        raise ValueError('Invalid disposable magazine environment')
+    return value
+
+
 def canonical(value):
     if value is None or isinstance(value, (bool, str)):
         pass
@@ -47,9 +54,9 @@ def image_root():
     return value
 
 
-def key_bytes():
-    path = Path(os.environ.get('MUK_EVENT_PUBLICATION_KEY', ''))
-    if not path.is_absolute() or path.is_symlink() or path.stat().st_mode & 0o077:
+def key_bytes(variable='MUK_EVENT_PUBLICATION_KEY'):
+    path = Path(os.environ.get(variable, ''))
+    if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError('Publication transport key unavailable')
     value = path.read_bytes()
     if len(value) != 32:

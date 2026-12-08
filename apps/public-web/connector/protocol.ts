@@ -29,9 +29,11 @@ export const operationSchema = z.discriminatedUnion('kind', [
 ]);
 const watermarkFields = { sequence, digest, issuedAt: sequence, suspended: z.boolean() };
 export const environmentSchema = z.string().regex(/^phase09b-[a-z0-9-]{1,48}$/);
+export const magazineEnvironmentSchema = z.string().regex(/^phase09c-[a-z0-9-]{1,48}$/);
 export const watermarkSchema = z.union([
   z.strictObject({ version: z.literal(1), stream: z.enum(['synthetic-events', 'synthetic-magazine']), ...watermarkFields }),
   z.strictObject({ version: z.literal(1), stream: z.literal('operational-events'), environment: environmentSchema, ...watermarkFields }),
+  z.strictObject({ version: z.literal(1), stream: z.literal('operational-magazine'), environment: magazineEnvironmentSchema, ...watermarkFields }),
 ]);
 export type Watermark = z.infer<typeof watermarkSchema>;
 export type StreamBatch<T> = { watermark: Watermark; entries: { sequence: number; previous: string; operation: T }[] };

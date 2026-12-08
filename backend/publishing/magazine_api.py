@@ -1,0 +1,106 @@
+from django.db import OperationalError
+from django.http import HttpResponse
+from rest_framework import serializers
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.serializers import StrictSerializer
+from editorial.models import ArtifactVersion, Issue
+
+from .magazine import PERMISSIONS, command
+from .magazine_source import verified_cover
+from .models import MagazineRevision, MagazineStream
+from .service import has
+from .source import Conflict
+
+
+class Review(StrictSerializer):
+    rights = serializers.CharField(max_length=500)
+    privacy = serializers.CharField(max_length=500)
+    redistribution = serializers.CharField(max_length=500)
+    accessible_reading = serializers.CharField(max_length=500)
+
+
+class Command(StrictSerializer):
+    action = serializers.ChoiceField(choices=PERMISSIONS)
+    request_id = serializers.UUIDField()
+    reason = serializers.CharField(max_length=500)
+    custody = serializers.UUIDField(required=False)
+    review = Review(required=False)
+    rights_until = serializers.DateTimeField(required=False)
+    revision = serializers.UUIDField(required=False)
+    snapshot_digest = serializers.RegexField(r'^[a-f0-9]{64}$', required=False)
+
+    def validate(self, values):
+        fields = {
+            'prepare': {'custody', 'review', 'rights_until'},
+            'approve': {'revision', 'snapshot_digest'}, 'reject': {'revision', 'snapshot_digest'},
+            'release': {'revision'}, 'withdraw': {'revision'}, 'suspend': set(), 'resume': set(),
+        }
+        if set(values) != {'action', 'request_id', 'reason'} | fields[values['action']]:
+            raise serializers.ValidationError('Command fields do not match the requested action.')
+        return values
+
+
+class MagazineStaff(APIView):
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if not any(has(request.user, permission) for permission in PERMISSIONS.values()):
+            self.permission_denied(request)
+
+
+class MagazineQueue(MagazineStaff):
+    def get(self, request):
+        issues = Issue.objects.order_by('-week_start').values('id', 'number', 'week_start')[:100]
+        return Response({'issues': list(issues)})
+
+
+class MagazinePublication(MagazineStaff):
+    def get(self, request, pk):
+        if not Issue.objects.filter(pk=pk).exists():
+            return Response(status=404)
+        renders = ArtifactVersion.objects.filter(job__issue_id=pk, job__purpose='PUBLICATION',
+                                                  job__state='SUCCEEDED', state='AVAILABLE')
+        revisions = MagazineRevision.objects.filter(subject__issue_id=pk).order_by('-created_at')[:50]
+        stream = MagazineStream.objects.get(pk=1)
+        return Response({
+            'renders': list(renders.values('id', 'job__issue_version', 'manifest_sha256', 'registered_at')[:40]),
+            'actions': [action for action, permission in PERMISSIONS.items() if has(request.user, permission)],
+            'active': stream.active_id, 'suspended': stream.suspended,
+            'synchronization': {'sequence': stream.sequence, 'acknowledged': stream.acknowledged,
+                                'acknowledged_at': stream.acknowledged_at},
+            'revisions': [{
+                'id': item.pk, 'snapshot': item.snapshot, 'snapshot_digest': item.snapshot_digest,
+                'review': item.review, 'rights_until': item.rights_until, 'binding': item.source_binding,
+                'history': list(item.decisions.values('action', 'actor_id', 'reason', 'created_at')[:100]),
+            } for item in revisions],
+        })
+
+    def post(self, request, pk):
+        if not Issue.objects.filter(pk=pk).exists():
+            return Response(status=404)
+        data = Command(data=request.data)
+        data.is_valid(raise_exception=True)
+        try:
+            result = command(request, pk, data.validated_data)
+        except Conflict as error:
+            return Response({'message': str(error)}, status=409)
+        except OperationalError:
+            return Response({'message': 'Magazine inputs are busy. Refresh and retry.'}, status=503)
+        except (ValueError, OSError):
+            return Response({'message': 'Magazine evidence or derivative storage is unavailable.'}, status=409)
+        return Response({'id': result.revision_id, 'action': result.action})
+
+
+class CoverPreview(MagazineStaff):
+    def get(self, request, pk, revision):
+        candidate = MagazineRevision.objects.filter(pk=revision, subject__issue_id=pk).first()
+        if not candidate:
+            return Response(status=404)
+        try:
+            content = verified_cover(candidate.snapshot)
+        except (ValueError, OSError):
+            return Response(status=404)
+        return HttpResponse(content, content_type='image/png', headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        })

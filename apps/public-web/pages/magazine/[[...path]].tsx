@@ -68,7 +68,7 @@ export default function Magazine(props: Props) {
     <Meta title={props.screen === 'landing' ? 'Magazine' : detail.title} description={detail.summary} />
     {props.screen === 'landing' ? <h1>Magazine</h1> : <a href="/magazine">Magazine</a>}
     <div className="magazine-feature">
-      {detail.cover && <img src={assetRoute(detail, detail.cover)} alt={detail.cover.alt} width={160} height={160} />}
+      {detail.cover && <img src={assetRoute(detail, detail.cover)} alt={detail.cover.alt} width={160} height={160 * detail.cover.height / detail.cover.width} />}
       <div>
         {props.screen === 'landing' ? <h2><a href={href}>{detail.title}</a></h2> : <h1>{detail.title}</h1>}
         <time dateTime={detail.date}>{new Intl.DateTimeFormat('en-UG', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(detail.date))}</time>

@@ -63,7 +63,7 @@ export function createStreamIngestion<T>(path: string, anchorPath: string, key: 
           transaction(anchor, () => {
             const prior = trustedHead(anchor);
             if (prior && (watermark.stream !== prior.stream ||
-                (watermark.stream === 'operational-events' && prior.stream === 'operational-events' && watermark.environment !== prior.environment) ||
+                ('environment' in watermark && (!('environment' in prior) || watermark.environment !== prior.environment)) ||
                 watermark.sequence < prior.sequence || watermark.issuedAt < prior.issuedAt ||
                 (watermark.sequence === prior.sequence && (watermark.digest !== prior.digest ||
                   watermark.suspended !== prior.suspended)))) throw new Error('Conflicting publication watermark');

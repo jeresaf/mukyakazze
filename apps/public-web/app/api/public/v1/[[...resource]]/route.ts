@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import {
   categoriesResponseSchema, errorSchema, eventResponseSchema, filtersSchema, slugSchema, version,
 } from '../../../../../lib/contract';
-import { summarySchema } from '../../../../../magazine/contract';
+import { operationalSummarySchema, summarySchema } from '../../../../../magazine/contract';
 import { magazineEdition, MagazineUnavailable } from '../../../../../magazine/reader';
 import { FixtureUnavailable, InvalidFilters, openReader } from '../../../../../lib/reader';
 
@@ -30,7 +30,8 @@ async function read(request: NextRequest, { params }: Context) {
       if (route.length === 1) {
         if (!edition) return send(200, { version, editions: [] });
         const { language: _language, download: _download, events: _events, ...summary } = edition.detail;
-        return send(200, { version, editions: [summarySchema.parse(summary)] });
+        const schema = process.env.PUBLIC_WEB_MODE === 'operational-projection' ? operationalSummarySchema : summarySchema;
+        return send(200, { version, editions: [schema.parse(summary)] });
       }
       if (!edition || route[1] !== edition.detail.slug) return fail(404, 'not_found');
       if (route.length === 2) return send(200, { version, edition: edition.detail });

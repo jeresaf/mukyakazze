@@ -18,6 +18,9 @@ export DJANGO_SECRET_KEY=$(openssl rand -hex 48)
 export DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend
 export MUK_MAGAZINE_SIMULATION=1
 export POSTGRES_DB=muk_06g_ci POSTGRES_USER=muk_06g_fixture POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5547
+if [[ ${MUK_QUALIFY_OPERATIONAL_MAGAZINE:-0} == 1 ]]; then
+    export POSTGRES_DB=phase09c_ci POSTGRES_USER=phase09c_ci
+fi
 export POSTGRES_PASSWORD=$(openssl rand -hex 32)
 export MUK_06G_PASSWORD=$(openssl rand -hex 32)
 export MUK_06G_FIXTURES="$root/evidence"
@@ -96,6 +99,10 @@ python backend/qualification_magazine.py verify "$MUK_06G_FIXTURES"
 kill "$dispatcher"
 wait "$dispatcher" || true
 dispatcher=''
+if [[ ${MUK_QUALIFY_OPERATIONAL_MAGAZINE:-0} == 1 ]]; then
+    bash scripts/qualify-operational-magazine.sh "$root"
+    exit
+fi
 export MUK_06G_PG_CONTAINER=$("${compose[@]}" ps -q db)
 mkdir "$root/bin"
 for tool in pg_dump pg_restore; do

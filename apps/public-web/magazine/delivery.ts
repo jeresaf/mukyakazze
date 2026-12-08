@@ -54,7 +54,8 @@ export function deliverEditionAsset(request: Request, parts: string[], peer = 'l
       [edition.cover, edition.download].find(item => item?.id === assetId) : null;
     if (!edition || !asset) { release(); return fail(404); }
     let bytes: Uint8Array<ArrayBuffer> | undefined = verifiedBytes(
-      process.env.PUBLIC_WEB_MAGAZINE_DERIVATIVES ?? '', edition, asset);
+      (process.env.PUBLIC_WEB_MODE === 'operational-projection'
+        ? process.env.PUBLIC_WEB_OPER_MAGAZINE_DERIVATIVES : process.env.PUBLIC_WEB_MAGAZINE_DERIVATIVES) ?? '', edition, asset);
     const confirmed = magazineEdition()?.detail;
     if (confirmed?.id !== id || confirmed.revision !== revision ||
         ![confirmed.cover, confirmed.download].some(item => item?.id === assetId && item.sha256 === asset.sha256) ||

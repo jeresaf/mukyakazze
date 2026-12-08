@@ -26,6 +26,13 @@ export function verifiedBytes(root: string, edition: EditionDetail, asset: Deriv
     if (!Buffer.from(data.subarray(0, signature.length)).equals(signature) || sha256(data) !== asset.sha256) {
       throw new Error('Derivative unavailable');
     }
+    if (asset.type === 'image/png') {
+      const header = Buffer.from(data.subarray(0, 24));
+      if (header.length !== 24 || header.toString('ascii', 12, 16) !== 'IHDR' ||
+          header.readUInt32BE(16) !== asset.width || header.readUInt32BE(20) !== asset.height) {
+        throw new Error('Derivative dimensions changed');
+      }
+    }
     return data;
   } finally { closeSync(fd); }
 }

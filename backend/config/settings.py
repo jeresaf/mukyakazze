@@ -61,11 +61,13 @@ MFA_MODE, MFA_KEYS = mfa_settings(os.environ)
 # Keep the additive application and its database triggers out of existing
 # installations. The disposable adapter has no production enablement flag.
 EVENT_PUBLICATION = os.getenv('MUK_EVENT_PUBLICATION', '0') == '1'
-if EVENT_PUBLICATION:
+PUBLIC_MAGAZINE = os.getenv('MUK_PUBLIC_MAGAZINE', '0') == '1'
+if EVENT_PUBLICATION or PUBLIC_MAGAZINE:
     import re
 
+    prefix = 'phase09c' if PUBLIC_MAGAZINE else 'phase09b'
     if (not DEBUG or DATABASES['default']['HOST'] != '127.0.0.1'
-            or not all(re.fullmatch(r'phase09b_[a-z0-9_]+', DATABASES['default'][field])
+            or not all(re.fullmatch(rf'{prefix}_[a-z0-9_]+', DATABASES['default'][field])
                        for field in ('NAME', 'USER'))):
-        raise ImproperlyConfigured('Event publication requires a dedicated loopback Phase 09B database and role')
+        raise ImproperlyConfigured('Publication requires a dedicated loopback database and role for the selected phase')
     INSTALLED_APPS = [*INSTALLED_APPS, 'publishing']

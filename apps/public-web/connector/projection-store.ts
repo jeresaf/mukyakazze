@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { database, transaction } from './storage.ts';
-import { genesis, leaseMs, snapshotSchema, watermarkSchema, type Snapshot } from './protocol.ts';
+import { genesis, leaseMs, snapshotSchema, watermarkSchema, type Snapshot, type Watermark } from './protocol.ts';
 
 const stateSchema = z.strictObject({
   sequence: z.number().int().nonnegative(), digest: z.string(),
@@ -78,7 +78,7 @@ export function readProjection(path: string, anchorPath: string, now: number, sa
 }
 
 export function readWithLease<T>(path: string, anchorPath: string, now: number,
-  stream: 'synthetic-events' | 'synthetic-magazine' | 'operational-events',
+  stream: Watermark['stream'],
   read: (db: ReturnType<typeof database>) => T, sampleClock = sampleLeaseClock, environment?: string) {
   const db = database(path, true);
   try {
@@ -92,7 +92,7 @@ export function readWithLease<T>(path: string, anchorPath: string, now: number,
           const lease = anchor.prepare('SELECT issued_at, boot_id, expires_monotonic FROM trusted_lease').get();
           const clock = sampleClock();
           if (!head || head.stream !== stream ||
-              (head.stream === 'operational-events' && head.environment !== environment) ||
+              ('environment' in head && head.environment !== environment) ||
               !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||
               typeof lease.expires_monotonic !== 'number' || clock.monotonic >= lease.expires_monotonic ||
               state.quarantine || state.suspended || head.suspended ||
