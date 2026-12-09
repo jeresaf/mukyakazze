@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from io import BytesIO
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -15,7 +15,10 @@ from catalog.directory import directory_lock, report_issue_lock
 from editorial.models import Issue
 from editorial.readiness import review_state
 from .api import scope, KAMPALA
-from .models import Occurrence, STATES, Verification
+from .models import STATES, Verification
+
+REPORT_DIMENSIONS = ('status', 'is_cancelled', 'editorial_date', 'event__category_id', 'event__category__label',
+                     'venue_id', 'venue__name', 'venue__area_id', 'venue__area__name', 'venue__area__city__name')
 
 
 class ReportAccess(permissions.BasePermission):
@@ -52,18 +55,17 @@ def build_report(user, params):
     # Aggregate identical report dimensions in PostgreSQL; do not transmit
     # one dictionary (or UUID in a large IN list) per occurrence.
     include_staff = user.has_perm('accounts.manage_accounts')
-    dimensions = ['status','is_cancelled','editorial_date','event__category_id','event__category__label',
-                  'venue_id','venue__name','venue__area_id','venue__area__name','venue__area__city__name']
+    dimensions = list(REPORT_DIMENSIONS)
     staff_dimensions = [('event__created_by_id','creator_occurrences'),('submitted_by_id','current_submissions'),
                         ('assigned_collector_id','collection_assignments'),('assigned_reviewer_id','review_assignments')]
     if include_staff:
         dimensions.extend(key for key, _ in staff_dimensions)
     # A bounded set of source IDs preserves the existing 5000-record cap,
     # even when all occurrences share identical grouping dimensions.
-    # Scope and filter those IDs once. Reapplying the date range outside the
-    # subquery caused a second date-index scan of the same cohort.
+    # Keep the date restriction on the outer query so PostgreSQL can use the
+    # date index on both sides of the bounded cohort join.
     cohort_ids = qs.order_by('pk').values('pk')[:5001]
-    rows = list(Occurrence.objects.filter(pk__in=cohort_ids).order_by()
+    rows = list(qs.filter(pk__in=cohort_ids).order_by()
                 .values(*dimensions).annotate(occurrence_count=Count('pk')))
     total = sum(r['occurrence_count'] for r in rows)
     if total>5000:
@@ -118,8 +120,9 @@ def build_report(user, params):
         report['issues']=[]
         for i in issues:
             state=review_state(i,user)
-            entries=i.entries.all()
-            report['issues'].append({'number':i.number,'week_start':i.week_start.isoformat(),'state':state['state'],'ready':state['ready'], 'checks_passed':sum(c['passed'] for c in state['checks']),'checks_total':len(state['checks']),'selected':entries.count(),'picks':entries.filter(rank__isnull=False).count(),'paid_disclosures':entries.filter(paid_feature=True).count()})
+            counts = i.entries.aggregate(selected=Count('pk'), picks=Count('pk', filter=Q(rank__isnull=False)),
+                                         paid_disclosures=Count('pk', filter=Q(paid_feature=True)))
+            report['issues'].append({'number':i.number,'week_start':i.week_start.isoformat(),'state':state['state'],'ready':state['ready'], 'checks_passed':sum(c['passed'] for c in state['checks']),'checks_total':len(state['checks']), **counts})
     return report
 
 

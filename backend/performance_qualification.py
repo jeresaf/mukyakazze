@@ -298,6 +298,30 @@ def summarize_plan(value):
             'execution_ms': root.get('Execution Time'), 'plan': node(root['Plan'])}
 
 
+def compare_report_date_plans(day):
+    """Pair both outer predicates against one disposable PostgreSQL snapshot."""
+    from django.db import connection, transaction
+    from django.db.models import Count
+    from events.models import Occurrence
+    from events.reports import REPORT_DIMENSIONS
+
+    cohort = Occurrence.objects.filter(editorial_date__range=(day, day))
+    ids = cohort.order_by('pk').values('pk')[:5001]
+    queries = {
+        label: queryset.filter(pk__in=ids).order_by()
+        .values_list(*REPORT_DIMENSIONS).annotate(occurrence_count=Count('pk'))
+        for label, queryset in (('indexed_outer_date', cohort), ('outer_id_only', Occurrence.objects.all()))
+    }
+    order = ('indexed_outer_date', 'outer_id_only', 'outer_id_only', 'indexed_outer_date')
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        require(Counter(queries['indexed_outer_date']) == Counter(queries['outer_id_only']),
+                'Report predicate comparison changed grouped counts')
+        return [{'arm': arm, **summarize_plan(queries[arm].explain(analyze=True, buffers=True, format='json'))}
+                for arm in order]
+
+
 def run_workload(clients, category, venue, promoter, total, rounds, report):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
@@ -518,6 +542,8 @@ def main():
                 if profile == 'scale' and os.getenv('PERF_PUBLICATION_MIXED') == '1':
                     from publication_performance import run_publication_workload
                     run_publication_workload(clients, total, report, server_pids=[server.pid for server in servers])
+                if profile == 'scale':
+                    report['paired_report_date_plans'] = compare_report_date_plans(DAY)
                 report['gin_index']['after_workload'] = gin_snapshot()
             finally:
                 if servers:

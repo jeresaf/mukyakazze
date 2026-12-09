@@ -411,11 +411,22 @@ def run():
     original = IssueEvent.objects.filter(issue_id=issue).order_by('rank', 'pk').first().occurrence
     occurrence, weekly_samples = qualify_weekly_event(collector, verifier, preparer, original)
     path = f'issues/{issue}/public-magazine/'
+    busy_commands = {}
 
     def command(client, action, expected=200, **fields):
-        return post(client, path, {
+        payload = {
             'request_id': str(uuid4()), 'reason': 'Invented public review', 'action': action, **fields,
-        }, expected)
+        }
+        deadline = time.monotonic() + 3
+        while True:
+            response = client.post(ADMIN + path, payload, content_type='application/json',
+                                   HTTP_X_CSRFTOKEN=client.cookies['csrftoken'].value)
+            if (response.status_code != 503 or time.monotonic() >= deadline or
+                    response.json().get('message') != 'Magazine inputs are busy. Refresh and retry.'):
+                assert response.status_code == expected, (action, response.status_code, response.content[:500])
+                return response.json()
+            busy_commands[action] = busy_commands.get(action, 0) + 1
+            time.sleep(.1)
 
     evidence = {
         'rights_until': (timezone.now() + timedelta(hours=1)).isoformat(),
@@ -691,6 +702,7 @@ def run():
         'both_stream_recovery_faults': ['duplicate_batch', 'conflicting_replay', 'future_or_expired_watermark',
                                         'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
                                         'older_projection_with_later_anchor'],
+        'magazine_busy_command_retries': busy_commands,
     }, indent=2) + '\n')
 
 
