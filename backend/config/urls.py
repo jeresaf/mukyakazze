@@ -94,3 +94,13 @@ if settings.PUBLIC_MAGAZINE:
         path(base+'issues/<uuid:pk>/public-magazine/', OperationalMagazinePublication.as_view()),
         path(base+'issues/<uuid:pk>/public-magazine/<uuid:revision>/cover/', CoverPreview.as_view()),
     ]
+
+if settings.EVENT_PUBLICATION or settings.PUBLIC_MAGAZINE:
+    from publishing.workspace_api import ProjectionStatus, PublicRevisionStatus, Workspace as PublicPublicationWorkspace
+
+    urlpatterns += [
+        path(base+'publication-workspace/', PublicPublicationWorkspace.as_view()),
+        path(base+'publication-workspace/<str:stream>/projection/', ProjectionStatus.as_view()),
+        path(base+'publication-workspace/<str:stream>/<uuid:source_id>/<uuid:revision_id>/public/',
+             PublicRevisionStatus.as_view()),
+    ]

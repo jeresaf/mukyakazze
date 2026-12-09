@@ -40,15 +40,28 @@ curl --fail --silent --max-time 3 http://127.0.0.1:8080/health/ready/ >/dev/null
         node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3191
 ) > "$root/next.log" 2>&1 &
 next_pid=$!
+python backend/manage.py runserver 127.0.0.1:3192 --noreload > "$root/admin-api.log" 2>&1 &
+api_pid=$!
+(
+    cd apps/admin-web
+    exec env -i PATH="$PATH" HOME="$HOME" node --input-type=module -e '
+        import {createServer} from "vite";
+        await (await createServer({server:{host:"127.0.0.1",port:3194,strictPort:true,
+            proxy:{"/api":{target:"http://127.0.0.1:3192",changeOrigin:false}}}})).listen();
+    '
+) > "$root/admin-ui.log" 2>&1 &
+admin_pid=$!
 cleanup() {
     if [[ $? != 0 ]]; then tail -n 35 "$root/next.log"; fi
-    kill "$next_pid" 2>/dev/null || true
-    wait "$next_pid" 2>/dev/null || true
+    kill "$next_pid" "$api_pid" "$admin_pid" 2>/dev/null || true
+    wait "$next_pid" "$api_pid" "$admin_pid" 2>/dev/null || true
 }
 trap cleanup EXIT
-for attempt in {1..20}; do
-    if curl --fail --silent --max-time 2 http://127.0.0.1:3191/about >/dev/null; then break; fi
-    sleep 1
+for endpoint in 3191/about 3192/health/live/ 3194/; do
+    for attempt in {1..20}; do
+        if curl --fail --silent --max-time 2 "http://127.0.0.1:$endpoint" >/dev/null; then break; fi
+        sleep 1
+    done
+    curl --fail --silent --max-time 2 "http://127.0.0.1:$endpoint" >/dev/null
 done
-curl --fail --silent --max-time 2 http://127.0.0.1:3191/about >/dev/null
 python -u backend/manage.py shell -c 'from publishing.magazine_qualification import run; run()'

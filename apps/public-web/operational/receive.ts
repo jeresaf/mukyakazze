@@ -3,7 +3,7 @@ import { existsSync, readFileSync, lstatSync, writeFileSync } from 'node:fs';
 import { isAbsolute, dirname } from 'node:path';
 import { z } from 'zod';
 import { database } from '../connector/storage.ts';
-import { readState, trustedHead } from '../connector/projection-store.ts';
+import { readState, readWithLease, trustedHead } from '../connector/projection-store.ts';
 import { environmentSchema, magazineEnvironmentSchema } from '../connector/protocol.ts';
 import { equal, mac, readBody, respond } from '../demo/common.ts';
 import { syncClock } from '../demo/sync-clock.ts';
@@ -43,6 +43,7 @@ if ((existing && (existing.stream !== stream || (!('environment' in existing) ||
 const now = syncClock();
 const commandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('status'), environment: schema, nonce: z.uuid() }),
+  z.strictObject({ kind: z.literal('observe'), environment: schema, nonce: z.uuid() }),
   z.strictObject({ kind: z.literal('batch'), environment: schema, nonce: z.uuid(),
     reconcile: z.boolean(), message: z.strictObject({ body: z.string(), mac: z.string() }) }),
 ]);
@@ -65,8 +66,19 @@ const server = createServer(async (req, res) => {
       if (!existsSync(initialized)) writeFileSync(initialized, environment, { flag: 'wx', mode: 0o600 });
     }
     const current = readState(projection);
+    const head = trustedHead(anchor);
+    let observed = {};
+    if (command.kind === 'observe') {
+      let fresh = false;
+      try {
+        fresh = readWithLease(projectionPath, anchorPath, Date.now(), stream, () => true, undefined, environment);
+      } catch {
+        // The current reader would deny access without a matching trusted lease.
+      }
+      observed = { fresh, suspended: Boolean(current.suspended), issuedAt: fresh ? head?.issuedAt ?? null : null };
+    }
     const signed = canonical({ nonce: command.nonce, environment, sequence: current.sequence, digest: current.digest,
-      quarantine: Boolean(current.quarantine), target: trustedHead(anchor)?.sequence ?? 0 });
+      quarantine: Boolean(current.quarantine), target: head?.sequence ?? 0, ...observed });
     return respond(res, 200, { body: signed, signature: mac(key, domain.ack, signed) });
   } catch {
     return respond(res, 503, { error: 'unavailable' });

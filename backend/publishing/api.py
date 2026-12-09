@@ -1,3 +1,4 @@
+from django.core.exceptions import PermissionDenied
 from django.db import OperationalError
 from django.db.models import Q
 from django.http import HttpResponse
@@ -8,7 +9,7 @@ from rest_framework.views import APIView
 from accounts.serializers import StrictSerializer
 from events.models import Occurrence
 from .models import Revision, Stream, Subject
-from .service import PERMISSIONS, command, has, state
+from .service import PERMISSIONS, approved, command, has, independent, state
 from .source import Conflict, record, staged_bytes
 
 PUBLIC_PERMISSIONS = set(PERMISSIONS.values())
@@ -56,17 +57,48 @@ class Publication(Staff):
         if not Occurrence.objects.filter(pk=pk).exists():
             return Response(status=404)
         try:
-            row, _, snapshot, source_digest, _, _ = record(pk)
+            row, verification, snapshot, source_digest, _, _ = record(pk)
             preview = {'snapshot': snapshot, 'source_digest': source_digest, 'image_available': bool(row.poster_id)}
         except Conflict:
             preview = None
         subject = Subject.objects.filter(occurrence_id=pk).first()
         stream = Stream.objects.get(pk=1)
-        revisions = [] if not subject else [{
-            'id': revision.pk, 'number': revision.number, 'state': state(revision),
-            'snapshot': revision.snapshot,
-            'history': list(revision.decisions.values('action', 'reason', 'actor_id', 'created_at')[:100]),
-        } for revision in subject.revisions.order_by('-number')[:50]]
+        selected = request.query_params.get('revision')
+        selected = serializers.UUIDField().run_validation(selected) if selected is not None else None
+        revisions = []
+        if subject:
+            ordered = subject.revisions.order_by('-number')
+            latest = ordered.values_list('pk', flat=True).first()
+            candidates = ordered.filter(pk=selected) if selected else ordered[:50]
+            for revision in candidates:
+                history = revision.decisions.values('action', 'reason', 'actor_id', 'created_at')
+                current = (history.last() or {}).get('action')
+                available = []
+                if subject.active_id == revision.pk:
+                    available.append('withdraw')
+                if preview and preview['source_digest'] == revision.source_digest and latest == revision.pk:
+                    if current == 'prepare' and revision.preparer_id == request.user.pk:
+                        available.append('submit')
+                    if current in ('submit', 'approve'):
+                        try:
+                            independent(request.user, row, verification, revision)
+                        except PermissionDenied:
+                            pass
+                        else:
+                            if current == 'submit':
+                                available.extend(('approve', 'reject'))
+                            elif has(request.user, PERMISSIONS['release']):
+                                approval = approved(stream, revision)
+                                if approval and approval.actor_id != request.user.pk and subject.active_id == revision.predecessor_id:
+                                    available.append('release')
+                revisions.append({
+                    'id': revision.pk, 'number': revision.number, 'state': current,
+                    'snapshot': revision.snapshot, 'source_digest': revision.source_digest, 'review': revision.review,
+                    'history': list(history[:100]),
+                    'actions': [action for action in available if has(request.user, PERMISSIONS[action])],
+                })
+        if selected and not revisions:
+            return Response(status=404)
         return Response({
             'preview': preview, 'revisions': revisions, 'active': subject.active_id if subject else None,
             'actions': [action for action, permission in PERMISSIONS.items() if has(request.user, permission)],

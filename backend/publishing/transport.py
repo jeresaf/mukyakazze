@@ -54,10 +54,10 @@ def export(cursor, profile=EVENTS):
     return watermark, entries
 
 
-def send(key, command, profile=EVENTS):
+def send(key, command, profile=EVENTS, *, timeout=5):
     nonce = str(uuid4())
     body = canonical({**command, 'environment': profile.environment(), 'nonce': nonce})
-    conn = HTTPConnection('127.0.0.1', profile.port, timeout=5)
+    conn = HTTPConnection('127.0.0.1', profile.port, timeout=timeout)
     try:
         conn.request('POST', '/sync', body=body, headers={'X-Publication-Mac': sign(key, profile.domain + ' request', body)})
         response = conn.getresponse()
@@ -73,7 +73,14 @@ def send(key, command, profile=EVENTS):
     if not hmac.compare_digest(sign(key, profile.domain + ' acknowledgement', signed), wrapper['signature']):
         raise Conflict('Invalid operational acknowledgement signature.')
     ack = json.loads(signed)
-    if (set(ack) != {'nonce', 'environment', 'sequence', 'digest', 'quarantine', 'target'}
+    fields = {'nonce', 'environment', 'sequence', 'digest', 'quarantine', 'target'}
+    if command['kind'] == 'observe':
+        fields |= {'fresh', 'suspended', 'issuedAt'}
+        if (type(ack.get('fresh')) is not bool or type(ack.get('suspended')) is not bool
+                or (ack['fresh'] and (type(ack.get('issuedAt')) is not int or not 0 <= ack['issuedAt'] <= MAX_SEQUENCE))
+                or (not ack['fresh'] and ack.get('issuedAt') is not None)):
+            raise Conflict('Invalid operational observation.')
+    if (set(ack) != fields
             or ack['nonce'] != nonce or ack['environment'] != profile.environment()
             or any(type(ack[field]) is not int or not 0 <= ack[field] <= MAX_SEQUENCE for field in ('sequence', 'target'))
             or type(ack['quarantine']) is not bool or ack['digest'] != sequence_digest(ack['sequence'], profile)):

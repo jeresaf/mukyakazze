@@ -4,7 +4,7 @@ import {api,type Page,type Session} from './api';
 export const navigation = [
  {title:'Workspace',items:['Overview','Reports & analytics']},
  {title:'Data collection',items:['Events','Event calendar','Verification','Excel import & export']},
- {title:'Editorial',items:['Weekly issues & picks','Public event publication','Public magazine publication','Magazine publications','Received editions']},
+ {title:'Editorial',items:['Weekly issues & picks','Public publication management','Public event publication','Public magazine publication','Magazine publications','Received editions']},
  {title:'Directories & media',items:['Categories','Locations','Venues','Promoters','Sponsors','Media library']},
  {title:'Administration',items:['Users & roles','Account security','Audit log']},
 ];

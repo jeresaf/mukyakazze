@@ -1,3 +1,4 @@
+from django.core.exceptions import PermissionDenied
 from django.db import OperationalError
 from django.http import HttpResponse
 from rest_framework import serializers
@@ -7,10 +8,10 @@ from rest_framework.views import APIView
 from accounts.serializers import StrictSerializer
 from editorial.models import ArtifactVersion, Issue
 
-from .magazine import PERMISSIONS, command
+from .magazine import PERMISSIONS, authorization, command, independent
 from .magazine_source import verified_cover
-from .models import MagazineRevision, MagazineStream
-from .service import has
+from .models import MagazineRevision, MagazineStream, Stream
+from .service import has, state
 from .source import Conflict
 
 
@@ -61,8 +62,16 @@ class MagazinePublication(MagazineStaff):
             return Response(status=404)
         renders = ArtifactVersion.objects.filter(job__issue_id=pk, job__purpose='PUBLICATION',
                                                   job__state='SUCCEEDED', state='AVAILABLE')
-        revisions = MagazineRevision.objects.filter(subject__issue_id=pk).order_by('-created_at')[:50]
+        selected = request.query_params.get('revision')
+        selected = serializers.UUIDField().run_validation(selected) if selected is not None else None
+        ordered = MagazineRevision.objects.filter(subject__issue_id=pk).select_related(
+            'custody__job__issue', 'custody__job__decision',
+        ).order_by('-created_at')
+        revisions = list(ordered.filter(pk=selected) if selected else ordered[:50])
+        if selected and not revisions:
+            return Response(status=404)
         stream = MagazineStream.objects.get(pk=1)
+        epoch = Stream.objects.values_list('permission_epoch', flat=True).get(pk=1)
         return Response({
             'renders': list(renders.values('id', 'job__issue_version', 'manifest_sha256', 'registered_at')[:40]),
             'actions': [action for action, permission in PERMISSIONS.items() if has(request.user, permission)],
@@ -73,8 +82,30 @@ class MagazinePublication(MagazineStaff):
                 'id': item.pk, 'snapshot': item.snapshot, 'snapshot_digest': item.snapshot_digest,
                 'review': item.review, 'rights_until': item.rights_until, 'binding': item.source_binding,
                 'history': list(item.decisions.values('action', 'actor_id', 'reason', 'created_at')[:100]),
+                'actions': self.actions(item, request.user, stream, epoch),
             } for item in revisions],
         })
+
+    @staticmethod
+    def actions(revision, user, stream, epoch):
+        current = state(revision)
+        if stream.active_id == revision.pk:
+            return ['withdraw'] if has(user, PERMISSIONS['withdraw']) else []
+        if current == 'prepare' and has(user, PERMISSIONS['approve']):
+            try:
+                independent(revision, user)
+                return ['approve', 'reject']
+            except PermissionDenied:
+                return []
+        if (current == 'approve' and has(user, PERMISSIONS['release'])
+                and not stream.suspended and stream.active_id == revision.predecessor_id):
+            try:
+                approval = authorization(revision, epoch)
+                if approval.actor_id != user.pk:
+                    return ['release']
+            except (Conflict, PermissionDenied):
+                pass
+        return []
 
     def post(self, request, pk):
         if not Issue.objects.filter(pk=pk).exists():

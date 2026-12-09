@@ -1,4 +1,5 @@
 """Hosted integration over the genuine artifacts produced by the Phase 06G harness."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import timedelta
 from hashlib import sha256
@@ -17,6 +18,9 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.contrib.sessions.models import Session
+from django.db import close_old_connections, connection
+from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from PIL import Image
 
@@ -93,6 +97,7 @@ def run():
     approval_user = User.objects.get(email='magazine-public-authorizer@example.test')
     contributor = login_existing(editor)
     unaffiliated = login(user('magazine-unaffiliated'))
+    event_staff = login(user('magazine-event-only-staff', service.RELEASE))
     stale = login(user('magazine-revoked-session', magazine.RELEASE))
     Session.objects.filter(session_key=stale.cookies['sessionid'].value).delete()
     collector = login(user('magazine-event-collector', 'events.view_occurrence', 'events.add_occurrence',
@@ -157,8 +162,17 @@ def run():
         assert len(json.loads(public('/api/public/v1/events', 200))['events']) == 1
         assert json.loads(public('/api/public/v1/editions', 200))['editions'] == []
         payload = {'request_id': str(uuid4()), 'reason': 'Explicit release', 'action': 'release', 'revision': first}
-        post(release, path, payload, 200)
-        post(release, path, payload, 200)
+        def retry_release():
+            concurrent = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
+            concurrent.cookies = release.cookies.copy()
+            try:
+                return post(concurrent, path, payload, 200)['id']
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(retry_release) for _ in range(2)]
+            assert [attempt.result(timeout=10) for attempt in attempts] == [first, first]
         assert MagazineOutbox.objects.count() == 1
         assert synchronize(magazine_key, MAGAZINE)
         detail = revision.snapshot['detail']
@@ -178,6 +192,55 @@ def run():
         subprocess.run(['node', 'operational/magazine-browser.mjs'], cwd=ROOT / 'apps/public-web',
                        check=True, timeout=20, env={**os.environ, 'PHASE09C_TEST_SLUG': detail['slug']})
 
+        workspace = ADMIN + 'publication-workspace/'
+        samples = {}
+        for name, path_and_query in {
+            'overview': workspace,
+            'event_queue': workspace + '?stream=events&status=released&q=Invented',
+            'magazine_queue': workspace + '?stream=magazine&status=released',
+        }.items():
+            started = time.monotonic()
+            with CaptureQueriesContext(connection) as queries:
+                response = release.get(path_and_query)
+            assert response.status_code == 200, (name, response.status_code)
+            samples[name] = {'queries': len(queries), 'elapsed_ms': round((time.monotonic() - started) * 1000, 2)}
+            if name == 'overview':
+                assert set(response.json()['streams']) == {'events', 'magazine'}
+                assert all(value['counts']['released'] == 1 and value['synchronization']['pending'] == 0
+                           for value in response.json()['streams'].values())
+            else:
+                assert len(response.json()['rows']) == 1 and not response.json()['has_next']
+        assert release.get(workspace + '?stream=events&page=401').status_code == 400
+        assert set(event_staff.get(workspace).json()['streams']) == {'events'}
+        assert event_staff.get(workspace + '?stream=magazine').status_code == 403
+        assert unaffiliated.get(workspace).status_code == 403
+        for stream in ('events', 'magazine'):
+            status = release.get(workspace + f'{stream}/projection/').json()
+            assert status['projection'] == 'fresh' and status['recovery'] == 'current' and status['verified_at'], status
+        magazine_probe = workspace + f'magazine/{issue}/{first}/public/'
+        event_probe = workspace + f'events/{occurrence}/{event_id}/public/'
+        assert release.get(magazine_probe).json()['status'] == 'available'
+        assert release.get(event_probe).json()['status'] == 'available'
+        subprocess.run(['node', 'operational/publication-workspace-browser.mjs'], cwd=ROOT / 'apps/public-web',
+                       check=True, timeout=30, env={**os.environ,
+                           'PHASE09D_SESSION': release.cookies['sessionid'].value})
+
+        assert synchronize(event_key, EVENTS)
+        assert synchronize(magazine_key, MAGAZINE)
+        rejected = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
+        rejected_row = MagazineRevision.objects.get(pk=rejected)
+        command(authorizer, 'reject', revision=rejected, snapshot_digest=rejected_row.snapshot_digest)
+        command(release, 'release', 409, revision=rejected)
+        assert len(release.get(workspace + '?stream=magazine&status=rejected').json()['rows']) == 1
+
+        replacement_event = prepare(preparer, occurrence, with_image=False)['id']
+        event_command(preparer, occurrence, 'submit', revision=replacement_event)
+        event_command(authorizer, occurrence, 'approve', revision=replacement_event)
+        event_command(release, occurrence, 'release', revision=replacement_event)
+        assert synchronize(event_key, EVENTS)
+        assert len(release.get(workspace + '?stream=events&status=superseded').json()['rows']) == 1
+        assert release.get(workspace + f'events/{occurrence}/{replacement_event}/public/').json()['status'] == 'available'
+
         for variable, other in (('PUBLIC_WEB_OPER_ANCHOR', (api, 200)), (
             'PUBLIC_WEB_OPER_MAGAZINE_ANCHOR', ('/api/public/v1/events', 200),
         )):
@@ -190,12 +253,18 @@ def run():
             finally:
                 held.rename(anchor)
 
+        event_command(release, occurrence, 'withdraw', revision=replacement_event)
+        assert synchronize(event_key, EVENTS)
+        assert release.get(workspace + f'events/{occurrence}/{replacement_event}/public/').json()['status'] == 'withdrawal_confirmed'
+        public(api, 200)
+
         second = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
         successor = MagazineRevision.objects.get(pk=second)
         command(authorizer, 'approve', revision=second, snapshot_digest=successor.snapshot_digest)
         command(release, 'release', revision=second)
         assert synchronize(magazine_key, MAGAZINE)
         public(old_asset, 404)
+        assert release.get(magazine_probe).json()['status'] == 'withdrawal_confirmed'
         new_asset = asset(successor.snapshot['detail'])
         public(new_asset, 200)
 
@@ -252,6 +321,7 @@ def run():
         'source_custody_manifest_sha256': revision.source_binding['manifest'],
         'source_private_artifacts': current['downloads'], 'public_snapshot_sha256': revision.snapshot_digest,
         'public_cover_sha256': detail['cover']['sha256'], 'withdrawal_ms': withdrawal_ms,
+        'administrative_workspace_samples': samples,
     }, indent=2) + '\n')
 
 

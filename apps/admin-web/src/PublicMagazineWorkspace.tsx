@@ -1,5 +1,7 @@
+import { PublicRevisionCheck } from './PublicRevisionCheck';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from './api';
+import { useConfirmation } from './WorkspaceControls';
 
 const reviewFields = {
   rights: 'Media rights reference',
@@ -20,6 +22,8 @@ type Revision = {
     reading: { sections: { heading: string; blocks: { kind: 'paragraph'; text: string }[] }[] };
   };
   history: History[];
+  actions: string[];
+  binding: { attempt: string; issueVersion: number; decision: string; manifest: string };
 };
 type Detail = {
   actions: string[];
@@ -30,9 +34,11 @@ type Detail = {
   revisions: Revision[];
 };
 
-export function PublicMagazineWorkspace() {
+export function PublicMagazineWorkspace({ sourceId, revisionId, onChange }: { sourceId?: string; revisionId?: string; onChange?: () => void } = {}) {
+  const confirm = useConfirmation();
   const [issues, setIssues] = useState<Issue[]>([]);
-  const [selected, select] = useState('');
+  const [selection, select] = useState('');
+  const selected = sourceId ?? selection;
   const [detail, setDetail] = useState<Detail>();
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -41,21 +47,22 @@ export function PublicMagazineWorkspace() {
   const route = `issues/${selected}/public-magazine/`;
 
   useEffect(() => {
+    if (sourceId) return;
     const controller = new AbortController();
     api<{ issues: Issue[] }>('public-magazine/', 'GET', undefined, controller.signal)
       .then(data => setIssues(data.issues))
       .catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
-  }, []);
+  }, [sourceId]);
 
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    api<Detail>(route, 'GET', undefined, controller.signal)
+    api<Detail>(route + (revisionId ? '?revision=' + revisionId : ''), 'GET', undefined, controller.signal)
       .then(data => { if (!controller.signal.aborted) setDetail(data); })
       .catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
-  }, [route, selected, refresh]);
+  }, [route, selected, refresh, revisionId]);
 
   async function submit(event: FormEvent<HTMLFormElement>, revision?: Revision) {
     event.preventDefault();
@@ -73,6 +80,12 @@ export function PublicMagazineWorkspace() {
       fields.revision = revision.id;
       if (action === 'approve' || action === 'reject') fields.snapshot_digest = revision.snapshot_digest;
     }
+    if (action !== 'prepare' && !await confirm({
+      title: `Confirm ${action}?`,
+      description: 'This records a decision for public magazine delivery.',
+      action: 'Confirm decision',
+      dangerous: action === 'withdraw' || action === 'suspend',
+    })) return;
     setBusy(true);
     setError('');
     setStatus('');
@@ -80,6 +93,7 @@ export function PublicMagazineWorkspace() {
       await api(route, 'POST', fields);
       setStatus('Decision recorded. Check the public synchronization sequence.');
       setRefresh(value => value + 1);
+      onChange?.();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -91,12 +105,12 @@ export function PublicMagazineWorkspace() {
   return <section className="panel space-y-4">
     <h1>Public magazine publication</h1>
     <p>Complete fresh verification in Account security before recording a decision.</p>
-    <label>Weekly issue <select value={selected} disabled={busy} onChange={event => {
+    {!sourceId && <label>Weekly issue <select value={selected} disabled={busy} onChange={event => {
       select(event.target.value); setDetail(undefined); setError(''); setStatus('');
     }}>
       <option value="">Select a weekly issue</option>
       {issues.map(issue => <option key={issue.id} value={issue.id}>Edition {issue.number} · {issue.week_start}</option>)}
-    </select></label>
+    </select></label>}
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
     {detail && <>
@@ -125,9 +139,7 @@ export function PublicMagazineWorkspace() {
         </button>
       </form>}
       {detail.revisions.map(revision => {
-        const prior = revision.history.at(-1)?.action;
-        const actions = (prior === 'prepare' ? ['approve', 'reject'] : prior === 'approve' ? ['release'] :
-          detail.active === revision.id ? ['withdraw'] : []).filter(action => detail.actions.includes(action));
+        const { actions } = revision;
         const { detail: copy, reading } = revision.snapshot;
         return <article className="panel space-y-2" key={revision.id}>
           <h2>{copy.title}</h2>
@@ -138,12 +150,16 @@ export function PublicMagazineWorkspace() {
             {section.blocks.map((block, position) => <p key={position}>{block.text}</p>)}
           </section>)}
           <dl>
+            <dt>Editorial revision and decision</dt><dd>{revision.binding.issueVersion} · {revision.binding.decision}</dd>
+            <dt>Custody attempt</dt><dd>{revision.binding.attempt}</dd>
+            <dt>Custody manifest</dt><dd><code>{revision.binding.manifest}</code></dd>
             <dt>Cover bytes</dt><dd>{copy.cover.bytes} · <code>{copy.cover.sha256}</code></dd>
             <dt>Reviewed edition digest</dt><dd><code>{revision.snapshot_digest}</code></dd>
             <dt>Rights expiry</dt><dd>{revision.rights_until}</dd>
             {Object.entries(revision.review).map(([key, value]) =>
               <div key={key}><dt>{reviewFields[key as keyof typeof reviewFields]}</dt><dd>{value}</dd></div>)}
           </dl>
+          <PublicRevisionCheck stream="magazine" source={selected} revision={revision.id}/>
           <h3>Decision history</h3>
           <ol>{revision.history.map(entry => <li key={entry.created_at}>
             {entry.action} · {entry.reason} · {entry.created_at}
