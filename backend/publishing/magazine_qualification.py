@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Event as ThreadEvent
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -29,8 +30,12 @@ from PIL import Image, PngImagePlugin
 from psycopg import sql
 
 from accounts.models import User
-from editorial.models import IssueEvent
+from editorial.custody import verify_version
+from editorial.models import IssueEvent, RenderJob
+from editorial.render_storage import PosixCustody
+from editorial.render_worker import process_next, worker_root
 from events.models import Event, Occurrence, Price
+from isolated_renderer import render_container
 from performance_diagnostics import system_counters
 from performance_qualification import summarize
 from . import magazine, service
@@ -380,6 +385,90 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
     return {'lanes': measurements, 'runner_before': before, 'runner_after': system_counters()}
 
 
+def exercise_weekly_writes(collector, verifier, editor, original):
+    days_since_thursday = (original.editorial_date.weekday() - 3) % 7
+    week = original.editorial_date + timedelta(days=14 - days_since_thursday)
+    issue = post(editor, 'issues/', {'number': 609, 'week_start': week.isoformat()}, 201)
+    measurements = {'event_intake': [], 'editorial_updates': []}
+    counts = {'event_intake': [], 'editorial_updates': []}
+    for index in range(4):
+        started = time.monotonic()
+        with CaptureQueriesContext(connection) as queries:
+            record = post(collector, 'events/', {
+                'title': f'Concurrent invented occurrence {index}',
+                'category_id': str(original.event.category_id), 'venue_id': str(original.venue_id),
+                'starts_at': original.starts_at.isoformat(), 'editorial_date': original.editorial_date.isoformat(),
+                'source': CANARY, 'price_type': 'UNKNOWN', 'amount_ugx': None,
+            }, 201)
+            assert verify_occurrence(collector, verifier, record)['status'] == 'VERIFIED'
+        counts['event_intake'].append(len(queries))
+        measurements['event_intake'].append((200, (time.monotonic() - started) * 1000))
+
+        started = time.monotonic()
+        with CaptureQueriesContext(connection) as queries:
+            issue = post(editor, f"issues/{issue['id']}/", {
+                'expected_version': issue['version'], 'picks_intro': f'Invented draft notes {index}',
+            }, 200, method='patch')
+        counts['editorial_updates'].append(len(queries))
+        measurements['editorial_updates'].append((200, (time.monotonic() - started) * 1000))
+    return {name: {'latency': summarize(samples), 'sql_queries_max': max(counts[name])}
+            for name, samples in measurements.items()}
+
+
+def qualify_renderer_overlap(editor, source_job, workload):
+    path = f'issues/{source_job.issue_id}/publications/renders/'
+    requested = post(editor, path, {
+        'request_id': str(uuid4()), 'expected_version': source_job.issue_version,
+        'fingerprint': source_job.fingerprint, 'decision_id': str(source_job.decision_id),
+    }, 202)
+    queued = RenderJob.objects.get(pk=requested['id'])
+    assert queued.state == RenderJob.State.QUEUED and queued.snapshot_sha256 == source_job.snapshot_sha256
+    queue_depth = RenderJob.objects.filter(state=RenderJob.State.QUEUED).count()
+    launched = ThreadEvent()
+    render_window = {}
+
+    def launch(name, source, destination, digest, image, container_changed, before_start, **options):
+        def observed_start():
+            before_start()
+            render_window['start'] = timezone.now()
+            launched.set()
+
+        try:
+            return render_container(name, source, destination, digest, image, container_changed,
+                                    observed_start, **options)
+        finally:
+            render_window['end'] = timezone.now()
+
+    def render():
+        try:
+            return process_next(worker_root(os.environ['MUK_RENDER_SCRATCH']), 'phase09e-overlap',
+                                os.environ['MUK_06G_IMAGE'], launch=launch)
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(render)
+        deadline = time.monotonic() + 20
+        while not launched.wait(.05):
+            assert not future.done() and time.monotonic() < deadline, 'The isolated renderer did not start'
+        workload_start = timezone.now()
+        samples = workload()
+        workload_end = timezone.now()
+        assert future.result(timeout=100) == queued.pk
+    queued.refresh_from_db()
+    assert queued.state == RenderJob.State.SUCCEEDED and queued.image_id == source_job.image_id
+    overlap = min(workload_end, render_window['end']) - max(workload_start, render_window['start'])
+    assert overlap.total_seconds() > 0, 'No workload overlapped the genuine render'
+    verify_version(PosixCustody(), queued.custody)
+    samples['renderer'] = {
+        'queue_depth_before_claim': queue_depth, 'page_count': queued.page_count,
+        'queue_ms': round((queued.started_at - queued.created_at).total_seconds() * 1_000, 2),
+        'render_ms': round((queued.finished_at - queued.started_at).total_seconds() * 1_000, 2),
+        'workload_overlap_ms': round(overlap.total_seconds() * 1_000, 2),
+    }
+    return samples
+
+
 def run():
     db = settings.DATABASES['default']
     assert os.environ.get('GITHUB_ACTIONS') == 'true' and settings.PUBLIC_MAGAZINE and settings.EVENT_PUBLICATION
@@ -390,6 +479,16 @@ def run():
     root = Path(os.environ['MUK_06G_FIXTURES'])
     fixture = json.loads((root / 'browser.json').read_text())
     issue, prior, current = fixture['issue'], *fixture['editions']
+    report = {'commit': os.environ['GITHUB_SHA'], 'renderer': os.environ['MUK_06G_IMAGE'], 'complete': False}
+    report_path = root / 'operational-magazine.json'
+
+    def checkpoint(stage, **results):
+        report.update(stage=stage, **results)
+        report_path.write_text(json.dumps(report, indent=2) + '\n')
+
+    checkpoint('private_render_evidence_verified_in_preceding_stage',
+               source_custody=current['custody'], source_snapshot_sha256=current['snapshot'],
+               source_private_artifacts=current['downloads'])
     preparer, authorizer, release, emergency = map(login, (
         user('magazine-public-preparer', magazine.PREPARE, magazine.AUTHORIZE, service.PREPARE),
         user('magazine-public-authorizer', magazine.AUTHORIZE, magazine.RELEASE, service.AUTHORIZE),
@@ -410,6 +509,7 @@ def run():
     verifier = login(user('magazine-event-verifier', 'events.view_occurrence', 'events.review_occurrence'))
     original = IssueEvent.objects.filter(issue_id=issue).order_by('rank', 'pk').first().occurrence
     occurrence, weekly_samples = qualify_weekly_event(collector, verifier, preparer, original)
+    checkpoint('weekly_event_and_workbook_reconciled', weekly_event_samples=weekly_samples)
     path = f'issues/{issue}/public-magazine/'
     busy_commands = {}
 
@@ -559,9 +659,24 @@ def run():
 
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
-        read_samples = qualify_concurrent_reads(collector, release, original.editorial_date.isoformat(),
-                                               api, old_asset, detail['cover']['sha256'],
-                                               current['downloads']['magazine.pdf'])
+        def workload():
+            def writes():
+                try:
+                    return exercise_weekly_writes(collector, verifier, contributor, original)
+                finally:
+                    connection.close()
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(writes)
+                result = qualify_concurrent_reads(collector, release, original.editorial_date.isoformat(),
+                                                  api, old_asset, detail['cover']['sha256'],
+                                                  current['downloads']['magazine.pdf'])
+                result['lanes'].update(future.result(timeout=20))
+            return result
+
+        mixed_samples = qualify_renderer_overlap(contributor, revision.custody.job, workload)
+        checkpoint('overlapping_workload_verified', concurrent_workload_samples=mixed_samples,
+                   administrative_workspace_samples=samples)
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
         work = Path(processes.enter_context(TemporaryDirectory(prefix='source-restore-', dir=root.parent)))
@@ -653,6 +768,8 @@ def run():
             assert synchronize(key, profile)
         assert json.loads(public(events_api, 200))['events'] == []
         public(api, 404)
+        checkpoint('older_source_rejected_and_leases_reconciled',
+                   event_withdrawal_ms=event_withdrawal_ms, withdrawal_ms=withdrawal_ms)
 
     shutil.copyfile(event_backup, event_snapshot)
     shutil.copyfile(backup, snapshot)
@@ -688,22 +805,38 @@ def run():
         approval_user.user_permissions.add(permission)
         assert synchronize(magazine_key, MAGAZINE)
         public(api, 404)
-    (root / 'operational-magazine.json').write_text(json.dumps({
-        'commit': os.environ['GITHUB_SHA'], 'renderer': os.environ['MUK_06G_IMAGE'],
-        'source_custody': current['custody'], 'source_snapshot_sha256': current['snapshot'],
-        'source_custody_manifest_sha256': revision.source_binding['manifest'],
-        'source_private_artifacts': current['downloads'], 'public_snapshot_sha256': revision.snapshot_digest,
-        'public_cover_sha256': detail['cover']['sha256'], 'withdrawal_ms': withdrawal_ms,
-        'event_withdrawal_ms': event_withdrawal_ms,
-        'administrative_workspace_samples': samples,
-        'weekly_event_samples': weekly_samples,
-        'lost_acknowledgement_recovery': {'events': event_recovery, 'magazine': magazine_recovery},
-        'concurrent_read_samples': read_samples,
-        'both_stream_recovery_faults': ['duplicate_batch', 'conflicting_replay', 'future_or_expired_watermark',
-                                        'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
-                                        'older_projection_with_later_anchor'],
-        'magazine_busy_command_retries': busy_commands,
-    }, indent=2) + '\n')
+
+        params = {'stream': 'magazine', 'q': 'nuit du'}
+        queue = release.get(workspace, params).json()
+        assert {row['source_id'] for row in queue['rows']} == {issue}
+        history = {rejected}
+        for index in range(25):
+            identifier = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
+            new_revision = MagazineRevision.objects.get(pk=identifier)
+            if index == 0:
+                assert release.get(workspace, params).json()['rows'] == []
+            command(authorizer, 'reject', revision=identifier, snapshot_digest=new_revision.snapshot_digest)
+            history.add(identifier)
+        for page, expected_count in ((1, 25), (2, 1)):
+            with CaptureQueriesContext(connection) as queries:
+                response = release.get(workspace, {**params, 'status': 'rejected', 'page': page})
+            assert response.status_code == 200 and len(queries) <= 5
+            page_data = response.json()
+            assert len(page_data['rows']) == expected_count and page_data['has_next'] == (page == 1)
+            assert all(row['source_id'] == issue and row['last_action'] == 'reject' for row in page_data['rows'])
+            for row in page_data['rows']:
+                history.remove(row['id'])
+        assert not history
+        assert release.get(workspace).json()['streams']['magazine']['counts']['rejected'] == 26
+    checkpoint(
+        'complete', complete=True, source_custody_manifest_sha256=revision.source_binding['manifest'],
+        public_snapshot_sha256=revision.snapshot_digest, public_cover_sha256=detail['cover']['sha256'],
+        lost_acknowledgement_recovery={'events': event_recovery, 'magazine': magazine_recovery},
+        both_stream_recovery_faults=['duplicate_batch', 'conflicting_replay', 'future_or_expired_watermark',
+                                     'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
+                                     'older_projection_with_later_anchor'],
+        magazine_busy_command_retries=busy_commands, magazine_history_rows_checked=26,
+    )
 
 
 def login_existing(actor):
