@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -18,12 +19,14 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.contrib.sessions.models import Session
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import load_workbook
-from PIL import Image
+from PIL import Image, PngImagePlugin
+from psycopg import sql
 
 from accounts.models import User
 from editorial.models import IssueEvent
@@ -37,6 +40,7 @@ from .models import MagazineOutbox, MagazineRevision
 from .qualification import ADMIN, KAMPALA, PUBLIC, ROOT, login, post, prepare, user
 from .qualification import command as event_command
 from .qualification import stop_receiver
+from .source import Conflict
 from .transport import EVENTS, export, send, synchronize
 from .wire import canonical, key_bytes, sign
 
@@ -136,9 +140,20 @@ def qualify_weekly_event(collector, verifier, preparer, original):
     day = original.editorial_date
     starts = datetime.combine(day, clock_time(23, 30), KAMPALA)
     ends = starts + timedelta(hours=2)
+    poster_input = BytesIO()
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text('fixture-note', CANARY)
+    Image.new('RGB', (40, 60), '#236860').save(poster_input, 'PNG', pnginfo=metadata)
+    form = {'name': 'Invented performance poster', 'kind': 'poster', 'alt_text': 'Blue stage illustration'}
+    upload = collector.post(ADMIN + 'media/', {
+        **form, 'file': SimpleUploadedFile('poster.png', poster_input.getvalue(), content_type='image/png'),
+    }, HTTP_X_CSRFTOKEN=collector.cookies['csrftoken'].value)
+    assert upload.status_code == 201, upload.status_code
+    poster = upload.json()
     event = post(collector, 'events/', {
         'title': 'Invented independent performance', 'description': 'A reviewed fictional performance.',
         'category_id': str(original.event.category_id), 'venue_id': str(original.venue_id),
+        'poster_id': poster['id'],
         'starts_at': starts.isoformat(), 'ends_at': ends.isoformat(), 'editorial_date': day.isoformat(),
         'source': CANARY, 'notes': CANARY, 'price_type': 'PAID', 'amount_ugx': 20_000,
     }, 201)
@@ -208,10 +223,7 @@ def qualify_lost_acknowledgement(key, profile):
     cursor = send(key, {'kind': 'status'}, profile)
     watermark, entries = export(cursor, profile)
     assert entries and watermark['sequence'] == entries[-1]['sequence'] > source.acknowledged
-    body = canonical({'watermark': watermark, 'entries': entries})
-    ack = send(key, {'kind': 'batch', 'reconcile': True, 'message': {
-        'body': body.decode(), 'mac': sign(key, profile.domain + ' batch', body),
-    }}, profile)
+    ack = checked_batch(key, profile, watermark, entries)
     # Stop before writing the source checkpoint, as if the response was lost.
     assert ack['sequence'] == watermark['sequence'] and not ack['quarantine']
     source.refresh_from_db()
@@ -222,6 +234,89 @@ def qualify_lost_acknowledgement(key, profile):
     assert source.acknowledged == ack['sequence'] == source.sequence
     assert source.acknowledged_digest == ack['digest'] == source.digest
     return {'sequence': source.sequence, 'recovery_ms': round((time.monotonic() - started) * 1000, 2)}
+
+
+def checked_batch(key, profile, watermark, entries, *, reject=False):
+    body = canonical({'watermark': watermark, 'entries': entries})
+    try:
+        result = send(key, {'kind': 'batch', 'reconcile': True, 'message': {
+            'body': body.decode(), 'mac': sign(key, profile.domain + ' batch', body),
+        }}, profile)
+    except Conflict:
+        if reject:
+            return
+        raise
+    assert not reject, 'Receiver accepted invalid publication evidence'
+    return result
+
+
+def qualify_batch_faults(key, profile, url, other_url):
+    cursor = send(key, {'kind': 'status'}, profile)
+    watermark, _ = export(cursor, profile)
+    latest = profile.outbox_model.objects.get(sequence=cursor['sequence']).entry
+    ack = checked_batch(key, profile, watermark, [latest])
+    assert ack['sequence'] == cursor['sequence'] and not ack['quarantine']
+    issued = watermark['issuedAt']
+    for issued_at in (issued - 31_000, issued + 60_000):
+        checked_batch(key, profile, {**watermark, 'issuedAt': issued_at}, [], reject=True)
+        assert send(key, {'kind': 'observe'}, profile)['issuedAt'] == issued
+    alternate = ('0' if latest['previous'][0] != '0' else '1') + latest['previous'][1:]
+    checked_batch(key, profile, watermark, [{**latest, 'previous': alternate}], reject=True)
+    assert send(key, {'kind': 'status'}, profile)['quarantine']
+    public(url, 503)
+    public(other_url, 200)
+    assert synchronize(key, profile)
+    public(url, 200)
+
+
+def qualify_withdrawal_gap(key, profile, url, unaffected_url):
+    cursor = send(key, {'kind': 'status'}, profile)
+    watermark, entries = export(cursor, profile)
+    assert entries and watermark['sequence'] > cursor['sequence']
+    checked_batch(key, profile, watermark, [], reject=True)
+    applied = send(key, {'kind': 'status'}, profile)
+    assert applied['sequence'] == cursor['sequence'] and applied['target'] == watermark['sequence']
+    assert applied['quarantine']
+    public(url, 503)
+    public(unaffected_url, 200)
+    assert synchronize(key, profile)
+
+
+def source_database_tools():
+    cfg = connection.settings_dict
+    assert cfg['NAME'] == 'phase09c_ci'
+    return {**os.environ, 'PGDATABASE': cfg['NAME'], 'PGUSER': cfg['USER'],
+            'PGPASSWORD': cfg['PASSWORD'], 'PGHOST': cfg['HOST'], 'PGPORT': str(cfg['PORT'])}
+
+
+def qualify_older_source(dump, profiles):
+    cfg = connection.settings_dict
+    source = cfg['NAME']
+    env = source_database_tools()
+    destination = 'phase09e_restored_' + uuid4().hex
+    cursors = [(profile, send(key, {'kind': 'status'}, profile)) for key, profile in profiles]
+    with connection.cursor() as cursor:
+        cursor.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(destination)))
+    try:
+        with dump.open('rb') as data:
+            subprocess.run(['pg_restore', '--exit-on-error', '--no-owner', '--dbname', destination],
+                           stdin=data, env=env, capture_output=True, check=True, timeout=45)
+        connection.close()
+        cfg['NAME'] = destination
+        for profile, receiver in cursors:
+            older = profile.stream_model.objects.get(pk=1)
+            assert older.sequence < receiver['target']
+            try:
+                export(receiver, profile)
+            except Conflict as error:
+                assert str(error) == 'Source does not cover trusted operational history.'
+            else:
+                raise AssertionError('An older source vouched for later trusted history')
+    finally:
+        connection.close()
+        cfg['NAME'] = source
+        with connection.cursor() as cursor:
+            cursor.execute(sql.SQL('DROP DATABASE {}').format(sql.Identifier(destination)))
 
 
 def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, cover_digest, private_digest):
@@ -287,7 +382,7 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
 
 def run():
     db = settings.DATABASES['default']
-    assert settings.PUBLIC_MAGAZINE and settings.EVENT_PUBLICATION
+    assert os.environ.get('GITHUB_ACTIONS') == 'true' and settings.PUBLIC_MAGAZINE and settings.EVENT_PUBLICATION
     assert (db['NAME'], db['USER'], db['HOST'], str(db['PORT'])) == (
         'phase09c_ci', 'phase09c_ci', '127.0.0.1', '5547',
     )
@@ -311,7 +406,7 @@ def run():
     stale = login(user('magazine-revoked-session', magazine.RELEASE))
     Session.objects.filter(session_key=stale.cookies['sessionid'].value).delete()
     collector = login(user('magazine-event-collector', 'events.view_occurrence', 'events.add_occurrence',
-                           'events.change_occurrence', 'events.manage_all_occurrences'))
+                           'events.change_occurrence', 'events.manage_all_occurrences', 'catalog.add_mediaasset'))
     verifier = login(user('magazine-event-verifier', 'events.view_occurrence', 'events.review_occurrence'))
     original = IssueEvent.objects.filter(issue_id=issue).order_by('rank', 'pk').first().occurrence
     occurrence, weekly_samples = qualify_weekly_event(collector, verifier, preparer, original)
@@ -349,7 +444,7 @@ def run():
     assert release.get(workspace).json()['streams']['events']['counts']['preparation'] == (
         previous_count + scaled_queue['eligible_rows']
     )
-    event_id = prepare(preparer, occurrence, with_image=False)['id']
+    event_id = prepare(preparer, occurrence)['id']
     event_command(preparer, occurrence, 'submit', revision=event_id)
     event_command(authorizer, occurrence, 'approve', revision=event_id)
     event_command(release, occurrence, 'release', revision=event_id)
@@ -364,11 +459,21 @@ def run():
     assert event_staff.get(workspace + 'magazine/projection/').status_code == 403
 
     with ExitStack() as processes:
-        for profile, key in ((EVENTS, event_key), (MAGAZINE, magazine_key)):
+        profiles = ((event_key, EVENTS), (magazine_key, MAGAZINE))
+        for key, profile in profiles:
             processes.callback(stop_receiver, start(profile, key, boot=True))
         event_recovery = qualify_lost_acknowledgement(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
-        assert len(json.loads(public('/api/public/v1/events', 200))['events']) == 1
+        event, = json.loads(public('/api/public/v1/events', 200))['events']
+        public_event = json.loads(public('/api/public/v1/events/' + event['slug'], 200))['event']
+        assert public_event['price'] == {'kind': 'from', 'amount': 20_000}
+        poster_path = public_event['asset']['src']
+        poster_bytes = public(poster_path, 200)
+        assert poster_path.endswith(sha256(poster_bytes).hexdigest())
+        with Image.open(BytesIO(poster_bytes)) as poster:
+            assert poster.size == (40, 60) and not poster.info
+        html = public('/events/' + event['slug'], 200)
+        assert b'Invented independent performance' in html and occurrence.encode() not in html
         assert json.loads(public('/api/public/v1/editions', 200))['editions'] == []
         payload = {'request_id': str(uuid4()), 'reason': 'Explicit release', 'action': 'release', 'revision': first}
         def retry_release():
@@ -386,6 +491,10 @@ def run():
         magazine_recovery = qualify_lost_acknowledgement(magazine_key, MAGAZINE)
         detail = revision.snapshot['detail']
         api = '/api/public/v1/editions/' + detail['slug']
+        events_api = '/api/public/v1/events'
+        assert synchronize(event_key, EVENTS)
+        qualify_batch_faults(event_key, EVENTS, events_api, api)
+        qualify_batch_faults(magazine_key, MAGAZINE, api, events_api)
 
         def asset(item):
             return f"/api/public/v1/edition-assets/{item['id']}/{item['revision']}/{item['cover']['id']}"
@@ -399,7 +508,8 @@ def run():
         assert json.loads(public(api, 200))['edition'] == detail
         assert json.loads(public('/api/public/v1/editions', 200))['editions'][0]['revision'] == first
         subprocess.run(['node', 'operational/magazine-browser.mjs'], cwd=ROOT / 'apps/public-web',
-                       check=True, timeout=20, env={**os.environ, 'PHASE09C_TEST_SLUG': detail['slug']})
+                       check=True, timeout=30, env={**os.environ, 'PHASE09C_TEST_SLUG': detail['slug'],
+                                                    'PHASE09E_EVENT_SLUG': event['slug']})
 
         samples = {'scaled_event_preparation': scaled_queue}
         for name, path_and_query in {
@@ -422,6 +532,8 @@ def run():
         assert release.get(workspace + '?stream=events&page=401').status_code == 400
         assert set(event_staff.get(workspace).json()['streams']) == {'events'}
         assert event_staff.get(workspace + '?stream=magazine').status_code == 403
+        assert set(emergency.get(workspace).json()['streams']) == {'magazine'}
+        assert emergency.get(workspace + '?stream=events').status_code == 403
         assert unaffiliated.get(workspace).status_code == 403
         for stream in ('events', 'magazine'):
             status = release.get(workspace + f'{stream}/projection/').json()
@@ -441,6 +553,13 @@ def run():
                                                current['downloads']['magazine.pdf'])
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
+        work = Path(processes.enter_context(TemporaryDirectory(prefix='source-restore-', dir=root.parent)))
+        dump = work / 'before-withdrawal.dump'
+        with dump.open('wb') as target:
+            subprocess.run(['pg_dump', '--format=custom', '--no-owner'], env=source_database_tools(),
+                           stdout=target, stderr=subprocess.PIPE, check=True, timeout=45)
+        assert synchronize(event_key, EVENTS)
+        assert synchronize(magazine_key, MAGAZINE)
         rejected = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
         rejected_row = MagazineRevision.objects.get(pk=rejected)
         command(authorizer, 'reject', revision=rejected, snapshot_digest=rejected_row.snapshot_digest)
@@ -453,6 +572,7 @@ def run():
         event_command(authorizer, occurrence, 'approve', revision=replacement_event)
         event_command(release, occurrence, 'release', revision=replacement_event)
         assert synchronize(event_key, EVENTS)
+        public(poster_path, 404)
         assert len(release.get(workspace + '?stream=events&status=superseded').json()['rows']) == 1
         assert release.get(workspace + f'events/{occurrence}/{replacement_event}/public/').json()['status'] == 'available'
 
@@ -468,9 +588,13 @@ def run():
             finally:
                 held.rename(anchor)
 
+        event_snapshot = Path(os.environ['PUBLIC_WEB_OPER_PROJECTION'])
+        event_backup = root / 'events-before-withdrawal.sqlite'
+        with closing(sqlite3.connect(event_snapshot)) as source, closing(sqlite3.connect(event_backup)) as target:
+            source.backup(target)
         event_withdrawal_start = time.monotonic()
         event_command(release, occurrence, 'withdraw', revision=replacement_event)
-        assert synchronize(event_key, EVENTS)
+        qualify_withdrawal_gap(event_key, EVENTS, events_api, api)
         assert release.get(workspace + f'events/{occurrence}/{replacement_event}/public/').json()['status'] == 'withdrawal_confirmed'
         event_withdrawal_ms = round((time.monotonic() - event_withdrawal_start) * 1000)
         assert event_withdrawal_ms < 60_000
@@ -497,18 +621,39 @@ def run():
         assert synchronize(magazine_key, MAGAZINE)
         public(new_asset, 200)
         start_time = time.monotonic()
+        assert synchronize(event_key, EVENTS)
         command(release, 'withdraw', revision=second)
-        assert synchronize(magazine_key, MAGAZINE)
+        qualify_withdrawal_gap(magazine_key, MAGAZINE, api, events_api)
         public(new_asset, 404)
         public(api, 404)
         withdrawal_ms = round((time.monotonic() - start_time) * 1000)
         assert withdrawal_ms < 60_000
-
-    shutil.copyfile(backup, snapshot)
-    public(api, 503)
-    receiver = start(MAGAZINE, magazine_key)
-    try:
+        qualify_older_source(dump, profiles)
+        assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
+        # Hold both streams without a new watermark until their real leases expire.
+        expiry_deadline = time.monotonic() + 35
+        while any(send(key, {'kind': 'observe'}, profile)['fresh'] for key, profile in profiles):
+            assert time.monotonic() < expiry_deadline, 'A receiver extended a lease without new evidence'
+            time.sleep(.25)
+        public(events_api, 503)
+        public(api, 503)
+        for key, profile in profiles:
+            assert synchronize(key, profile)
+        assert json.loads(public(events_api, 200))['events'] == []
+        public(api, 404)
+
+    shutil.copyfile(event_backup, event_snapshot)
+    shutil.copyfile(backup, snapshot)
+    public(events_api, 503)
+    public(api, 503)
+    with ExitStack() as processes:
+        for key, profile in profiles:
+            processes.callback(stop_receiver, start(profile, key))
+        assert synchronize(event_key, EVENTS)
+        assert synchronize(magazine_key, MAGAZINE)
+        assert json.loads(public(events_api, 200))['events'] == []
+        public(api, 404)
         public(new_asset, 404)
         third = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
         candidate = MagazineRevision.objects.get(pk=third)
@@ -521,6 +666,7 @@ def run():
         public(corrupted, 404)
         assert synchronize(magazine_key, MAGAZINE)
         public(api, 404)
+        assert json.loads(public(events_api, 200))['events'] == []
         fourth = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
         candidate = MagazineRevision.objects.get(pk=fourth)
         command(authorizer, 'approve', revision=fourth, snapshot_digest=candidate.snapshot_digest)
@@ -531,8 +677,6 @@ def run():
         approval_user.user_permissions.add(permission)
         assert synchronize(magazine_key, MAGAZINE)
         public(api, 404)
-    finally:
-        stop_receiver(receiver)
     (root / 'operational-magazine.json').write_text(json.dumps({
         'commit': os.environ['GITHUB_SHA'], 'renderer': os.environ['MUK_06G_IMAGE'],
         'source_custody': current['custody'], 'source_snapshot_sha256': current['snapshot'],
@@ -544,6 +688,9 @@ def run():
         'weekly_event_samples': weekly_samples,
         'lost_acknowledgement_recovery': {'events': event_recovery, 'magazine': magazine_recovery},
         'concurrent_read_samples': read_samples,
+        'both_stream_recovery_faults': ['duplicate_batch', 'conflicting_replay', 'future_or_expired_watermark',
+                                        'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
+                                        'older_projection_with_later_anchor'],
     }, indent=2) + '\n')
 
 

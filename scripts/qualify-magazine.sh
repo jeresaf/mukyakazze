@@ -99,10 +99,6 @@ python backend/qualification_magazine.py verify "$MUK_06G_FIXTURES"
 kill "$dispatcher"
 wait "$dispatcher" || true
 dispatcher=''
-if [[ ${MUK_QUALIFY_OPERATIONAL_MAGAZINE:-0} == 1 ]]; then
-    bash scripts/qualify-operational-magazine.sh "$root"
-    exit
-fi
 export MUK_06G_PG_CONTAINER=$("${compose[@]}" ps -q db)
 mkdir "$root/bin"
 for tool in pg_dump pg_restore; do
@@ -110,5 +106,9 @@ for tool in pg_dump pg_restore; do
     chmod 700 "$root/bin/$tool"
 done
 export PATH="$root/bin:$PATH"
+if [[ ${MUK_QUALIFY_OPERATIONAL_MAGAZINE:-0} == 1 ]]; then
+    bash scripts/qualify-operational-magazine.sh "$root"
+    exit
+fi
 python backend/qualification_magazine.py recovery "$MUK_06G_FIXTURES"
 PYTHONPATH=backend:backend/tests python backend/qualification_visual.py "$MUK_06G_FIXTURES"

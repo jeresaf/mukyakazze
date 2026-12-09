@@ -15,7 +15,7 @@ from catalog.directory import directory_lock, report_issue_lock
 from editorial.models import Issue
 from editorial.readiness import review_state
 from .api import scope, KAMPALA
-from .models import STATES, Verification
+from .models import Occurrence, STATES, Verification
 
 
 class ReportAccess(permissions.BasePermission):
