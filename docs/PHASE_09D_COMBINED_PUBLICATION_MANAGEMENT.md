@@ -38,3 +38,26 @@ The combined overview adds counts over preparation candidates and revision decis
 The existing operational magazine qualification workflow now runs the combined workspace browser scenario against the same disposable PostgreSQL, genuine isolated renderer, verified custody and independent projections used by the publication lifecycle. It checks role scoping, both queues, source and authenticated projection status, public confirmation, revision detail, keyboard confirmation dismissal and focus restoration, and automated accessibility. The lifecycle checks include rejection, replacement and withdrawal. Existing event, magazine, recovery and synthetic qualification lanes remain in the twenty-workflow inventory.
 
 Hosted Phase 09D results belong to the exact delivered SHA. Before Phase 09E, record the genuine combined workflow result, the queue workload sample, and the separate administrative performance evidence. Confirm the owner-approved scope for the next milestone and keep controlled Linux, manual staff and assistive-technology acceptance, and all production gates open.
+
+### Hosted genuine-engine result
+
+The combined job passed on `2a5bb1f42c9d74820bce284eeb6417b68d9aec96`. It used the genuine compiler and two six-page isolated renders, independently verified PDF and PNG custody, and exercised both public authorities. The run covered authenticated acknowledgements and fresh projections, public website confirmation, an independently scoped role, rejection and stale render denial, concurrent idempotent release, revoked session denial, replacement and independent withdrawal, anchor failure, restored projection quarantine and private-data exclusion. Chromium exercised both admin queues, revision rendering, keyboard confirmation dismissal, focus restoration and the axe WCAG 2 A/AA assertions. Measured magazine withdrawal was **27 ms** against the **60-second** objective. [Hosted job](https://github.com/jeresaf/mukyakazze/actions/runs/48200759385/job/147952182757) · [Verified evidence archive](https://github.com/jeresaf/mukyakazze/actions/runs/48200759385/artifacts/16235432312)
+
+| Disposable staff request | SQL queries | Single request elapsed |
+| --- | ---: | ---: |
+| Combined overview | 10 | 18.86 ms |
+| Event queue | 5 | 6.39 ms |
+| Magazine queue | 5 | 6.49 ms |
+
+The archive SHA-256 is `341a69ae71b267a9baffeee4424cfdc935bf86003c645bc687a8214baf5da3c1`. The verified renderer is `sha256:692cb1e0410d3541b3daaf068aa1b4aac05afb6d8315d68bdd47689cd3bc1a98` and the selected private custody manifest is `d5b20d264f1b4c3079efc484aa13df222d55bd3d0c17dc5df8bc43d5732f5801`. These are fixture-bound observations. The other administrative performance workloads retain their independent criteria.
+
+### Phase 09E entry checklist
+
+- [x] Record the exact Phase 09D genuine combined run and its disposable workload sample.
+- [ ] Reconcile exact-SHA results for the remaining hosted workflows and preserve any failures.
+- [ ] Confirm the owner-approved Phase 09E scope, staff acceptance criteria and representative workload.
+- [ ] Keep existing approvals for controlled Linux qualification, PDF delivery, actual staff acceptance and production deployment separate.
+
+### Phase 09D administrative performance observation
+
+On the delivered Phase 09D SHA, the unchanged administrative scale suite failed repetition 2. Baseline listing measured **539.47 ms**, mixed date filtering **526.82 ms**, and mixed reporting **512.22 ms** p95 against **500 ms**. Repetitions 1 and 3 passed. The scale workload did not exercise the new workspace endpoints. This is separate from the disposable workspace timings above. [Scale repetition 2](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/job/147952182928)
