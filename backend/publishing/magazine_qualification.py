@@ -1,7 +1,7 @@
 """Hosted integration over the genuine artifacts produced by the Phase 06G harness."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
-from datetime import timedelta
+from datetime import datetime, time as clock_time, timedelta
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -22,20 +22,23 @@ from django.db import close_old_connections, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from openpyxl import load_workbook
 from PIL import Image
 
 from accounts.models import User
 from editorial.models import IssueEvent
-from events.models import Event, Occurrence
+from events.models import Event, Occurrence, Price
+from performance_diagnostics import system_counters
+from performance_qualification import summarize
 from . import magazine, service
 from .magazine_source import cover_path
 from .magazine_transport import MAGAZINE
 from .models import MagazineOutbox, MagazineRevision
-from .qualification import ADMIN, PUBLIC, ROOT, login, post, prepare, user
+from .qualification import ADMIN, KAMPALA, PUBLIC, ROOT, login, post, prepare, user
 from .qualification import command as event_command
 from .qualification import stop_receiver
-from .transport import EVENTS, send, synchronize
-from .wire import key_bytes
+from .transport import EVENTS, export, send, synchronize
+from .wire import canonical, key_bytes, sign
 
 CANARY = 'PHASE09C_PRIVATE_CANARY'
 
@@ -93,6 +96,7 @@ def qualify_event_preparation_queue(client, source):
                    is_cancelled=index == eligible + 1)
         for index, event in enumerate(events)
     ])
+    Price.objects.bulk_create([Price(occurrence=row) for row in occurrences])
     workspace = ADMIN + 'publication-workspace/'
     elapsed = []
     query_counts = []
@@ -114,6 +118,171 @@ def qualify_event_preparation_queue(client, source):
     assert max(query_counts) <= 5, query_counts
     return {'eligible_rows': eligible, 'draft_rows': 1, 'cancelled_rows': 1,
             'page_elapsed_ms': elapsed, 'page_query_counts': query_counts}
+
+
+def verify_occurrence(collector, verifier, event):
+    actions = f"events/{event['id']}/actions/"
+    submitted = post(collector, actions, {'action': 'submit', 'expected_version': event['version']}, 200)
+    reviewed = post(verifier, actions, {
+        'action': 'review', 'expected_version': submitted['version'], 'reason': 'Invented review',
+    }, 200)
+    return post(verifier, actions, {
+        'action': 'verify', 'expected_version': reviewed['version'], 'reason': 'Invented verification',
+        'method': 'Fixture', 'evidence': CANARY,
+    }, 200)
+
+
+def qualify_weekly_event(collector, verifier, preparer, original):
+    day = original.editorial_date
+    starts = datetime.combine(day, clock_time(23, 30), KAMPALA)
+    ends = starts + timedelta(hours=2)
+    event = post(collector, 'events/', {
+        'title': 'Invented independent performance', 'description': 'A reviewed fictional performance.',
+        'category_id': str(original.event.category_id), 'venue_id': str(original.venue_id),
+        'starts_at': starts.isoformat(), 'ends_at': ends.isoformat(), 'editorial_date': day.isoformat(),
+        'source': CANARY, 'notes': CANARY, 'price_type': 'PAID', 'amount_ugx': 20_000,
+    }, 201)
+    route = f"events/{event['id']}/"
+    event = post(collector, route + 'ticket-tiers/', {
+        'expected_version': event['version'], 'tiers': [{'tier': 'Reserved', 'kind': 'PAID', 'amount_ugx': 35_000}],
+    }, 200, method='put')
+    shift = timedelta(days=1)
+    repeated = post(collector, route + 'repeat/', {
+        'expected_version': event['version'], 'dates': [(day + shift).isoformat()],
+    }, 201)
+    repeat_id, = repeated['created_ids']
+    repeat_route = f'events/{repeat_id}/'
+    duplicate = collector.get(ADMIN + repeat_route).json()
+    assert duplicate['event_id'] == event['event_id'] and duplicate['status'] == 'DRAFT'
+    assert duplicate['editorial_date'] == (day + shift).isoformat()
+    assert duplicate['ends_at'] == (ends + shift).isoformat()
+    assert collector.get(ADMIN + repeat_route + 'ticket-tiers/').json()['tiers'][0]['amount_ugx'] == 35_000
+    duplicate = post(collector, repeat_route + 'ticket-tiers/', {
+        'expected_version': duplicate['version'], 'tiers': [],
+    }, 200, method='put')
+    duplicate = post(collector, repeat_route, {
+        'expected_version': duplicate['version'], 'price_type': 'UNKNOWN', 'amount_ugx': None,
+    }, 200, method='patch')
+    event = verify_occurrence(collector, verifier, repeated['source'])
+    duplicate = verify_occurrence(collector, verifier, duplicate)
+    for selected, price in ((event, {'kind': 'from', 'amount': 20_000}),
+                            (duplicate, {'kind': 'unknown', 'amount': None})):
+        preview = preparer.get(ADMIN + f"public-events/{selected['id']}/").json()['preview']
+        assert preview['snapshot']['event']['price'] == price
+    cancelled = post(verifier, repeat_route + 'actions/', {
+        'action': 'cancel', 'expected_version': duplicate['version'], 'reason': 'Invented cancellation',
+    }, 200)
+    assert cancelled['is_cancelled']
+    assert preparer.get(ADMIN + f'public-events/{repeat_id}/').json()['preview'] is None
+
+    first_day, last_day = day, day + shift
+    filters = {'from': first_day.isoformat(), 'to': last_day.isoformat()}
+    cohort = Occurrence.objects.filter(editorial_date__range=(first_day, last_day))
+    response = collector.get(ADMIN + 'reports/', filters)
+    assert response.status_code == 200
+    assert CANARY.encode() not in response.content
+    totals = response.json()
+    assert totals['active'] == cohort.filter(is_cancelled=False).count()
+    assert totals['cancelled'] == cohort.filter(is_cancelled=True).count()
+
+    response = collector.get(ADMIN + 'events/workbook/export/', filters)
+    assert response.status_code == 200
+    with closing(load_workbook(BytesIO(response.content), read_only=True)) as workbook:
+        rows = list(workbook['Event report'].iter_rows(min_row=2, values_only=True))
+        assert {row[0] for row in rows} == {str(pk) for pk in cohort.values_list('pk', flat=True)}
+        assert all(CANARY not in str(row) for row in rows)
+        selected = {row[0]: row for row in rows}
+        assert selected[event['id']][10:12] == ('VERIFIED', False)
+        assert selected[repeat_id][10:12] == ('VERIFIED', True)
+        tiers = {(row[0], row[1]): tuple(row[2:4])
+                 for row in workbook['Ticket prices'].iter_rows(min_row=2, values_only=True)}
+        assert tiers[event['id'], 'Reserved'] == ('PAID', 35_000)
+        assert tiers[repeat_id, 'General'] == ('UNKNOWN', None)
+    return event['id'], {'verified_occurrences': 2, 'cancelled_occurrences': 1,
+                         'workbook_occurrences': len(rows), 'report_active': totals['active'],
+                         'report_cancelled': totals['cancelled']}
+
+
+def qualify_lost_acknowledgement(key, profile):
+    source = profile.stream_model.objects.get(pk=1)
+    cursor = send(key, {'kind': 'status'}, profile)
+    watermark, entries = export(cursor, profile)
+    assert entries and watermark['sequence'] == entries[-1]['sequence'] > source.acknowledged
+    body = canonical({'watermark': watermark, 'entries': entries})
+    ack = send(key, {'kind': 'batch', 'reconcile': True, 'message': {
+        'body': body.decode(), 'mac': sign(key, profile.domain + ' batch', body),
+    }}, profile)
+    # Stop before writing the source checkpoint, as if the response was lost.
+    assert ack['sequence'] == watermark['sequence'] and not ack['quarantine']
+    source.refresh_from_db()
+    assert source.acknowledged < ack['sequence']
+    started = time.monotonic()
+    assert synchronize(key, profile)
+    source.refresh_from_db()
+    assert source.acknowledged == ack['sequence'] == source.sequence
+    assert source.acknowledged_digest == ack['digest'] == source.digest
+    return {'sequence': source.sequence, 'recovery_ms': round((time.monotonic() - started) * 1000, 2)}
+
+
+def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, cover_digest, private_digest):
+    recipient = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
+    recipient.get(ADMIN + 'auth/session/')
+    post(recipient, 'auth/login/', {'email': 'recipient@magazine.example.test',
+                                    'password': os.environ['MUK_06G_PASSWORD']}, 200)
+    receipts = '/api/v1/magazine-receipts/'
+    grant, = recipient.get(receipts).json()['results']
+    operations = {
+        'admin_listing': (collector, ADMIN + 'events/', {'page': 1}),
+        'admin_reporting': (collector, ADMIN + 'reports/', {'from': date, 'to': date}),
+        'publication_queue': (release, ADMIN + 'publication-workspace/', {'stream': 'events'}),
+        'public_events': (None, '/api/public/v1/events', {}),
+        'public_edition': (None, edition_api, {}),
+        'public_cover': (None, cover_api, {}),
+        'private_pdf': (recipient, f"{receipts}{grant['id']}/artifacts/magazine.pdf/", {}),
+    }
+
+    def exercise(name, staff, path, filters):
+        client = None
+        samples, counts = [], []
+        try:
+            if staff:
+                client = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
+                client.cookies = staff.cookies.copy()
+            rounds = 4 if name == 'private_pdf' else 12
+            for _ in range(rounds):
+                started = time.monotonic()
+                if client:
+                    with CaptureQueriesContext(connection) as queries:
+                        response = client.get(path, filters)
+                    assert response.status_code == 200, (name, response.status_code)
+                    if name == 'private_pdf':
+                        assert response.headers['Cache-Control'] == 'private, no-store'
+                        with closing(response):
+                            digest = sha256()
+                            for chunk in response.streaming_content:
+                                digest.update(chunk)
+                            assert digest.hexdigest() == private_digest
+                    else:
+                        assert response.json()
+                    counts.append(len(queries))
+                else:
+                    data = public(path, 200)
+                    if name == 'public_cover':
+                        assert sha256(data).hexdigest() == cover_digest
+                    elif name == 'public_events':
+                        assert len(json.loads(data)['events']) == 1
+                    else:
+                        assert json.loads(data)['edition']['download'] is None
+                samples.append((200, (time.monotonic() - started) * 1000))
+            return {'latency': summarize(samples), 'sql_queries_max': max(counts, default=None)}
+        finally:
+            connection.close()
+
+    before = system_counters()
+    with ThreadPoolExecutor(max_workers=len(operations)) as pool:
+        futures = {name: pool.submit(exercise, name, *operation) for name, operation in operations.items()}
+        measurements = {name: future.result(timeout=20) for name, future in futures.items()}
+    return {'lanes': measurements, 'runner_before': before, 'runner_after': system_counters()}
 
 
 def run():
@@ -145,13 +314,7 @@ def run():
                            'events.change_occurrence', 'events.manage_all_occurrences'))
     verifier = login(user('magazine-event-verifier', 'events.view_occurrence', 'events.review_occurrence'))
     original = IssueEvent.objects.filter(issue_id=issue).order_by('rank', 'pk').first().occurrence
-    event = post(collector, 'events/', {
-        'title': 'Invented independent performance', 'description': 'A reviewed fictional performance.',
-        'category_id': str(original.event.category_id), 'venue_id': str(original.venue_id),
-        'starts_at': original.starts_at.isoformat(), 'ends_at': original.ends_at.isoformat(),
-        'editorial_date': original.editorial_date.isoformat(), 'source': CANARY, 'notes': CANARY,
-        'price_type': 'FREE', 'amount_ugx': 0,
-    }, 201)
+    occurrence, weekly_samples = qualify_weekly_event(collector, verifier, preparer, original)
     path = f'issues/{issue}/public-magazine/'
 
     def command(client, action, expected=200, **fields):
@@ -180,16 +343,6 @@ def run():
     assert preparer.get(ADMIN + path + first + '/cover/').status_code == 200
     assert unaffiliated.get(ADMIN + path + first + '/cover/').status_code == 403
 
-    occurrence = event['id']
-    actions = f'events/{occurrence}/actions/'
-    submitted = post(collector, actions, {'action': 'submit', 'expected_version': event['version']}, 200)
-    reviewed = post(verifier, actions, {
-        'action': 'review', 'expected_version': submitted['version'], 'reason': 'Invented review',
-    }, 200)
-    post(verifier, actions, {
-        'action': 'verify', 'expected_version': reviewed['version'], 'reason': 'Invented verification',
-        'method': 'Fixture', 'evidence': CANARY,
-    }, 200)
     workspace = ADMIN + 'publication-workspace/'
     previous_count = release.get(workspace).json()['streams']['events']['counts']['preparation']
     scaled_queue = qualify_event_preparation_queue(release, Occurrence.objects.get(pk=occurrence))
@@ -213,7 +366,8 @@ def run():
     with ExitStack() as processes:
         for profile, key in ((EVENTS, event_key), (MAGAZINE, magazine_key)):
             processes.callback(stop_receiver, start(profile, key, boot=True))
-            assert synchronize(key, profile)
+        event_recovery = qualify_lost_acknowledgement(event_key, EVENTS)
+        assert synchronize(magazine_key, MAGAZINE)
         assert len(json.loads(public('/api/public/v1/events', 200))['events']) == 1
         assert json.loads(public('/api/public/v1/editions', 200))['editions'] == []
         payload = {'request_id': str(uuid4()), 'reason': 'Explicit release', 'action': 'release', 'revision': first}
@@ -229,7 +383,7 @@ def run():
             attempts = [pool.submit(retry_release) for _ in range(2)]
             assert [attempt.result(timeout=10) for attempt in attempts] == [first, first]
         assert MagazineOutbox.objects.count() == 1
-        assert synchronize(magazine_key, MAGAZINE)
+        magazine_recovery = qualify_lost_acknowledgement(magazine_key, MAGAZINE)
         detail = revision.snapshot['detail']
         api = '/api/public/v1/editions/' + detail['slug']
 
@@ -280,6 +434,11 @@ def run():
                        check=True, timeout=30, env={**os.environ,
                            'PHASE09D_SESSION': release.cookies['sessionid'].value})
 
+        assert synchronize(event_key, EVENTS)
+        assert synchronize(magazine_key, MAGAZINE)
+        read_samples = qualify_concurrent_reads(collector, release, original.editorial_date.isoformat(),
+                                               api, old_asset, detail['cover']['sha256'],
+                                               current['downloads']['magazine.pdf'])
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
         rejected = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
@@ -382,6 +541,9 @@ def run():
         'public_cover_sha256': detail['cover']['sha256'], 'withdrawal_ms': withdrawal_ms,
         'event_withdrawal_ms': event_withdrawal_ms,
         'administrative_workspace_samples': samples,
+        'weekly_event_samples': weekly_samples,
+        'lost_acknowledgement_recovery': {'events': event_recovery, 'magazine': magazine_recovery},
+        'concurrent_read_samples': read_samples,
     }, indent=2) + '\n')
 
 

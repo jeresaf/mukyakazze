@@ -14,6 +14,7 @@ client_release = ContextVar('performance_client_release', default=None)
 def instrument_wsgi(application, *, advisory_timing=False):
     from django.db import connection
     from django.db.backends.postgresql.base import DatabaseWrapper
+    from django.db.models import QuerySet
     from operational_trace import worker_observation, worker_wait
     try:
         from resource import RUSAGE_THREAD, getrusage
@@ -34,6 +35,24 @@ def instrument_wsgi(application, *, advisory_timing=False):
 
     DatabaseWrapper.get_new_connection = timed_connect
 
+    fetch_all = QuerySet._fetch_all
+
+    def timed_fetch(queryset):
+        stats = measurement.get()
+        if stats is None or queryset._result_cache is not None or stats.get('_orm_fetching'):
+            return fetch_all(queryset)
+        started = perf_counter()
+        sql_start = stats['sql_ms']
+        stats['_orm_fetching'] = True
+        try:
+            return fetch_all(queryset)
+        finally:
+            stats['_orm_fetching'] = False
+            stats['orm_fetch_ms'] += (perf_counter() - started) * 1000
+            stats['orm_fetch_sql_ms'] += stats['sql_ms'] - sql_start
+
+    QuerySet._fetch_all = timed_fetch
+
     def finish_transaction(operation):
         def finish(self):
             result = operation(self)
@@ -51,7 +70,8 @@ def instrument_wsgi(application, *, advisory_timing=False):
         started = perf_counter()
         cpu_start = thread_time()
         usage_start = getrusage(RUSAGE_THREAD) if getrusage else None
-        stats = {'sql_ms': 0.0, 'sql_count': 0, 'connect_ms': 0.0, 'opened': 0}
+        stats = {'sql_ms': 0.0, 'sql_count': 0, 'connect_ms': 0.0, 'opened': 0,
+                 'orm_fetch_ms': 0.0, 'orm_fetch_sql_ms': 0.0}
         token = measurement.set(stats)
         observation = worker_observation.get()
         if observation is not None:
@@ -119,10 +139,14 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
         values[key] = float(value)
     for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms',
                 'active-at-enqueue', 'queued-at-enqueue', 'active-at-service', 'threads',
+                'orm-fetch-ms', 'orm-fetch-sql-ms',
                 'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'issue-lock-acquire-ms', 'issue-lock-hold-ms'):
         if (value := response.getheader('X-Fixture-' + key)) is not None:
             values[key] = float(value)
     values['wall-ms'] = elapsed
+    values['wsgi-nonsql-ms'] = max(0, values['wsgi-ms'] - values['sql-ms'])
+    if 'orm-fetch-ms' in values and 'orm-fetch-sql-ms' in values:
+        values['orm-fetch-nonsql-ms'] = max(0, values['orm-fetch-ms'] - values['orm-fetch-sql-ms'])
     values['first-byte-ms'] = first_byte
     values['body-read-ms'] = max(0, elapsed - first_byte)
     values['before-headers-outside-wsgi-ms'] = max(0, first_byte - values['wsgi-ms'])

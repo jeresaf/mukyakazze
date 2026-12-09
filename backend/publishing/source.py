@@ -66,12 +66,12 @@ def record(pk):
         refs.append(row.poster)
     if not decision or any(not item.is_active for item in refs):
         raise Conflict('The verification or a catalog dependency is no longer current.')
-    tiers = list(row.prices.order_by('tier', 'pk').values('tier', 'kind', 'amount_ugx', 'note', 'ticket_url'))
+    tiers = list(row.prices.order_by('tier', 'pk').values('pk', 'tier', 'kind', 'amount_ugx', 'note', 'ticket_url'))
     attachments = list(row.attachments.select_related('asset').defer('asset__content').order_by('position'))
     dependencies = [('event', str(event.pk)), ('occurrence', str(row.pk)), ('verification', str(decision.pk))]
     dependencies += [(item._meta.model_name, str(item.pk)) for item in refs]
     dependencies += [('mediaasset', str(item.asset_id)) for item in attachments]
-    dependencies += [('price', str(pk)) for pk in row.prices.values_list('pk', flat=True)]
+    dependencies += [('price', str(tier.pop('pk'))) for tier in tiers]
     category = event.category
     category_key = 'category-' + hashlib.sha256(str(category.pk).encode()).hexdigest()[:24]
     timestamp = lambda value: value.astimezone(ZoneInfo('Africa/Kampala')).isoformat(timespec='milliseconds') if value else None

@@ -60,8 +60,11 @@ def build_report(user, params):
         dimensions.extend(key for key, _ in staff_dimensions)
     # A bounded set of source IDs preserves the existing 5000-record cap,
     # even when all occurrences share identical grouping dimensions.
+    # Scope and filter those IDs once. Reapplying the date range outside the
+    # subquery caused a second date-index scan of the same cohort.
     cohort_ids = qs.order_by('pk').values('pk')[:5001]
-    rows = list(qs.filter(pk__in=cohort_ids).order_by().values(*dimensions).annotate(occurrence_count=Count('pk')))
+    rows = list(Occurrence.objects.filter(pk__in=cohort_ids).order_by()
+                .values(*dimensions).annotate(occurrence_count=Count('pk')))
     total = sum(r['occurrence_count'] for r in rows)
     if total>5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
