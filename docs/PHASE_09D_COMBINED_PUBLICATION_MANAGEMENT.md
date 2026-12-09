@@ -54,8 +54,8 @@ The archive SHA-256 is `341a69ae71b267a9baffeee4424cfdc935bf86003c645bc687a8214b
 ### Phase 09E entry checklist
 
 - [x] Record the exact Phase 09D genuine combined run and its disposable workload sample.
-- [ ] Reconcile exact-SHA results for the remaining hosted workflows and preserve any failures.
-- [ ] Confirm the owner-approved Phase 09E scope, staff acceptance criteria and representative workload.
+- [x] Reconcile exact-SHA results for all twenty workflows and preserve the failed job and artifact references. [Phase 09E baseline](PHASE_09E_COMPREHENSIVE_REAL_ENGINE_QUALIFICATION.md#phase-09d-hosted-baseline)
+- [x] Record the owner-approved disposable Phase 09E scope, staff acceptance preparation and representative workload design. New workload targets and named staff signoff remain pending. [Phase 09E acceptance preparation](PHASE_09E_COMPREHENSIVE_REAL_ENGINE_QUALIFICATION.md#integrated-workload-and-acceptance-preparation)
 - [ ] Keep existing approvals for controlled Linux qualification, PDF delivery, actual staff acceptance and production deployment separate.
 
 ### Phase 09D administrative performance observation

@@ -79,6 +79,14 @@ export function CombinedPublicationWorkspace() {
     setSearch(value); setPage(1); setSelected(undefined);
   }
 
+  function changePage(target: number) {
+    queueHeading.current?.focus();
+    setError('');
+    setSelected(undefined);
+    setQueue(undefined);
+    setPage(target);
+  }
+
   async function observe(key: Stream) {
     setChecking(key);
     setError('');
@@ -150,8 +158,8 @@ export function CombinedPublicationWorkspace() {
           </table>
         </TableScroll>
         <div className="flex gap-2" role="group" aria-label="Publication queue pages">
-          <button type="button" disabled={page === 1} onClick={() => { setQueue(undefined); setPage(page - 1); }}>Previous page</button>
-          <button type="button" disabled={!queue.has_next} onClick={() => { setQueue(undefined); setPage(page + 1); }}>Next page</button>
+          <button type="button" disabled={page === 1} onClick={() => changePage(page - 1)}>Previous page</button>
+          <button type="button" disabled={!queue.has_next} onClick={() => changePage(page + 1)}>Next page</button>
         </div>
       </>}
     </section>}

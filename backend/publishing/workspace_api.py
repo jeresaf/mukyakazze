@@ -51,36 +51,54 @@ def access(user):
     return streams
 
 
-def revisions(stream):
+def revision_actions(stream):
     if stream == 'events':
         decisions = Decision.objects.filter(revision_id=OuterRef('pk'))
-        return Revision.objects.annotate(
+        model = Revision
+    else:
+        decisions = MagazineDecision.objects.filter(revision_id=OuterRef('pk')).exclude(action__in=('suspend', 'resume'))
+        model = MagazineRevision
+    return model.objects.annotate(last_action=Subquery(decisions.order_by('-pk').values('action')[:1]))
+
+
+def revisions(stream):
+    if stream == 'events':
+        return revision_actions(stream).annotate(
             source_id=F('subject__occurrence_id'), title=F('subject__occurrence__event__title'),
-            last_action=Subquery(decisions.order_by('-pk').values('action')[:1]),
         )
-    decisions = MagazineDecision.objects.filter(revision_id=OuterRef('pk')).exclude(action__in=('suspend', 'resume'))
-    return MagazineRevision.objects.annotate(
-        source_id=F('subject__issue_id'), title=F('subject__issue__cover_name'),
-        last_action=Subquery(decisions.order_by('-pk').values('action')[:1]),
-    )
+    return revision_actions(stream).annotate(source_id=F('subject__issue_id'), title=F('subject__issue__cover_name'))
 
 
 def candidates(stream):
     if stream == 'events':
-        pending = revisions(stream).filter(source_id=OuterRef('pk'), last_action__in=('prepare', 'submit', 'approve'))
+        pending = revision_actions(stream).filter(
+            subject__occurrence_id=OuterRef('pk'), last_action__in=('prepare', 'submit', 'approve'),
+        )
         return Occurrence.objects.filter(status='VERIFIED', is_cancelled=False).exclude(
             Exists(pending) | Q(subject__active__isnull=False),
-        ).annotate(title=F('event__title'))
+        )
     renders = ArtifactVersion.objects.filter(
         job__issue_id=OuterRef('pk'), job__issue_version=OuterRef('version'),
         job__state='SUCCEEDED', job__purpose='PUBLICATION', state='AVAILABLE',
     ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
-    pending = revisions(stream).filter(source_id=OuterRef('pk'), last_action__in=('prepare', 'approve', 'release'))
-    return Issue.objects.filter(Exists(renders)).exclude(Exists(pending)).annotate(title=F('cover_name'))
+    pending = revision_actions(stream).filter(
+        subject__issue_id=OuterRef('pk'), last_action__in=('prepare', 'approve', 'release'),
+    )
+    return Issue.objects.filter(Exists(renders)).exclude(Exists(pending))
 
 
 def statuses(stream):
     return {**STATUS_ACTIONS, **({'awaiting_approval': ('prepare',), 'prepared': ()} if stream == 'magazine' else {})}
+
+
+def revision_counts(stream):
+    # Group on the latest action once per revision. Separate filtered counts
+    # would each execute the correlated decision lookup.
+    by_action = dict(
+        revision_actions(stream).order_by().values_list('last_action').annotate(total=Count('pk')),
+    )
+    return {label: sum(by_action.get(action, 0) for action in actions)
+            for label, actions in statuses(stream).items() if actions}
 
 
 def telemetry(model):
@@ -112,12 +130,8 @@ class Workspace(APIView):
                 raise ValidationError('Choose a publication stream to filter its queue.')
             summary = {}
             for name, model in streams.items():
-                counts = revisions(name).aggregate(**{
-                    label: Count('pk', filter=Q(last_action__in=actions))
-                    for label, actions in statuses(name).items() if actions
-                })
                 summary[name] = {
-                    'counts': {'preparation': candidates(name).count(), **counts},
+                    'counts': {'preparation': candidates(name).count(), **revision_counts(name)},
                     'synchronization': telemetry(model),
                 }
             return Response({'streams': summary}, headers={'Cache-Control': 'private, no-store'})
@@ -126,7 +140,8 @@ class Workspace(APIView):
 
         status = query.get('status', 'preparation')
         if status == 'preparation':
-            rows = candidates(stream).annotate(source_id=F('pk'))
+            title_field = 'event__title' if stream == 'events' else 'cover_name'
+            rows = candidates(stream).annotate(source_id=F('pk'), title=F(title_field))
             fields = ('source_id', 'title')
             order = ('title', 'pk')
         else:

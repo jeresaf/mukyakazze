@@ -1,0 +1,118 @@
+# Phase 09E comprehensive real-engine qualification
+
+Baseline `b84fab49281581e8301988e8effa29f6aa9dbc68` on `codex/phase-05-admin-production`. Phase 09D implementation `2a5bb1f42c9d74820bce284eeb6417b68d9aec96`. Scope is disposable development with invented records, separate PostgreSQL and projections, and hosted qualification. The release gates and the original MCP/AI deferral remain in force.
+
+The candidate is the commit containing this report. Record subsequent exact-SHA hosted evidence against its immutable check page. Requirements below identify the evidence scope for each verdict. PASS means an executed check passed within that scope. FAIL means a check missed its requirement. BLOCKED means an external dependency or authorization is outstanding. NOT EXECUTED means the required exercise has no verified execution here.
+
+## Phase 09D hosted baseline
+
+GitHub returned twenty completed push workflows on each exact SHA. The run links below identify the enclosing workflow and its individual jobs.
+
+| Workflow | Implementation | Documentation baseline |
+| --- | --- | --- |
+| Admin backup and recovery qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759477) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217277) |
+| Admin browser qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759365) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217078) |
+| Admin performance baseline | [FAIL](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217299) |
+| Admin release evidence qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759437) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217206) |
+| Dependency security audit | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759407) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204216989) |
+| Disposable Django event publication qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759420) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217095) |
+| Disposable Phase 06 public magazine qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759385) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217194) |
+| Encrypted backup transport qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759341) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217105) |
+| End-to-end magazine qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759346) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217257) |
+| Integrated synthetic publication qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759421) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217174) |
+| Isolated magazine rendering job qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759392) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217051) |
+| Offline magazine export qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759319) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217409) |
+| Phase 01 qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759320) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217101) |
+| Phase 07B infrastructure qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759388) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217351) |
+| Phase 07C operational reliability qualification | [FAIL](https://github.com/jeresaf/mukyakazze/actions/runs/48200759435) | [FAIL](https://github.com/jeresaf/mukyakazze/actions/runs/48204217136) |
+| Phase 07D disaster recovery qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759372) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217093) |
+| Production HTTPS candidate qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759335) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217139) |
+| Public prototype qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759429) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217028) |
+| Public publication connector qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759424) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217162) |
+| Synthetic public magazine qualification | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48200759411) | [PASS](https://github.com/jeresaf/mukyakazze/actions/runs/48204217062) |
+
+The implementation passed 18 of 20. Scale repetition 2 and the 15-minute job failed. Both 60-minute jobs passed. The documentation baseline passed 19 of 20. All three scale repetitions, the 15-minute job and the first 60-minute job passed. The repeated 60-minute job failed.
+
+## Requirements traceability matrix
+
+| Requirement | Evidence scope and check | Verdict | Outstanding qualification |
+| --- | --- | --- | --- |
+| FR-01 Accounts, roles and revocation | Phase 09D genuine stream fixture denied an invalidated session and independently scoped event-only staff. | PASS | Owner-operated provisioning and MFA recovery in the same weekly cycle |
+| FR-02 Directories and history | Catalog permission and data-integrity requirements in the original SRS | NOT EXECUTED | Repeat category seed, inactive record history and directory permissions |
+| FR-03 Event intake and evidence | Phase 09D genuine fixture submitted and verified an invented occurrence with private canaries. | PASS | Full draft validation, contacts and representative price fixtures |
+| FR-04 Exceptions and history | Phase 09D genuine replacement and withdrawal ran for both streams. | PASS | End-to-end event return, rejection, cancellation, archival and restoration |
+| FR-05 Recurrence and overnight | SRS occurrence lifecycle and editorial-day boundaries | NOT EXECUTED | Exercise recurrence preview, midnight boundary and per-occurrence approval |
+| FR-06 Issues and editorial | Phase 09D genuine six-page editions compiled and rendered through the Phase 06G fixture. | PASS | All workbook inputs and rank/layout validation in one owner exercise |
+| FR-07 Workbook operations | Existing import and export tests and scale evidence provide separate lanes. | NOT EXECUTED | Integrate preview, formula safety, errors, import replay and export reconciliation into the weekly exercise |
+| FR-08 Reporting and totals | Administrative scale and endurance gates exercised actual read/reporting paths. | FAIL | Correctness and budget must hold on every mandatory cohort |
+| FR-09 Media | Phase 09D verified PDF and PNG custody and the public magazine cover. | PASS | Broader staff upload, MIME, rights expiry and media correction coverage |
+| FR-10 Audit and command concurrency | Phase 09D covered concurrent idempotent magazine release and stale approval binding. | PASS | Complete the full conflicting-request, permission change and event/magazine epoch matrix |
+| FR-11 Readiness and queues | Phase 09D exercised combined queue and exact review bindings. | PASS | Larger preparation fixture and grouped counts require candidate execution |
+| FR-12 Snapshot and artifacts | Phase 09D exercised genuine compiler, isolated rendering, and verified source bindings. | PASS | Review remaining Q06 requirements across all templates and accessibility |
+| FR-13 Help and settings | Staff guide, dates and deadlines, operational help and acceptance materials | NOT EXECUTED | Owner walk-through and operational policy approval |
+| Private magazine publication | Phase 06G fixtures exercise private authorized downloads and receipts. Phase 09D exercised independent public release from verified custody. | PASS | Complete same-cycle named-recipient delivery and revocation acceptance |
+| Anonymous event and magazine serving | Phase 09D checked public event/edition projections, genuine cover digest and withdrawal. | PASS | Wider canary, public navigation, metadata, expiry and failure matrix |
+| Administrative latency and contention | Exact Phase 09D scale and reliability results below | FAIL | Paired controlled measurements and all mandatory cohorts passing |
+| Hosted integrated Phase 09E workload | Representative workload defined below | NOT EXECUTED | Measure concurrent real operations and verify reconciliation |
+| Full accessibility and owner acceptance | Phase 09D Chromium keyboard and axe evidence applies to the exercised workflow. | BLOCKED | Named staff, assistive-technology users and exact candidate in the approved exercise environment |
+| Controlled migration and rollout | Q05, applicable Q06/Q07, Q08 and Phase 07F | BLOCKED | Target prerequisites, authorized rehearsal and separate release decisions |
+
+## Weekly lifecycle, security and recovery evidence
+
+The [Phase 09D record](PHASE_09D_COMBINED_PUBLICATION_MANAGEMENT.md) identifies the hosted genuine run, renderer image, custody manifest and archive digest. It links two six-page isolated renders, verified PDF and PNG custody, event registration and verification, independent public authorizers, private/public isolation, authenticated acknowledgements, revision detail, public visibility and replacement. The same workflow passed on the documentation baseline. The hosted result does not establish that MFA enrollment, recurrence, overnight dates, tiering, Excel reconciliation and the whole editorial and named-recipient delivery sequence ran as one cycle.
+
+The genuine combined run rejected unaffiliated reads, stale magazine custody and a revoked session. It rejected contributor approval and the wrong snapshot digest, handled duplicate concurrent release idempotently, excluded private canaries from checked public responses and enforced the cover byte digest. Each receiver had its own anchor and projection. Anchor failure and restored projection quarantine were exercised and magazine withdrawal measured 27 ms in the implementation fixture. See the independent [event evidence](PHASE_09B_OPERATIONAL_EVENT_PUBLICATION.md), [magazine evidence](PHASE_09C_OPERATIONAL_MAGAZINE_PUBLICATION.md) and [combined run](https://github.com/jeresaf/mukyakazze/actions/runs/48200759385/job/147952182757).
+
+The 30-second lease and 60-second controlled-surface withdrawal objective apply to both streams. Pending Phase 09E recovery work pairs both genuine streams under interruption before and after receiver commit, lost acknowledgements, duplicate and conflicting entries, sequence gaps, expired leases, missing anchors, corrupt derivatives, source downtime and clock changes. Restore an earlier source and receiver against later trusted anchors in separate disposable paths. Verify that withdrawn revisions stay unavailable, the unaffected stream remains readable while fresh, and a new lease requires authenticated current evidence. Record source, acknowledged and applied sequence, anchors, boot ID, lease times, withdrawal visibility and all sanitized log observations.
+
+Genuine public PDF delivery remains blocked pending exact-byte sanitation, redistribution authority, independent privacy review and accessibility review of the final bytes and reading experience. The public magazine fixture serves semantic HTML and a verified cover. The private delivery flow retains named-recipient permissions and receipts.
+
+## Query and contention analysis
+
+The workspace overview previously emitted one filtered count per status, each containing its own correlated last-decision expression. This candidate groups by the latest action and reduces the small result to the existing status counts. The query no longer needs source title joins for summaries or candidate exclusion. Magazine suspend/resume decisions retain their existing exclusion. The event preparation read-side fixture adds 253 verified rows, one draft and one cancelled row. It checks exact count delta, case-insensitive search, all 11 result pages, response shape, stable order and a five-query ceiling. These test thresholds characterize the existing request path. They are separate from timing budgets or production capacity.
+
+The event engine uses an indexed dependency table and a source epoch. An epoch change currently causes revalidation of active subjects. The magazine engine fences source tables and directory/custody changes, validates the current authorization epoch and re-verifies custody and derivative content before renewing freshness. Keep these guarantees while evaluating narrower approaches. Selective invalidation requires complete fan-out for shared sources and permission changes, durable dirty work recorded in the same transaction as source changes, and a served watermark that cannot advance past remaining work. A digest cache needs trusted immutable input or revalidated evidence robust against byte substitution and must fail closed on restoration, partial reads and missing evidence. No evidence here supports replacing the existing fences or digest reads.
+
+### Preserved administrative failures
+
+| SHA | Job | Baseline p95 misses | Mixed p95 misses | Sustained p95 misses | Original evidence |
+| --- | --- | --- | --- | --- | --- |
+| `2a5bb1f` | Scale rep 2 | Listing 539.47 | Date 526.82, report 512.22 | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/job/147952182928) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/artifacts/16236765957) |
+| `2a5bb1f` | 15 minutes | Listing 565.11 | Ordinary report 502.00. Publication listing 594.12, date 535.85, report 647.42 | Listing 533.24, date 530.77, report 587.35 | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48200759435/job/147952182514) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48200759435/artifacts/16235788764) |
+| `b84fab4` | Repeated 60 minutes | Listing 568.51, date 516.01 | Publication listing 537.58, date 535.86, report 535.24 | Listing 541.66, date 536.56, report 596.62 | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48204217136/job/147963891073) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48204217136/artifacts/16242661868) |
+
+Times are milliseconds against the unchanged 500 ms gate. The workloads still require 50,000 occurrences, 50 sessions, applicable 1,000 ms write limits, all required durations and the original correctness checks. Earlier failures and evidence remain in the [Phase 09D record](PHASE_09D_COMBINED_PUBLICATION_MANAGEMENT.md), [Phase 07E-R2 investigation](PHASE_07E_R2_PERFORMANCE_CLOSURE.md), [Phase 07E-R3 qualification](PHASE_07E_R3_CONTROLLED_LINUX_QUALIFICATION.md) and the earlier scale investigation records linked there.
+
+The three complete performance JSON reports were recovered from the hosted console output, removing timestamp prefixes and interleaved tracebacks. The original ZIP artifacts remain linked above. The recovered local files are `evidence/phase-09d-2a5bb1f-scale-rep2.json`, `evidence/phase-09d-2a5bb1f-endurance15.json` and `evidence/phase-09d-b84fab4-endurance60-repeat.json`. Each JSON identifies its exact source, 50,000 occurrences, 50 sessions and the failed latency gate.
+
+| Failed hour route | Requests | Wall p95 | WSGI p95 | SQL wrapper p95 | SQL count p95 | Worker queue p95 | New DB connections |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Listing | 8,281 | 541.66 | 160.24 | 119.34 | 9 | 479.38 | 217 |
+| Date filter | 10,802 | 536.56 | 157.06 | 99.44 | 9 | 474.11 | 272 |
+| Reporting | 10,443 | 596.62 | 285.81 | 264.18 | 8 | 468.60 | 284 |
+
+Each column is a separate distribution. Differences between p95 columns do not isolate materialization time. The SQL wrapper measures elapsed client execution, including potential database waits. The runner reported a peak of 15 active lock waits, zero deadlocks, zero TCP listen drops, zero database temporary bytes and 18 database connections at the final checkpoint. The report includes execution plans for listing, search, date filter and reporting, and resource checkpoints. The failure is consistent with substantial queue time and a reporting SQL contribution. The measurements do not attribute these effects to rendering or separate ORM materialization from serialization.
+
+For the same SHA, the first hosted hour observed 425.01 / 420.13 / 477.76 ms wall p95 for listing, date and report, with 374.13 / 370.52 / 371.49 ms worker queue p95 and 92.18 / 79.85 / 218.08 ms SQL wrapper p95. Both worker waits and SQL timings rose in the failed hour. These are two hosted allocations with the same code and workload, without controlled runner placement or paired render overlap. [First hour](https://github.com/jeresaf/mukyakazze/actions/runs/48204217136/job/147963890695)
+
+Evaluate two hypotheses in controlled, alternating matched arms before changing the administrative request path. For reporting, measure transaction and advisory-lock hold time, server execution, driver fetch, ORM materialization and serialization for the same filters and concurrent writes. For admission, compare matched render-active and render-idle windows using the same release sequence, resource allocation, database snapshot, sessions, workload and HTTPS connection reuse. Record request-level queue, connection and application timings with PID-free correlation, the PostgreSQL plans and lock state, CPU pressure, RSS and I/O. Preserve all arms, including losses and failed correctness checks. Finish the full mandatory workload separately from diagnostics. Prior Phase 07E comparisons found tradeoffs when changing worker topology. No new controlled basis for infrastructure changes is established here.
+
+## Integrated workload and acceptance preparation
+
+Use one disposable weekly edition and invented staff accounts with distinct collector, verifier, editor, approver, publisher, release and recovery duties. Seed ordinary administrative inventory and schedule separate cohorts for browsing/reporting, registration and verification, editorial revisions, both approval queues, a pinned isolated render, authorized private transfers, event discovery, edition reads and verified cover transfers. Include synchronized withdrawal and a concurrent recovery window. Record actual per-class counts and correctness, p50/p95/p99, failures, SQL counts, application and queue timings, resource utilization, source-to-projection lag and lease freshness. Publish the fixture seed, operation mix, topology, image digests and exact SHA with the evidence. Any new targets require owner approval. Hosted outcomes are evidence for their disposable configuration. Integrated measurements remain NOT EXECUTED for this candidate.
+
+For staff acceptance use the [UAT matrix](UAT_ACCEPTANCE_MATRIX.md), [staff form](STAFF_ACCEPTANCE_FORM.md) and [accessibility matrix](ACCESSIBILITY_CONFORMANCE_MATRIX.md). Assign each named participant an independent account. Use separate session and browser profiles for role denial, MFA step-up, revocation and authorized handoffs. Run the intake, recurrence, overnight, pricing, workbook, media, reports, issue, approval, renderer, custody, receipts, public and correction scenarios in order. Record expected and observed values, timestamps, pass/fail, affected access scopes and defects with sanitized evidence.
+
+For manual assistive technology test keyboard-only flow, navigation order, skip links, visible focus, dialog initial focus, Escape and confirmation behavior, focus restoration, form labels and instructions, error association and recovery, headings and landmarks, live announcements, zoom and reflow at 320 CSS px, and touch target use. Run representative admin forms, reports, queues, revision details, confirmation dialogs, public search, event detail, magazine index and semantic reading with desktop and mobile assistive technology. Record browser, screen reader, device and exact candidate, and obtain named reviewer signoff. The Phase 09D automated evidence covers Chromium, keyboard dismissal and focus restoration and the configured axe rules. The candidate adds a keyboard pagination check for focus on the queue heading and the page status announcement target. Manual acceptance remains outstanding.
+
+## Phase 09F entry checklist
+
+- [ ] Archive exact candidate workflow outcomes and the raw evidence for each failed job. Complete the representative genuine weekly and mixed workloads.
+- [ ] Close required security, concurrency, recovery and stream isolation tests. Rehearse restore of older disposable databases and projections against later trusted anchors.
+- [ ] Write the migration and rollback rehearsal against isolated copies with the same migration graph, versions and principals. Capture pre-change database, verified custody and both independent trusted anchors. Record fingerprints and permission checks. Rehearse forward upgrade, application rollback with schema compatibility, recovery credentials, independent projection rebuild and withdrawal replay before opening access. Stop on mismatched provenance or sequence gaps. Rollback evidence needs data, custody and journal reconciliation and proof that withdrawn content stays unavailable.
+- [ ] Close the [18 Q05 gates](PHASE_07D_DISASTER_RECOVERY_AND_STORAGE.md#eighteen-q05-gates), including controlled Linux, target topology, actual operator and staff acceptance, privacy and retention, and target recovery. Complete applicable Q06/Q07 renderer and publication governance, and Q08 production privacy, accessibility, SEO, cache/invalidation and approval requirements.
+- [ ] Keep Phase 07F pending until the release gates and separate deployment authorization are satisfied. Preserve retained dashboard, data, custody and anchors.
+
+## Verification recorded with this change
+
+Python compilation, Node syntax validation, the admin TypeScript check and Git diff whitespace validation passed locally. The PostgreSQL and browser harness additions still require execution against the exact candidate. The GitHub connector authenticated for read operations but returned HTTP 403 for the source tree write. Direct terminal GitHub access requires working credentials and network access. No hosted Phase 09E outcome is recorded.

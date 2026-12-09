@@ -14,6 +14,18 @@ try {
   if (!await navigation.isVisible()) await page.getByRole('button', { name: 'Menu', exact: true }).click();
   await navigation.getByRole('button', { name: 'Public publication management' }).click();
   const events = page.getByRole('group', { name: 'Events queues' });
+  await events.getByRole('button', { name: /^Awaiting preparation/ }).press('Enter');
+  const search = page.getByRole('textbox', { name: 'Search by title' });
+  await search.fill('phase 09e queue fixture');
+  await search.press('Enter');
+  await page.getByRole('button', { name: 'Open Phase 09E queue fixture 000 for publication review' }).waitFor();
+  await page.getByRole('button', { name: 'Next page', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Open Phase 09E queue fixture 025 for publication review' }).waitFor();
+  const queueTitle = page.getByRole('heading', { name: 'Events · Awaiting preparation' });
+  assert.equal(await queueTitle.evaluate(heading => heading === document.activeElement), true);
+  await page.getByRole('status').filter({ hasText: 'Page 2 · 25 results' }).waitFor();
+  await search.clear();
+  await search.press('Enter');
   await events.getByRole('button', { name: 'Released at source (1)', exact: true }).click();
   const opener = page.getByRole('button', { name: 'Open Invented independent performance for publication review' });
   await opener.click();

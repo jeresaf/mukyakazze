@@ -26,6 +26,7 @@ from PIL import Image
 
 from accounts.models import User
 from editorial.models import IssueEvent
+from events.models import Event, Occurrence
 from . import magazine, service
 from .magazine_source import cover_path
 from .magazine_transport import MAGAZINE
@@ -73,6 +74,46 @@ def start(profile, key, *, boot=False):
     except BaseException:
         stop_receiver(child)
         raise
+
+
+def qualify_event_preparation_queue(client, source):
+    # Extra invented inventory exercises read-side scale independently of the
+    # genuine commands that publish the weekly fixture.
+    marker = 'Phase 09E queue fixture'
+    eligible = 253
+    events = Event.objects.bulk_create([
+        Event(title=f'{marker} {index:03d}', category_id=source.event.category_id,
+              created_by_id=source.event.created_by_id)
+        for index in range(eligible + 2)
+    ])
+    occurrences = Occurrence.objects.bulk_create([
+        Occurrence(event=event, venue_id=source.venue_id, starts_at=source.starts_at,
+                   editorial_date=source.editorial_date, submitted_by_id=source.submitted_by_id,
+                   source=CANARY, notes=CANARY, status='DRAFT' if index == eligible else 'VERIFIED',
+                   is_cancelled=index == eligible + 1)
+        for index, event in enumerate(events)
+    ])
+    workspace = ADMIN + 'publication-workspace/'
+    elapsed = []
+    query_counts = []
+    returned = []
+    for page in range(1, 12):
+        started = time.monotonic()
+        with CaptureQueriesContext(connection) as queries:
+            response = client.get(workspace, {'stream': 'events', 'status': 'preparation',
+                                               'q': marker.lower(), 'page': page})
+        elapsed.append(round((time.monotonic() - started) * 1000, 2))
+        query_counts.append(len(queries))
+        assert response.status_code == 200, response.status_code
+        assert CANARY.encode() not in response.content
+        payload = response.json()
+        assert payload['page'] == page and payload['has_next'] == (page < 11)
+        assert len(payload['rows']) == (25 if page < 11 else 3)
+        returned.extend(payload['rows'])
+    assert returned == [{'source_id': str(row.pk), 'title': row.event.title} for row in occurrences[:eligible]]
+    assert max(query_counts) <= 5, query_counts
+    return {'eligible_rows': eligible, 'draft_rows': 1, 'cancelled_rows': 1,
+            'page_elapsed_ms': elapsed, 'page_query_counts': query_counts}
 
 
 def run():
@@ -149,11 +190,25 @@ def run():
         'action': 'verify', 'expected_version': reviewed['version'], 'reason': 'Invented verification',
         'method': 'Fixture', 'evidence': CANARY,
     }, 200)
+    workspace = ADMIN + 'publication-workspace/'
+    previous_count = release.get(workspace).json()['streams']['events']['counts']['preparation']
+    scaled_queue = qualify_event_preparation_queue(release, Occurrence.objects.get(pk=occurrence))
+    assert release.get(workspace).json()['streams']['events']['counts']['preparation'] == (
+        previous_count + scaled_queue['eligible_rows']
+    )
     event_id = prepare(preparer, occurrence, with_image=False)['id']
     event_command(preparer, occurrence, 'submit', revision=event_id)
     event_command(authorizer, occurrence, 'approve', revision=event_id)
     event_command(release, occurrence, 'release', revision=event_id)
     event_key, magazine_key = key_bytes(), key_bytes('MUK_PUBLIC_MAGAZINE_KEY')
+
+    for stream in ('events', 'magazine'):
+        unavailable = release.get(workspace + f'{stream}/projection/')
+        assert unavailable.status_code == 200
+        assert unavailable.json() == {
+            'transport': 'unavailable', 'projection': 'unconfirmed', 'recovery': 'unconfirmed',
+        }
+    assert event_staff.get(workspace + 'magazine/projection/').status_code == 403
 
     with ExitStack() as processes:
         for profile, key in ((EVENTS, event_key), (MAGAZINE, magazine_key)):
@@ -192,8 +247,7 @@ def run():
         subprocess.run(['node', 'operational/magazine-browser.mjs'], cwd=ROOT / 'apps/public-web',
                        check=True, timeout=20, env={**os.environ, 'PHASE09C_TEST_SLUG': detail['slug']})
 
-        workspace = ADMIN + 'publication-workspace/'
-        samples = {}
+        samples = {'scaled_event_preparation': scaled_queue}
         for name, path_and_query in {
             'overview': workspace,
             'event_queue': workspace + '?stream=events&status=released&q=Invented',
@@ -204,6 +258,7 @@ def run():
                 response = release.get(path_and_query)
             assert response.status_code == 200, (name, response.status_code)
             samples[name] = {'queries': len(queries), 'elapsed_ms': round((time.monotonic() - started) * 1000, 2)}
+            assert len(queries) <= (10 if name == 'overview' else 5), (name, len(queries))
             if name == 'overview':
                 assert set(response.json()['streams']) == {'events', 'magazine'}
                 assert all(value['counts']['released'] == 1 and value['synchronization']['pending'] == 0
@@ -232,6 +287,7 @@ def run():
         command(authorizer, 'reject', revision=rejected, snapshot_digest=rejected_row.snapshot_digest)
         command(release, 'release', 409, revision=rejected)
         assert len(release.get(workspace + '?stream=magazine&status=rejected').json()['rows']) == 1
+        assert release.get(workspace).json()['streams']['magazine']['counts']['rejected'] == 1
 
         replacement_event = prepare(preparer, occurrence, with_image=False)['id']
         event_command(preparer, occurrence, 'submit', revision=replacement_event)
@@ -253,9 +309,12 @@ def run():
             finally:
                 held.rename(anchor)
 
+        event_withdrawal_start = time.monotonic()
         event_command(release, occurrence, 'withdraw', revision=replacement_event)
         assert synchronize(event_key, EVENTS)
         assert release.get(workspace + f'events/{occurrence}/{replacement_event}/public/').json()['status'] == 'withdrawal_confirmed'
+        event_withdrawal_ms = round((time.monotonic() - event_withdrawal_start) * 1000)
+        assert event_withdrawal_ms < 60_000
         public(api, 200)
 
         second = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
@@ -321,6 +380,7 @@ def run():
         'source_custody_manifest_sha256': revision.source_binding['manifest'],
         'source_private_artifacts': current['downloads'], 'public_snapshot_sha256': revision.snapshot_digest,
         'public_cover_sha256': detail['cover']['sha256'], 'withdrawal_ms': withdrawal_ms,
+        'event_withdrawal_ms': event_withdrawal_ms,
         'administrative_workspace_samples': samples,
     }, indent=2) + '\n')
 
