@@ -320,10 +320,10 @@ def schema_fingerprint(env):
                     GROUP BY c.relname
                     UNION ALL
                     SELECT 'constraint', c.relname || '.' || k.conname, to_jsonb(pg_get_constraintdef(k.oid))
-                    FROM relations c JOIN pg_constraint k ON k.conrelid = c.oid
+                    FROM relations c JOIN pg_constraint k ON k.conrelid = c.oid WHERE k.contype <> 'c'
                     UNION ALL
                     SELECT 'index', c.relname, to_jsonb(pg_get_indexdef(c.oid))
-                    FROM relations c WHERE c.relkind IN ('i', 'I')
+                    FROM relations c JOIN pg_index i ON i.indexrelid = c.oid WHERE i.indpred IS NULL
                     UNION ALL
                     SELECT 'trigger', c.relname || '.' || t.tgname,
                         jsonb_build_array(t.tgenabled, pg_get_triggerdef(t.oid))
@@ -342,8 +342,31 @@ def schema_fingerprint(env):
                 )
                 SELECT kind, name, definition::text FROM definitions ORDER BY kind, name, definition::text
             """)
-            return {f'{kind}:{name}': sha256(definition.encode()).hexdigest()
-                    for kind, name, definition in cursor.fetchall()}
+            definitions = {f'{kind}:{name}': definition for kind, name, definition in cursor.fetchall()}
+            cursor.execute("""
+                SELECT 'constraint:' || c.relname || '.' || k.conname, c.relname,
+                    jsonb_build_array(k.convalidated, k.connoinherit, k.condeferrable, k.condeferred),
+                    pg_get_expr(k.conbin, c.oid)
+                FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+                JOIN pg_namespace ns ON ns.oid = c.relnamespace
+                WHERE ns.nspname = 'public' AND k.contype = 'c'
+                UNION ALL
+                SELECT 'index:' || idx.relname, c.relname,
+                    jsonb_build_array(split_part(pg_get_indexdef(idx.oid), ' WHERE ', 1),
+                                      i.indisvalid, i.indisready),
+                    pg_get_expr(i.indpred, c.oid)
+                FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid
+                JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+                WHERE ns.nspname = 'public' AND i.indpred IS NOT NULL
+            """)
+            for identifier, relation, metadata, expression in cursor.fetchall():
+                # A dump/restore can reparse equivalent constant-array casts differently.
+                # PostgreSQL folds the casts when planning this projection without executing it.
+                cursor.execute(sql.SQL('EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT ({}) FROM {} LIMIT 0')
+                               .format(sql.SQL(expression), sql.Identifier('public', relation)))
+                planned = cursor.fetchone()[0][0]['Plan']['Output']
+                definitions[identifier] = json.dumps([metadata, planned], separators=(',', ':'))
+            return {name: sha256(definition.encode()).hexdigest() for name, definition in definitions.items()}
 
 
 def verify_clone_schema(env, expected):
