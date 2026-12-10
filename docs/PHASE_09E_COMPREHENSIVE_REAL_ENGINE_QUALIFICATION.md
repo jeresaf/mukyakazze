@@ -4,6 +4,8 @@ Baseline `b84fab49281581e8301988e8effa29f6aa9dbc68` on `codex/phase-05-admin-pro
 
 Phase 09E exercised `6156bfc39df2d9cf3640c639441b8dfbc5174d92`, `2cc5d6d4c59d94e6d78581af599e91c50179d046`, `423cd214534db8318cdb2f4aafef24dd089bace7` and `f1cf6644931350f59cd779f92bb487b47419b061` before the candidate containing this update. Record hosted evidence against the immutable check page of the candidate that produced it. Requirements below identify the evidence scope for each verdict. PASS means an executed check passed within that scope. FAIL means a check missed its requirement. BLOCKED means an external dependency or authorization is outstanding. NOT EXECUTED means the required exercise has no verified execution here.
 
+The implementation candidate `090c057ec7d006170378c355082741d85b868e3d` registered all twenty workflows. Its genuine integrated workload and disposable clone rehearsal passed. The administrative scale workflow failed repetition 2. The reliability matrix was still running when this evidence was recorded. Phase 09F remains gated by the mandatory performance cohorts and the outstanding controlled acceptance checks. [Exact candidate checks](https://github.com/jeresaf/mukyakazze/commit/090c057ec7d006170378c355082741d85b868e3d/checks) · [Reliability matrix](https://github.com/jeresaf/mukyakazze/actions/runs/48569796684)
+
 ## Phase 09D hosted baseline
 
 GitHub returned twenty completed push workflows on each exact SHA. The run links below identify the enclosing workflow and its individual jobs.
@@ -53,7 +55,8 @@ The implementation passed 18 of 20. Scale repetition 2 and the 15-minute job fai
 | Private magazine publication | Phase 06G fixtures exercise private authorized downloads and receipts. Phase 09D exercised independent public release from verified custody. | PASS | Complete same-cycle named-recipient delivery and revocation acceptance |
 | Anonymous event and magazine serving | Phase 09D checked public event/edition projections, genuine cover digest and withdrawal. | PASS | Wider canary, public navigation, metadata, expiry and failure matrix |
 | Administrative latency and contention | Exact Phase 09D scale and reliability results below | FAIL | Paired controlled measurements and all mandatory cohorts passing |
-| Hosted integrated Phase 09E workload | `8cadfdd` genuine fixture, with measured overlap in every sampled lane and PostgreSQL write reconciliation | PASS | Controlled admission and capacity comparisons remain separate |
+| Hosted integrated Phase 09E workload | `090c057` genuine fixture, with measured overlap in every sampled lane and PostgreSQL write reconciliation | PASS | Controlled admission and capacity comparisons remain separate |
+| Disposable migration and source/projection recovery | `090c057` genuine publishing expansion, clone and prior-application probe, and replay against later trusted anchors | PASS | Repeat with target-equivalent credentials and topology under release authorization |
 | Full accessibility and owner acceptance | Phase 09D Chromium keyboard and axe evidence applies to the exercised workflow. | BLOCKED | Named staff, assistive-technology users and exact candidate in the approved exercise environment |
 | Controlled migration and rollout | Q05, applicable Q06/Q07, Q08 and Phase 07F | BLOCKED | Target prerequisites, authorized rehearsal and separate release decisions |
 
@@ -97,6 +100,8 @@ The repeated hour showed similar worker queue p95 across all three reads and a l
 
 The same SHA's first passing hour used the same four-worker, four-thread configuration and measured listing, date and reporting wall p95 of 376.54, 378.12 and 420.79 ms. Queue p95 was 332.60, 337.35 and 336.87 ms. Reporting SQL wrapper p95 was 182.78 ms. The repeat completed all 720 waves and correctness checks, with 1,436 transfers, 3,600 writes, up to 16 active lock waits and zero deadlocks or database temporary bytes. Both runs ended with 18 PostgreSQL connections. The evidence supports investigating worker admission and reporting SQL under contention. It does not isolate a worker layout or lock change that would reliably meet every gate. The reconstructed repeat report was retained locally with SHA-256 `4dffdb03ee6f7844fd5275c49a80f855fe86827acf329ebd1dfc94c98282d50f`. [Passing first hour](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661049) · [Repeated hour diagnostics](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661259)
 
+The passing hour and failed repeat registered about 129 and 183 seconds of CPU pressure stall time respectively, with no cgroup CPU throttling or TCP listen drops in either run. Peak active PostgreSQL lock waits were 14 and 16. These runner-wide counters and sampled lock states provide context for the higher queue and SQL timings. They cannot identify which individual requests waited for CPU or for a database lock. [Passing hour diagnostics](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661049) · [Failed repeat diagnostics](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661259)
+
 | SHA | Job | Baseline p95 misses | Mixed p95 misses | Sustained p95 misses | Original evidence |
 | --- | --- | --- | --- | --- | --- |
 | `2a5bb1f` | Scale rep 2 | Listing 539.47 | Date 526.82, report 512.22 | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/job/147952182928) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/artifacts/16236765957) |
@@ -105,8 +110,10 @@ The same SHA's first passing hour used the same four-worker, four-thread configu
 | `6156bfc` | Scale rep 2 | Listing 535.64 | — | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48251596240/job/148123058701) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48251596240/artifacts/16259466771) |
 | `6156bfc` | 15 minutes | Listing 545.23, date 556.03 | Publication listing 528.91, date 580.94, report 757.65 | Listing 509.26, date 512.16, report 578.18 | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48251596361/job/148123058645) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48251596361/artifacts/16260416174) |
 | `423cd21` | Scale rep 1 | Listing 574.09 | — | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48254088916/job/148131383075) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48254088916/artifacts/16261075343) |
+| `8cadfdd` | 15 minutes | — | — | Report 501.16 | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48563986552/job/149213597880) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48563986552/artifacts/16416935012) |
 | `0bf9a6b` | Scale rep 1 | Listing 521.63 | — | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48565886741/job/149220384508) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48565886741/artifacts/16415366840) |
 | `0a15e7e` | Scale rep 3 | Listing 527.79 | — | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48567640195/job/149226682124) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48567640195/artifacts/16416119304) |
+| `090c057` | Scale rep 2 | Listing 515.34 | — | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48569796651/job/149234367596) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48569796651/artifacts/16417347367) |
 
 Times are milliseconds against the unchanged 500 ms gate. The workloads still require 50,000 occurrences, 50 sessions, applicable 1,000 ms write limits, all required durations and the original correctness checks. Earlier failures and evidence remain in the [Phase 09D record](PHASE_09D_COMBINED_PUBLICATION_MANAGEMENT.md), [Phase 07E-R2 investigation](PHASE_07E_R2_PERFORMANCE_CLOSURE.md), [Phase 07E-R3 qualification](PHASE_07E_R3_CONTROLLED_LINUX_QUALIFICATION.md) and the earlier scale investigation records linked there.
 
@@ -173,6 +180,22 @@ The genuine job on `8cadfdd273a3ded56296b4fe78e4e56a09a8e0d7` completed the fixt
 | Event write and verification cycle | 4/4 | 64.00 | 67.65 | 93 |
 | Editorial update | 4/4 | 8.87 | 8.95 | 11 |
 
+The exact implementation candidate `090c057ec7d006170378c355082741d85b868e3d` repeated all 108 overlapping operations. Docker recorded 1,725.25 ms of container lifetime, with 1,659.50 ms intersecting the workload window. The new render passed six-page custody verification. PostgreSQL confirmed all four verified occurrences and all four version increments on the draft. All endpoint status and transfer digest checks passed. The artifact includes the request intervals and overlap durations for each operation, plus resource snapshots. Archive SHA-256 `9a2273dbded87f1c8ddd4c628ffd6b149e118c7b8a901f2149b854c920ac7ec5`. [Exact-candidate job](https://github.com/jeresaf/mukyakazze/actions/runs/48569796640/job/149234366647) · [Verified archive](https://github.com/jeresaf/mukyakazze/actions/runs/48569796640/artifacts/16415909965)
+
+| Lane | Overlapping operations | p50 ms | p95 and p99 ms | Max SQL queries |
+| --- | ---: | ---: | ---: | ---: |
+| Admin listing | 12/12 | 40.56 | 142.42 | 8 |
+| Admin reporting | 12/12 | 29.56 | 230.38 | 9 |
+| Event preparation queue | 12/12 | 29.29 | 70.43 | 5 |
+| Released event queue | 12/12 | 33.19 | 93.76 | 5 |
+| Released magazine queue | 12/12 | 33.37 | 54.12 | 5 |
+| Public events | 12/12 | 16.27 | 44.82 | — |
+| Public edition | 12/12 | 20.31 | 47.31 | — |
+| Public cover | 12/12 | 26.35 | 38.15 | — |
+| Private PDF | 4/4 | 125.61 | 509.00 | 104 |
+| Event write and verification cycle | 4/4 | 69.99 | 84.42 | 93 |
+| Editorial update | 4/4 | 8.87 | 11.66 | 11 |
+
 The `f1cf664` build ran the earlier read and private-download version of this workload. All 76 requests returned HTTP 200. The small sample makes p95 and p99 the maximum per lane. The in-process staff timings exclude HTTP admission. Public traffic used the anonymous loopback HTTP API.
 
 | Lane | Requests | p50 ms | p95 ms | p99 ms | Max SQL queries |
@@ -207,11 +230,13 @@ On `0bf9a6bc7f469433e60bc0815b66e4068b777d1f`, PostgreSQL returned the catalog d
 
 On `0a15e7e17faeeb867d018a07a901766b654cf143`, the after-restore fingerprint rejected the deparsed definitions of seven check constraints and one partial unique index. All eight use `IN` predicates. The follow-up compares PostgreSQL's planned expression for each predicate alongside the underlying constraint or index metadata. It also retains exact comparison of the remaining catalog objects. The failed archive SHA-256 is `128ae3052645e246ea6a2b37c420b3a4e2e470f26a23dd11360dcedcc15c9c3d`. [Failed rehearsal job](https://github.com/jeresaf/mukyakazze/actions/runs/48567640212/job/149226681865) · [Retained evidence archive](https://github.com/jeresaf/mukyakazze/actions/runs/48567640212/artifacts/16417710234)
 
+`090c057ec7d006170378c355082741d85b868e3d` passed the hosted disposable rehearsal. The PostgreSQL logical archive SHA-256 was `1a7e5e6bbffd122ddd3a93f29ce5488367dd2a1b720c122ed5beded2516a3159`. The pre-change and restored schema inventories matched across 638 objects at SHA-256 `20947596d5fb98dff27504ccd7e42f88b09ebc0946fe31d7276f3a6b77043801`. The job checked consistent migration history and no unapplied leaf migrations. The candidate and pinned previous application agreed on the two release permissions and independently verified the same private custody bytes. The source restore held sequence 1 in both streams and failed closed against later trusted sequences 3 and 5. Independently recovered projections replayed those later withdrawals. Event and magazine withdrawal measured 44 ms and 51 ms, and the recovered public surfaces continued to suppress withdrawn content. [Exact-candidate job](https://github.com/jeresaf/mukyakazze/actions/runs/48569796640/job/149234366647) · [Schema, custody and recovery evidence](https://github.com/jeresaf/mukyakazze/actions/runs/48569796640/artifacts/16415909965)
+
 ## Phase 09F entry checklist
 
 - [ ] Archive exact candidate workflow outcomes and the raw evidence for each failed job. Complete the representative genuine weekly and mixed workloads.
 - [ ] Close required security, concurrency, recovery and stream isolation tests. Rehearse restore of older disposable databases and projections against later trusted anchors.
-- [ ] Execute the disposable migration and rollback rehearsal and retain exact-candidate evidence.
+- [x] Execute the hosted disposable migration and rollback rehearsal and retain exact-candidate evidence.
 - [ ] Close the [18 Q05 gates](PHASE_07D_DISASTER_RECOVERY_AND_STORAGE.md#eighteen-q05-gates), including controlled Linux, target topology, actual operator and staff acceptance, privacy and retention, and target recovery. Complete applicable Q06/Q07 renderer and publication governance, and Q08 production privacy, accessibility, SEO, cache/invalidation and approval requirements.
 - [ ] Keep Phase 07F pending until the release gates and separate deployment authorization are satisfied. Preserve retained dashboard, data, custody and anchors.
 
