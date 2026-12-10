@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict
-from datetime import date, datetime, timedelta, time as clock
+from datetime import UTC, date, datetime, timedelta, time as clock
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 from io import BytesIO
@@ -94,6 +94,7 @@ class BrowserlessClient:
         self.csrf = None
         self.https = None
         self.https_last_use = 0.0
+        self.response_window = None
         self.layout = configured_layout()
         self.diagnostics = defaultdict(lambda: defaultdict(list))
 
@@ -129,6 +130,7 @@ class BrowserlessClient:
             headers['Origin'] = f'https://{HOST}'
         else:
             connection = HTTPConnection(HOST, fixture_port(self.layout, method, path), timeout=180)
+        wall_start = datetime.now(UTC)
         started = time.perf_counter()
         released = client_release.get()
         try:
@@ -144,6 +146,7 @@ class BrowserlessClient:
             first_byte = (time.perf_counter() - started) * 1000
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
+            self.response_window = (wall_start, wall_start + timedelta(milliseconds=elapsed))
             record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte,
                            tcp_connect_ms=tcp_connect_ms, connection_reused=reused, request_send_ms=request_send_ms,
                            acquisition_ms=(started-acquisition_start)*1000,

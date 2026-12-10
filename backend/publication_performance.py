@@ -5,15 +5,16 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile, disk_usage
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 from uuid import uuid4
 
-from performance_diagnostics import request_evidence, sample_resources
+from performance_diagnostics import request_evidence, sample_resources, system_counters
 from performance_qualification import BUDGET_MS, DAY, cohort, guard, require, summarize
 
 
@@ -84,7 +85,8 @@ def run_publication_workload(clients, total, report, *, server_pids):
     require(render_arm in ('active', 'idle', 'scheduled'), 'Unknown renderer experiment arm')
     require(render_arm == 'scheduled' or os.getenv('PERF_R2_LAYOUT') == 'control',
             'Renderer comparison requires the shared control layout')
-    render_windows, request_windows = [], []
+    render_windows, request_windows, block_resources = [], [], []
+    launched = Event()
     overlap = 0
     indexes = {client.user_id: index for index, client in enumerate(fleet)}
 
@@ -94,7 +96,8 @@ def run_publication_workload(clients, total, report, *, server_pids):
                 render_windows.append(tuple(datetime.fromisoformat(state[key])
                                             for key in ('StartedAt', 'FinishedAt')))
 
-            return render_container(*args, qualification_finished=finished, **kwargs)
+            return render_container(*args, qualification_observer=lambda _container: launched.set(),
+                                    qualification_finished=finished, **kwargs)
 
         try:
             return process_next(root, f'publication-perf-{uuid4().hex}', image, launch=launch)
@@ -102,7 +105,6 @@ def run_publication_workload(clients, total, report, *, server_pids):
             connections.close_all()
 
     def hit(client):
-        request_start = datetime.now(timezone.utc)
         index = indexes[client.user_id]
         if index == 49:
             label, status, elapsed, raw = 'custody', *client.request('GET', 'artifact-custody/usage/')
@@ -121,27 +123,34 @@ def run_publication_workload(clients, total, report, *, server_pids):
             label, path = specs[index % len(specs)]
             status, elapsed, raw = client.request('GET', path)
             require(status == 200 and isinstance(json.loads(raw), dict), 'Administrative read failed')
-        request_end = datetime.now(timezone.utc)
         diagnostics = client.diagnostics['writes' if label == 'create' else label]
         timings = {key: diagnostics[key][-1] for key in ('wsgi-ms', 'sql-ms', 'worker-queue-ms', 'body-read-ms')
                    if diagnostics.get(key)}
-        return label, status, elapsed, request_start, request_end, timings
+        return label, status, elapsed, *client.response_window, timings
 
     with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
-        if render_arm == 'idle':
-            for _ in jobs:
-                require(str(pool.submit(render).result(timeout=180)) in jobs, 'Idle arm render did not complete')
         started = monotonic()
         for wave in range(12):
-            if render_arm != 'idle' and wave in (0, 6):
+            if wave in (0, 6):
+                launched.clear()
                 worker = pool.submit(render)
+                if render_arm == 'idle':
+                    require(str(worker.result(timeout=180)) in jobs, 'Idle arm render did not complete')
+                elif render_arm == 'active':
+                    require(launched.wait(30), 'Active arm renderer did not start')
+                if render_arm != 'scheduled':
+                    block_resources.append({'first_wave': wave, 'before': system_counters()})
+                    block_start = monotonic()
             overlapping = render_arm != 'idle' and not worker.done()
             for label, status, elapsed, request_start, request_end, timings in cohort(fleet, hit):
                 outcomes[label].append((status, elapsed))
                 request_windows.append((label, status, elapsed, request_start, request_end, timings))
             overlap += int(overlapping)
-            sleep(max(0, started + (wave + 1) * 2 - monotonic()))
-            if render_arm != 'idle' and wave in (5, 11):
+            deadline = started + (wave + 1) * 2 if render_arm == 'scheduled' else block_start + (wave % 6 + 1) * 2
+            sleep(max(0, deadline - monotonic()))
+            if wave in (5, 11):
+                if render_arm != 'scheduled':
+                    block_resources[-1]['after'] = system_counters()
                 require(str(worker.result(timeout=180)) in jobs, 'Expected candidate worker did not complete')
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['waves_started_while_worker_active'] = overlap
@@ -156,6 +165,7 @@ def run_publication_workload(clients, total, report, *, server_pids):
     data['renderer_overlap'] = {
         'arm': render_arm,
         'containers': [{'start': start.isoformat(), 'end': end.isoformat()} for start, end in render_windows],
+        'timed_block_resources': block_resources,
         'requests': intervals,
         **{population: {label: summarize(rows) for label, rows in samples.items()}
            for population, samples in populations.items()},
