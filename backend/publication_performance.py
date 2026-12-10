@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile, disk_usage
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
@@ -60,6 +60,27 @@ def seed_publication(clients):
     return fleet, routes, expected, jobs, root, REAL_IMAGE, edition['id'], fixture, publisher
 
 
+def sample_renderer_cgroup(container, stopped, samples):
+    from isolated_renderer import docker
+
+    try:
+        pid = int(docker('inspect', '--format', '{{.State.Pid}}', container))
+        relative, = [line.removeprefix('0::').lstrip('/')
+                     for line in Path(f'/proc/{pid}/cgroup').read_text().splitlines() if line.startswith('0::')]
+        cgroup = Path('/sys/fs/cgroup') / relative
+        while not stopped.is_set():
+            cpu = dict(line.split() for line in (cgroup / 'cpu.stat').read_text().splitlines())
+            sample = {key: int(cpu[key]) for key in ('usage_usec', 'nr_throttled', 'throttled_usec') if key in cpu}
+            with suppress(OSError):
+                io = (cgroup / 'io.stat').read_text().split()
+                sample.update({key: sum(int(word.partition('=')[2]) for word in io if word.startswith(key + '='))
+                               for key in ('rbytes', 'wbytes')})
+            samples.append(sample)
+            stopped.wait(.05)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+
+
 def run_publication_workload(clients, total, report, *, server_pids):
     from django.db import connections
 
@@ -85,22 +106,50 @@ def run_publication_workload(clients, total, report, *, server_pids):
     require(render_arm in ('active', 'idle', 'scheduled'), 'Unknown renderer experiment arm')
     require(render_arm == 'scheduled' or os.getenv('PERF_R2_LAYOUT') == 'control',
             'Renderer comparison requires the shared control layout')
-    render_windows, request_windows, block_resources = [], [], []
+    quota = os.getenv('PERF_RENDER_CPUS')
+    require(quota is None or (quota in ('1', '2') and render_arm == 'active'), 'Invalid matched renderer quota')
+    render_windows, request_windows, block_resources, renderer_usage, phases = [], [], [], [], []
     launched = Event()
     overlap = 0
     indexes = {client.user_id: index for index, client in enumerate(fleet)}
 
     def render():
+        marks = {}
+
         def launch(*args, **kwargs):
+            stopped, samples = Event(), []
+            sampler = None
+            marks['launcher_enter'] = monotonic()
+
+            def observe(container):
+                nonlocal sampler
+                marks['docker_started_observed'] = monotonic()
+                launched.set()
+                if quota:
+                    sampler = Thread(target=sample_renderer_cgroup, args=(container, stopped, samples), daemon=True)
+                    sampler.start()
+
             def finished(state):
+                marks['docker_exit_observed'] = monotonic()
                 render_windows.append(tuple(datetime.fromisoformat(state[key])
                                             for key in ('StartedAt', 'FinishedAt')))
 
-            return render_container(*args, qualification_observer=lambda _container: launched.set(),
-                                    qualification_finished=finished, **kwargs)
+            try:
+                return render_container(*args, qualification_observer=observe, qualification_finished=finished,
+                                        qualification_cpus=int(quota) if quota else None, **kwargs)
+            finally:
+                stopped.set()
+                if sampler:
+                    sampler.join(timeout=2)
+                    renderer_usage.append({'samples': len(samples), 'latest': samples[-1] if samples else None})
+                marks['launcher_exit'] = monotonic()
 
         try:
-            return process_next(root, f'publication-perf-{uuid4().hex}', image, launch=launch)
+            marks['worker_enter'] = monotonic()
+            job = process_next(root, f'publication-perf-{uuid4().hex}', image, launch=launch)
+            phases.append({key: round((timestamp - marks['worker_enter']) * 1000, 3)
+                           for key, timestamp in {**marks, 'worker_exit': monotonic()}.items()})
+            return job
         finally:
             connections.close_all()
 
@@ -124,8 +173,10 @@ def run_publication_workload(clients, total, report, *, server_pids):
             status, elapsed, raw = client.request('GET', path)
             require(status == 200 and isinstance(json.loads(raw), dict), 'Administrative read failed')
         diagnostics = client.diagnostics['writes' if label == 'create' else label]
-        timings = {key: diagnostics[key][-1] for key in ('wsgi-ms', 'sql-ms', 'worker-queue-ms', 'body-read-ms')
-                   if diagnostics.get(key)}
+        timings = {key: diagnostics[key][-1] for key in (
+            'wsgi-ms', 'sql-ms', 'worker-queue-ms', 'body-read-ms', 'proxy-admission-ms',
+            'thread-before-wsgi-ms', 'directory-lock-acquire-ms', 'directory-lock-hold-ms',
+        ) if diagnostics.get(key)}
         return label, status, elapsed, *client.response_window, timings
 
     with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
@@ -164,6 +215,9 @@ def run_publication_workload(clients, total, report, *, server_pids):
                           'wall_ms': round(elapsed, 3), 'overlap_ms': round(seconds * 1000, 3), 'timings': timings})
     data['renderer_overlap'] = {
         'arm': render_arm,
+        'cpu_quota': int(quota) if quota else None,
+        'last_running_cgroup_samples': renderer_usage,
+        'worker_phase_ms_since_entry': phases,
         'containers': [{'start': start.isoformat(), 'end': end.isoformat()} for start, end in render_windows],
         'timed_block_resources': block_resources,
         'requests': intervals,

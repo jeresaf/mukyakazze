@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${POSTGRES_DB:-} == muk_perf_ci && ${POSTGRES_HOST:-} == 127.0.0.1 ]]
 [[ ${PG_CONTAINER:?} =~ ^[a-f0-9]{64}$ ]]
-baseline=876c67c556342eed5f9be38735cb7f799e27d87a
+baseline=0b6e34409ddb675d68a4e1a8aec05e6cea406330
 candidate=${GITHUB_SHA:?}
 workspace=$PWD
 root=$(mktemp -d "$RUNNER_TEMP/muk-07er-pair.XXXXXXXX")
@@ -34,7 +34,7 @@ SQL
         cd "$backend"
         python manage.py migrate --noinput >/dev/null
         GITHUB_SHA="$source" PYTHONPATH="$backend:$backend/tests" \
-        PERF_OPS_OCCUPANCY=1 PERF_OPS_ATTRIBUTION=1 PERF_OPS_COMPARISON=1 \
+        PERF_OPS_OCCUPANCY=1 PERF_OPS_ATTRIBUTION=1 PERF_OPS_COMPARISON=1 PERF_ADVISORY_TIMING=1 \
         PERF_PUBLICATION_MIXED=1 PERF_PUBLICATION_ENDURANCE=1 PERF_OPS_DURATION=120 \
         MUK_MAGAZINE_SIMULATION=1 MUK_GATEWAY_REAL_RENDER_IMAGE="$RENDERER_IMAGE" \
         MUK_RENDER_ARTIFACT_ROOT="$data/custody" PERF_PUBLICATION_SCRATCH="$data/scratch" \

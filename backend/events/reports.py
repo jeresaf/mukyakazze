@@ -21,6 +21,10 @@ REPORT_DIMENSIONS = ('status', 'is_cancelled', 'editorial_date', 'event__categor
                      'venue_id', 'venue__name', 'venue__area_id', 'venue__area__name', 'venue__area__city__name')
 
 
+STAFF_DIMENSIONS = (('event__created_by_id', 'creator_occurrences'), ('submitted_by_id', 'current_submissions'),
+                    ('assigned_collector_id', 'collection_assignments'), ('assigned_reviewer_id', 'review_assignments'))
+
+
 class ReportAccess(permissions.BasePermission):
     def has_permission(self, request, view):
         u = request.user
@@ -48,18 +52,16 @@ def breakdown(rows, id_key, label_keys):
 
 
 @transaction.atomic
-def build_report(user, params):
-    start,end = period(params)
+def report_snapshot(user, start, end):
+    """Materialize report inputs while occurrence and issue updates are fenced."""
     directory_lock(shared=True)
     qs = scope(user).filter(editorial_date__range=(start,end))
     # Aggregate identical report dimensions in PostgreSQL; do not transmit
     # one dictionary (or UUID in a large IN list) per occurrence.
     include_staff = user.has_perm('accounts.manage_accounts')
     dimensions = list(REPORT_DIMENSIONS)
-    staff_dimensions = [('event__created_by_id','creator_occurrences'),('submitted_by_id','current_submissions'),
-                        ('assigned_collector_id','collection_assignments'),('assigned_reviewer_id','review_assignments')]
     if include_staff:
-        dimensions.extend(key for key, _ in staff_dimensions)
+        dimensions.extend(key for key, _ in STAFF_DIMENSIONS)
     # A bounded set of source IDs preserves the existing 5000-record cap,
     # even when all occurrences share identical grouping dimensions.
     # Keep the date restriction on the outer query so PostgreSQL can use the
@@ -71,17 +73,44 @@ def build_report(user, params):
     if total>5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
     active = [r for r in rows if not r['is_cancelled']]
-    active_count = sum(r['occurrence_count'] for r in active)
-    statuses = Counter(); dates = Counter()
-    for r in active:
-        statuses[r['status']] += r['occurrence_count']
-        dates[r['editorial_date']] += r['occurrence_count']
     # Keep review history per occurrence, not per aggregate group. The shared
     # directory lock continues to fence occurrence writers across both reads.
     active_ids = qs.filter(is_cancelled=False).order_by().values('pk')
     decisions = list(Verification.objects.filter(occurrence_id__in=active_ids,action__in=['submit','review','verify','return','reject','reopen']).order_by('occurrence_id','version').values('occurrence_id','actor_id','action','created_at')[:20001])
     if len(decisions)>20000:
         raise serializers.ValidationError('More than 20000 review actions; narrow the report dates.')
+    users = None
+    if include_staff:
+        actor_ids = {r[key] for r in active for key, _ in STAFF_DIMENSIONS if r[key]}
+        actor_ids.update(d['actor_id'] for d in decisions if d['action'] == 'verify')
+        users = dict(User.objects.filter(pk__in=actor_ids).values_list('pk', 'display_name'))
+    issue_rows = None
+    if user.has_perm('editorial.view_issue'):
+        cohort = Issue.objects.filter(week_start__range=(start,end))
+        # The shared directory lock prevents issue writers from changing this
+        # cohort between the existence check and the locked readiness scan.
+        if cohort.exists():
+            report_issue_lock()
+            issues = list(cohort.select_for_update().order_by('week_start','pk'))
+        else:
+            issues = []
+        issue_rows = []
+        for i in issues:
+            state=review_state(i,user)
+            counts = i.entries.aggregate(selected=Count('pk'), picks=Count('pk', filter=Q(rank__isnull=False)),
+                                         paid_disclosures=Count('pk', filter=Q(paid_feature=True)))
+            issue_rows.append({'number':i.number,'week_start':i.week_start.isoformat(),'state':state['state'],'ready':state['ready'], 'checks_passed':sum(c['passed'] for c in state['checks']),'checks_total':len(state['checks']), **counts})
+    return total, active, decisions, users, issue_rows
+
+
+def build_report(user, params):
+    start, end = period(params)
+    total, active, decisions, users, issues = report_snapshot(user, start, end)
+    active_count = sum(r['occurrence_count'] for r in active)
+    statuses = Counter(); dates = Counter()
+    for r in active:
+        statuses[r['status']] += r['occurrence_count']
+        dates[r['editorial_date']] += r['occurrence_count']
     last_submit = {}; durations = []; actions = Counter()
     for d in decisions:
         key,action = d['occurrence_id'],d['action']; actions[action]+=1
@@ -97,32 +126,16 @@ def build_report(user, params):
               'areas':breakdown(active,'venue__area_id',['venue__area__city__name','venue__area__name']),
               'by_date':[{'label':d.isoformat(),'count':n} for d,n in sorted(dates.items())],
               'verification':{'actions':[{'label':s,'count':actions[s]} for s in ('submit','review','verify','return','reject','reopen')], 'completed_cycles':len(durations),'mean_hours':round(sum(durations)/len(durations),2) if durations else None},
-              'staff':None,'issues':None}
-    if include_staff:
+              'staff':None,'issues':issues}
+    if users is not None:
         staff = defaultdict(Counter)
         for r in active:
-            for key,label in staff_dimensions:
+            for key,label in STAFF_DIMENSIONS:
                 if r[key]: staff[r[key]][label]+=r['occurrence_count']
         for d in decisions:
             if d['action']=='verify': staff[d['actor_id']]['verify_actions']+=1
-        users = User.objects.in_bulk(staff)
         fields = ('creator_occurrences','current_submissions','collection_assignments','review_assignments','verify_actions')
-        report['staff']=[{'id':str(k),'label':users[k].display_name or str(k),**{f:v[f] for f in fields}} for k,v in sorted(staff.items(),key=lambda x:str(x[0])) if k in users]
-    if user.has_perm('editorial.view_issue'):
-        cohort = Issue.objects.filter(week_start__range=(start,end))
-        # The shared directory lock prevents issue writers from changing this
-        # cohort between the existence check and the locked readiness scan.
-        if cohort.exists():
-            report_issue_lock()
-            issues = list(cohort.select_for_update().order_by('week_start','pk'))
-        else:
-            issues = []
-        report['issues']=[]
-        for i in issues:
-            state=review_state(i,user)
-            counts = i.entries.aggregate(selected=Count('pk'), picks=Count('pk', filter=Q(rank__isnull=False)),
-                                         paid_disclosures=Count('pk', filter=Q(paid_feature=True)))
-            report['issues'].append({'number':i.number,'week_start':i.week_start.isoformat(),'state':state['state'],'ready':state['ready'], 'checks_passed':sum(c['passed'] for c in state['checks']),'checks_total':len(state['checks']), **counts})
+        report['staff']=[{'id':str(k),'label':users[k] or str(k),**{f:v[f] for f in fields}} for k,v in sorted(staff.items(),key=lambda x:str(x[0])) if k in users]
     return report
 
 

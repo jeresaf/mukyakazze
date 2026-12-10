@@ -2,6 +2,7 @@ from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
 import pytest
+from django.db import connection
 from django.test import Client
 from django.utils import timezone
 from openpyxl import load_workbook
@@ -23,6 +24,23 @@ def test_reports_restricted(role):
 def test_reports_anonymous():
     assert Client().get(URL+PERIOD).status_code == 403
     assert Client().get(URL+'export/'+PERIOD).status_code == 403
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
+def test_report_formats_after_snapshot_transaction():
+    from events import reports
+
+    client, _, _ = staff('Editor')
+    original = reports.breakdown
+
+    def check_transaction(*args):
+        assert not connection.in_atomic_block
+        return original(*args)
+
+    with patch.object(reports, 'breakdown', side_effect=check_transaction) as breakdown:
+        response = client.get(URL + PERIOD)
+    assert response.status_code == 200
+    assert breakdown.call_count == 3
 
 
 def test_cohort_counts_and_editor_privacy(occurrences):

@@ -1,4 +1,6 @@
 """Publication staff and recipient routes have separate query and permission boundaries."""
+from types import SimpleNamespace
+
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -17,7 +19,7 @@ from accounts.serializers import StrictSerializer
 from accounts.strong_auth import require_step_up
 from .custody import custody_lock, open_download
 from .models import (ArtifactVersion, DistributionEvent, Issue, MagazinePublication, PublicationDecision,
-                     PublicationRecipient, PublicationVersion, RenderArtifact, RenderJob)
+                     PublicationRecipient, PublicationVersion, RenderJob)
 from .publication import (AUDIENCE, AUTHORIZE, DISTRIBUTE, MAX_GRANT_DAYS, PERMISSIONS, PREPARE, RELEASE,
                           DeliveryLimit, PublicationConflict, State, binding, can_deliver, change_recipient,
                           prepare, published_files, record_delivery, reserve_download, simulation_enabled, transition)
@@ -254,7 +256,8 @@ class ReceivedArtifact(APIView):
             files = published_files(grant.version.custody)
             if name not in files:
                 raise NotFound()
-            artifact = job.artifacts.get(name=name)
+            # published_files checked the current artifact rows against the custody manifest.
+            artifact = SimpleNamespace(**files[name])
             data = open_download(job, artifact, inventory=set(files) | {'caption.txt'})
             record_delivery(grant_id, request.user, name, artifact.sha256)
             filename = f'mukyakazze-{grant.version.publication.issue.number}-v{grant.version.issue_version}-{name}'
@@ -267,7 +270,7 @@ class ReceivedArtifact(APIView):
             return response
         except DeliveryLimit:
             return Response({'message': 'Download limit reached. Try again shortly.'}, status=429)
-        except (PublicationConflict, SnapshotConflict, RenderArtifact.DoesNotExist, RenderIntegrityError, PermissionDenied, OSError):
+        except (PublicationConflict, SnapshotConflict, RenderIntegrityError, PermissionDenied, OSError):
             raise NotFound() from None
         finally:
             if data is not None:

@@ -35,17 +35,22 @@ def verify_local_engine():
 
 def render_container(name, input_path, output, digest, image, container_changed, before_start=None, *,
                      publication_candidate=False, qualification_cpuset=None, qualification_observer=None,
-                     qualification_finished=None):
+                     qualification_finished=None, qualification_cpus=None):
     require(IMAGE_ID.fullmatch(image), 'Use an exact local image ID, not a mutable tag')
     require(NAME.fullmatch(name) and all(',' not in str(path) and '\n' not in str(path)
                                         for path in (input_path, output)), 'Unsupported renderer name or path')
     verify_local_engine()
+    require(qualification_cpus is None or (os.getenv('GITHUB_ACTIONS') == 'true'
+            and os.getenv('PERF_DISPOSABLE_DATABASE') == 'muk_perf_ci'
+            and os.getenv('POSTGRES_DB') == 'muk_perf_ci' and qualification_cpus in (1, 2)),
+            'Renderer quota override requires disposable hosted qualification')
+    cpus = 2 if qualification_cpus is None else qualification_cpus
     require(docker('image', 'inspect', '--format', '{{.Id}}', image) == image, 'Local renderer image not found')
     container_changed('UNKNOWN')
     cid = docker('create', '--pull', 'never', '--name', name, '--label', f'{LABEL}={name}',
                  '--log-driver', 'none',
                  '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                 '--user', f'{os.getuid()}:{os.getgid()}', '--init', '--cpus', '2', '--memory', '2g',
+                 '--user', f'{os.getuid()}:{os.getgid()}', '--init', '--cpus', str(cpus), '--memory', '2g',
                  *(['--cpuset-cpus', qualification_cpuset] if qualification_cpuset else []),
                  '--memory-swap', '2g', '--pids-limit', '256', '--shm-size', '256m',
                  '--tmpfs', '/tmp:rw,nosuid,nodev,size=768m',
@@ -61,7 +66,7 @@ def render_container(name, input_path, output, digest, image, container_changed,
         mounts = {(entry['Type'], entry['Source'], entry['Destination'], entry['RW'])
                   for entry in inspect['Mounts'] if entry['Type'] != 'tmpfs'}
         require(cfg['NetworkMode'] == 'none' and cfg['ReadonlyRootfs'] and not cfg['Privileged']
-                and cfg['Memory'] == cfg['MemorySwap'] == 2 * 1024**3 and cfg['NanoCpus'] == 2_000_000_000
+                and cfg['Memory'] == cfg['MemorySwap'] == 2 * 1024**3 and cfg['NanoCpus'] == cpus * 1_000_000_000
                 and cfg['PidsLimit'] == 256 and cfg['ShmSize'] == 256 * 1024**2 and cfg['CapDrop'] == ['ALL']
                 and cfg['Init'] and cfg['LogConfig']['Type'] == 'none'
                 and cfg['Tmpfs'] == {'/tmp': 'rw,nosuid,nodev,size=768m'}
