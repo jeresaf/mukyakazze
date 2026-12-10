@@ -29,7 +29,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import load_workbook
 from PIL import Image, PngImagePlugin
-from psycopg import sql
+from psycopg import connect, sql
 
 from accounts.models import User
 from editorial.custody import verify_version
@@ -297,10 +297,60 @@ def source_database_tools():
 
 
 def schema_fingerprint(env):
-    schema = subprocess.check_output(['pg_dump', '--schema-only', '--no-owner'], env=env, timeout=45)
-    # pg_dump emits a random restriction token on each invocation.
-    return sha256(b'\n'.join(line for line in schema.splitlines()
-                            if not line.startswith((b'\\restrict ', b'\\unrestrict ')))).hexdigest()
+    with connect(dbname=env['PGDATABASE'], user=env['PGUSER'], password=env['PGPASSWORD'],
+                 host=env['PGHOST'], port=env['PGPORT'], connect_timeout=5) as database:
+        with database.cursor() as cursor:
+            cursor.execute("""
+                WITH relations AS (
+                    SELECT c.* FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'public'
+                ), definitions AS (
+                    SELECT 'relation' AS kind, relname AS name,
+                        jsonb_build_array(relkind, relpersistence, pg_get_userbyid(relowner),
+                                          relacl, relrowsecurity, relforcerowsecurity) AS definition
+                    FROM relations WHERE relkind IN ('r', 'p', 'S', 'v', 'm')
+                    UNION ALL
+                    SELECT 'columns', c.relname,
+                        jsonb_agg(jsonb_build_array(a.attname, format_type(a.atttypid, a.atttypmod),
+                            a.attnotnull, a.attidentity, a.attgenerated, a.attacl,
+                            pg_get_expr(d.adbin, d.adrelid)) ORDER BY a.attnum)
+                    FROM relations c JOIN pg_attribute a ON a.attrelid = c.oid
+                    LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+                    WHERE c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+                    GROUP BY c.relname
+                    UNION ALL
+                    SELECT 'constraint', c.relname || '.' || k.conname, to_jsonb(pg_get_constraintdef(k.oid))
+                    FROM relations c JOIN pg_constraint k ON k.conrelid = c.oid
+                    UNION ALL
+                    SELECT 'index', c.relname, to_jsonb(pg_get_indexdef(c.oid))
+                    FROM relations c WHERE c.relkind IN ('i', 'I')
+                    UNION ALL
+                    SELECT 'trigger', c.relname || '.' || t.tgname,
+                        jsonb_build_array(t.tgenabled, pg_get_triggerdef(t.oid))
+                    FROM relations c JOIN pg_trigger t ON t.tgrelid = c.oid WHERE NOT t.tgisinternal
+                    UNION ALL
+                    SELECT 'function', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+                        to_jsonb(pg_get_functiondef(p.oid))
+                    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
+                    UNION ALL
+                    SELECT 'sequence', c.relname, to_jsonb(s) - 'seqrelid'
+                    FROM relations c JOIN pg_sequence s ON s.seqrelid = c.oid
+                    UNION ALL
+                    SELECT 'view', c.relname, to_jsonb(pg_get_viewdef(c.oid))
+                    FROM relations c WHERE c.relkind IN ('v', 'm')
+                )
+                SELECT kind, name, definition::text FROM definitions ORDER BY kind, name, definition::text
+            """)
+            return {f'{kind}:{name}': sha256(definition.encode()).hexdigest()
+                    for kind, name, definition in cursor.fetchall()}
+
+
+def verify_clone_schema(env, expected):
+    restored = schema_fingerprint(env)
+    changes = sorted(key for key in expected.keys() | restored.keys() if expected.get(key) != restored.get(key))
+    assert not changes, ('Restored schema objects changed', changes)
+    return sha256(canonical(restored)).hexdigest()
 
 
 def qualify_older_source(dump, profiles, expected_schema, custody_id):
@@ -312,7 +362,8 @@ def qualify_older_source(dump, profiles, expected_schema, custody_id):
     clone_env = {**env, 'POSTGRES_DB': destination, 'PGDATABASE': destination}
     candidate_manage = [sys.executable, str(ROOT / 'backend/manage.py')]
     prior_manage = [sys.executable, str(Path(os.environ['MUK_PHASE09E_PRIOR_ROOT']) / 'backend/manage.py')]
-    evidence = {'backup_schema_sha256': expected_schema, 'previous_application': os.environ['MUK_PHASE09E_PRIOR_SHA'],
+    evidence = {'backup_schema_sha256': sha256(canonical(expected_schema)).hexdigest(),
+                'schema_objects': len(expected_schema), 'previous_application': os.environ['MUK_PHASE09E_PRIOR_SHA'],
                 'streams': {}}
     with dump.open('rb') as data:
         evidence['backup_sha256'] = file_digest(data, 'sha256').hexdigest()
@@ -322,7 +373,7 @@ def qualify_older_source(dump, profiles, expected_schema, custody_id):
         with dump.open('rb') as data:
             subprocess.run(['pg_restore', '--exit-on-error', '--single-transaction', '--no-owner', '--dbname', destination],
                            stdin=data, env=env, capture_output=True, check=True, timeout=45)
-        assert schema_fingerprint(clone_env) == expected_schema
+        verify_clone_schema(clone_env, expected_schema)
         subprocess.run([*candidate_manage, 'migrate', '--noinput'], env=clone_env, check=True, timeout=45)
         subprocess.run([*prior_manage, 'migrate', '--check'], env=clone_env, check=True, timeout=45)
         subprocess.run([*prior_manage, 'check'], env=clone_env, check=True, timeout=45)
@@ -345,8 +396,7 @@ print(json.dumps({'permissions': sorted(actor.get_all_permissions()), 'manifest'
             outputs.append(json.loads(output))
         assert outputs[0] == outputs[1] and magazine.RELEASE in outputs[0]['permissions']
         evidence['application_probe'] = outputs[0]
-        evidence['restored_schema_sha256'] = schema_fingerprint(clone_env)
-        assert evidence['restored_schema_sha256'] == expected_schema
+        evidence['restored_schema_sha256'] = verify_clone_schema(clone_env, expected_schema)
         connection.close()
         cfg['NAME'] = destination
         executor = MigrationExecutor(connection)
