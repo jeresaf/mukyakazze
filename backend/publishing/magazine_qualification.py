@@ -31,7 +31,7 @@ from psycopg import sql
 
 from accounts.models import User
 from editorial.custody import verify_version
-from editorial.models import IssueEvent, RenderJob
+from editorial.models import Issue, IssueEvent, RenderJob
 from editorial.render_storage import PosixCustody
 from editorial.render_worker import process_next, worker_root
 from events.models import Event, Occurrence, Price
@@ -334,7 +334,10 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
     operations = {
         'admin_listing': (collector, ADMIN + 'events/', {'page': 1}),
         'admin_reporting': (collector, ADMIN + 'reports/', {'from': date, 'to': date}),
-        'publication_queue': (release, ADMIN + 'publication-workspace/', {'stream': 'events'}),
+        'event_preparation_queue': (release, ADMIN + 'publication-workspace/', {'stream': 'events'}),
+        'released_event_queue': (release, ADMIN + 'publication-workspace/',
+                                 {'stream': 'events', 'status': 'released'}),
+        'magazine_queue': (release, ADMIN + 'publication-workspace/', {'stream': 'magazine', 'status': 'released'}),
         'public_events': (None, '/api/public/v1/events', {}),
         'public_edition': (None, edition_api, {}),
         'public_cover': (None, cover_api, {}),
@@ -343,13 +346,14 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
 
     def exercise(name, staff, path, filters):
         client = None
-        samples, counts = [], []
+        samples, counts, windows = [], [], []
         try:
             if staff:
                 client = Client(enforce_csrf_checks=True, HTTP_HOST='127.0.0.1')
                 client.cookies = staff.cookies.copy()
             rounds = 4 if name == 'private_pdf' else 12
             for _ in range(rounds):
+                window_start = timezone.now()
                 started = time.monotonic()
                 if client:
                     with CaptureQueriesContext(connection) as queries:
@@ -362,6 +366,9 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
                             for chunk in response.streaming_content:
                                 digest.update(chunk)
                             assert digest.hexdigest() == private_digest
+                    elif name in ('released_event_queue', 'magazine_queue'):
+                        rows = response.json()['rows']
+                        assert len(rows) == 1 and not response.json()['has_next']
                     else:
                         assert response.json()
                     counts.append(len(queries))
@@ -374,7 +381,9 @@ def qualify_concurrent_reads(collector, release, date, edition_api, cover_api, c
                     else:
                         assert json.loads(data)['edition']['download'] is None
                 samples.append((200, (time.monotonic() - started) * 1000))
-            return {'latency': summarize(samples), 'sql_queries_max': max(counts, default=None)}
+                windows.append((window_start, timezone.now()))
+            return {'latency': summarize(samples), 'sql_queries_max': max(counts, default=None),
+                    'windows': windows}
         finally:
             connection.close()
 
@@ -391,7 +400,11 @@ def exercise_weekly_writes(collector, verifier, editor, original):
     issue = post(editor, 'issues/', {'number': 609, 'week_start': week.isoformat()}, 201)
     measurements = {'event_intake': [], 'editorial_updates': []}
     counts = {'event_intake': [], 'editorial_updates': []}
+    windows = {'event_intake': [], 'editorial_updates': []}
+    verified_ids = []
+    initial_version = issue['version']
     for index in range(4):
+        window_start = timezone.now()
         started = time.monotonic()
         with CaptureQueriesContext(connection) as queries:
             record = post(collector, 'events/', {
@@ -401,17 +414,26 @@ def exercise_weekly_writes(collector, verifier, editor, original):
                 'source': CANARY, 'price_type': 'UNKNOWN', 'amount_ugx': None,
             }, 201)
             assert verify_occurrence(collector, verifier, record)['status'] == 'VERIFIED'
+        verified_ids.append(record['id'])
+        windows['event_intake'].append((window_start, timezone.now()))
         counts['event_intake'].append(len(queries))
         measurements['event_intake'].append((200, (time.monotonic() - started) * 1000))
 
+        window_start = timezone.now()
         started = time.monotonic()
         with CaptureQueriesContext(connection) as queries:
             issue = post(editor, f"issues/{issue['id']}/", {
                 'expected_version': issue['version'], 'picks_intro': f'Invented draft notes {index}',
             }, 200, method='patch')
+        windows['editorial_updates'].append((window_start, timezone.now()))
         counts['editorial_updates'].append(len(queries))
         measurements['editorial_updates'].append((200, (time.monotonic() - started) * 1000))
-    return {name: {'latency': summarize(samples), 'sql_queries_max': max(counts[name])}
+    assert Occurrence.objects.filter(pk__in=verified_ids, status='VERIFIED').count() == 4
+    stored_issue = Issue.objects.get(pk=issue['id'])
+    assert stored_issue.version == initial_version + 4 == issue['version']
+    assert stored_issue.picks_intro == 'Invented draft notes 3'
+    return {name: {'latency': summarize(samples), 'sql_queries_max': max(counts[name]),
+                   'windows': windows[name]}
             for name, samples in measurements.items()}
 
 
@@ -428,16 +450,16 @@ def qualify_renderer_overlap(editor, source_job, workload):
     render_window = {}
 
     def launch(name, source, destination, digest, image, container_changed, before_start, **options):
-        def observed_start():
-            before_start()
-            render_window['start'] = timezone.now()
+        def observed_start(_container_id):
             launched.set()
 
-        try:
-            return render_container(name, source, destination, digest, image, container_changed,
-                                    observed_start, **options)
-        finally:
-            render_window['end'] = timezone.now()
+        def record_window(state):
+            render_window['start'] = datetime.fromisoformat(state['StartedAt'])
+            render_window['end'] = datetime.fromisoformat(state['FinishedAt'])
+
+        return render_container(name, source, destination, digest, image, container_changed,
+                                before_start, qualification_observer=observed_start,
+                                qualification_finished=record_window, **options)
 
     def render():
         try:
@@ -450,7 +472,10 @@ def qualify_renderer_overlap(editor, source_job, workload):
         future = pool.submit(render)
         deadline = time.monotonic() + 20
         while not launched.wait(.05):
-            assert not future.done() and time.monotonic() < deadline, 'The isolated renderer did not start'
+            if future.done():
+                future.result()
+                raise AssertionError('The isolated renderer did not start')
+            assert time.monotonic() < deadline, 'The isolated renderer did not start'
         workload_start = timezone.now()
         samples = workload()
         workload_end = timezone.now()
@@ -458,10 +483,27 @@ def qualify_renderer_overlap(editor, source_job, workload):
     queued.refresh_from_db()
     assert queued.state == RenderJob.State.SUCCEEDED and queued.image_id == source_job.image_id
     overlap = min(workload_end, render_window['end']) - max(workload_start, render_window['start'])
-    assert overlap.total_seconds() > 0, 'No workload overlapped the genuine render'
+    for lane in samples['lanes'].values():
+        windows = lane.pop('windows')
+        lane['render_overlapping_operations'] = sum(
+            max(start, render_window['start']) < min(end, render_window['end'])
+            for start, end in windows
+        )
+        lane['operation_intervals'] = [
+            {'start': start.isoformat(), 'end': end.isoformat(),
+             'render_overlap_ms': round(max(0, (
+                 min(end, render_window['end']) - max(start, render_window['start'])
+             ).total_seconds()) * 1_000, 3)}
+            for start, end in windows
+        ]
+    assert any(lane['render_overlapping_operations'] for lane in samples['lanes'].values()), (
+        'No measured operation overlapped the genuine render'
+    )
     verify_version(PosixCustody(), queued.custody)
     samples['renderer'] = {
         'queue_depth_before_claim': queue_depth, 'page_count': queued.page_count,
+        'container_started_at': render_window['start'].isoformat(),
+        'container_finished_at': render_window['end'].isoformat(),
         'queue_ms': round((queued.started_at - queued.created_at).total_seconds() * 1_000, 2),
         'render_ms': round((queued.finished_at - queued.started_at).total_seconds() * 1_000, 2),
         'workload_overlap_ms': round(overlap.total_seconds() * 1_000, 2),

@@ -34,7 +34,8 @@ def verify_local_engine():
 
 
 def render_container(name, input_path, output, digest, image, container_changed, before_start=None, *,
-                     publication_candidate=False, qualification_cpuset=None, qualification_observer=None):
+                     publication_candidate=False, qualification_cpuset=None, qualification_observer=None,
+                     qualification_finished=None):
     require(IMAGE_ID.fullmatch(image), 'Use an exact local image ID, not a mutable tag')
     require(NAME.fullmatch(name) and all(',' not in str(path) and '\n' not in str(path)
                                         for path in (input_path, output)), 'Unsupported renderer name or path')
@@ -79,6 +80,8 @@ def render_container(name, input_path, output, digest, image, container_changed,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=cli_environment())
         result = json.loads(docker('inspect', cid))[0]['State']
         require(result['ExitCode'] == 0 and not result['OOMKilled'] and not result['Running'], 'Renderer failed')
+        if qualification_finished:
+            qualification_finished(result)
     finally:
         # Leave ownership uncertain until the daemon confirms removal.
         docker('rm', '-f', '-v', cid)
