@@ -350,7 +350,11 @@ def verify_clone_schema(env, expected):
     restored = schema_fingerprint(env)
     changes = sorted(key for key in expected.keys() | restored.keys() if expected.get(key) != restored.get(key))
     assert not changes, ('Restored schema objects changed', changes)
-    return sha256(canonical(restored)).hexdigest()
+    return schema_digest(restored)
+
+
+def schema_digest(definitions):
+    return sha256(json.dumps(definitions, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def qualify_older_source(dump, profiles, expected_schema, custody_id):
@@ -362,7 +366,7 @@ def qualify_older_source(dump, profiles, expected_schema, custody_id):
     clone_env = {**env, 'POSTGRES_DB': destination, 'PGDATABASE': destination}
     candidate_manage = [sys.executable, str(ROOT / 'backend/manage.py')]
     prior_manage = [sys.executable, str(Path(os.environ['MUK_PHASE09E_PRIOR_ROOT']) / 'backend/manage.py')]
-    evidence = {'backup_schema_sha256': sha256(canonical(expected_schema)).hexdigest(),
+    evidence = {'backup_schema_sha256': schema_digest(expected_schema),
                 'schema_objects': len(expected_schema), 'previous_application': os.environ['MUK_PHASE09E_PRIOR_SHA'],
                 'streams': {}}
     with dump.open('rb') as data:
