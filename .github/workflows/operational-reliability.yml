@@ -8,6 +8,10 @@ on:
         description: Run the independent 60-minute synthetic profile
         type: boolean
         default: true
+      renderer_quota:
+        description: Run a new renderer quota comparison when supported by new evidence
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -109,8 +113,29 @@ jobs:
           path: backend/performance-results.json
           if-no-files-found: warn
           retention-days: 30
+  renderer-quota-evidence-replay:
+    # Replay the retained archive on the tooling follow-up only.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production' && github.event.before == 'c982a4a0bab10394df95dfc91f11ae144aaee4ba'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Verify archived renderer quota diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="$RUNNER_TEMP/renderer-quota.zip"
+          reports="$RUNNER_TEMP/renderer-quota"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16432560020/zip" > "$archive"
+          printf '%s  %s\n' 461e0bd8e7da64f00616949a59a7f51b65044427c74404facf1ec2ea67de2b5a "$archive" | sha256sum --check --strict
+          unzip -q "$archive" -d "$reports"
+          python scripts/summarize-worker-layouts.py "$reports" renderer-quota
   worker-layout-comparison:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex/phase-05-admin-production'
+    if: github.event_name == 'workflow_dispatch' && inputs.renderer_quota && github.ref == 'refs/heads/codex/phase-05-admin-production'
     runs-on: ubuntu-24.04
     timeout-minutes: 38
     strategy:

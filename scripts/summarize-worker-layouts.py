@@ -53,7 +53,12 @@ def summarize(root, alternative):
                 and bool(rendering.get('overlapping')) == active
             )
             if alternative == 'renderer-quota':
-                trial['renderer_overlap']['cpu_quota'] = rendering.get('cpu_quota')
+                trial['renderer_overlap'].update({
+                    key: rendering.get(key) for key in (
+                        'cpu_quota', 'last_running_cgroup_samples', 'worker_phase_ms_since_entry',
+                        'containers', 'timed_block_resources',
+                    )
+                })
                 trial['profile_valid'] &= rendering.get('cpu_quota') == (1 if alternative_arm else 2)
         trial['groups'] = {
             name: {
@@ -82,6 +87,17 @@ def summarize(root, alternative):
     result = {'alternative': alternative, 'order': LABELS, 'complete': bool(valid),
               'trials': trials, 'alternative_minus_control_p95_ms': deltas}
     (root / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
+    if alternative == 'renderer-quota':
+        print(json.dumps({
+            'source_commit': allocation['source_commit'],
+            'complete': bool(valid),
+            'renderer_overlap': {label: trial.get('renderer_overlap') for label, trial in trials.items()},
+            'latency_targets_met': {
+                label: {group: data['latency_targets_met'] for group, data in trial['groups'].items()}
+                for label, trial in trials.items()
+            },
+            'alternative_minus_control_p95_ms': deltas,
+        }))
     return bool(valid)
 
 

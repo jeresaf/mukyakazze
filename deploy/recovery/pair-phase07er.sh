@@ -64,6 +64,7 @@ out, baseline, candidate = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 labels = ("baseline-first", "candidate-second", "candidate-first", "baseline-second")
 sources = (baseline, candidate, candidate, baseline)
 reports = {}
+latency_gates = {}
 for label, source in zip(labels, sources):
     report = json.loads((out / f"{label}.json").read_text())
     assert report["source_commit"] == source
@@ -75,6 +76,17 @@ for label, source in zip(labels, sources):
     }}
     assert all(section["correctness_passed"] for section in sections.values())
     assert report["publication_endurance"]["requested_duration_seconds"] == 120
+    latency_gates[label] = {
+        group: {
+            "latency_targets_met": section["latency_targets_met"],
+            "measurements": {
+                metric: {key: value[key] for key in ("p95_ms", "budget_p95_ms", "budget_met")}
+                for metric, value in section["measurements"].items()
+                if value["budget_p95_ms"] is not None
+            },
+        }
+        for group, section in sections.items()
+    }
     reports[label] = {
         group: {metric: value["p95_ms"] for metric, value in section["measurements"].items()
                 if metric in {"listing", "date_filter", "report", "publication_download"}}
@@ -95,6 +107,7 @@ result = {
         "BASELINE_TREE", "CANDIDATE_TREE", "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256"
     )},
     "p95_ms": reports, "candidate_minus_baseline_p95_ms": deltas,
+    "latency_gates": latency_gates,
 }
 (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
 print(json.dumps(result))
