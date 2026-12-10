@@ -5,6 +5,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from accounts.models import AuditEvent, User
@@ -261,7 +262,8 @@ def reserve_download(grant_id, user, name):
     with connection.cursor() as cursor:
         cursor.execute('SELECT pg_advisory_xact_lock(%s, %s)', [62136, 5])
     window = DistributionEvent.objects.filter(action='attempt', created_at__gte=timezone.now() - timedelta(minutes=1))
-    if window.count() >= MAX_GLOBAL_ATTEMPTS or window.filter(actor=user).count() >= MAX_USER_ATTEMPTS:
+    attempts = window.aggregate(total=Count('pk'), recipient=Count('pk', filter=Q(actor=user)))
+    if attempts['total'] >= MAX_GLOBAL_ATTEMPTS or attempts['recipient'] >= MAX_USER_ATTEMPTS:
         raise DeliveryLimit
     DistributionEvent.objects.create(grant=grant, actor=user, action='attempt', details={'artifact': name})
     return grant

@@ -48,17 +48,18 @@ class ObservedWorker(ThreadWorker):
         return super().enqueue_req(conn)
 
     def handle(self, conn):
+        admitted = monotonic_ns()
         if self._queue_detail:
-            admitted = monotonic_ns()
             queued = conn.muk_queued_at
             dispatches = conn.muk_dispatches
             reused = getattr(conn, 'muk_http_handled', False)
-        token = worker_wait.set(milliseconds(conn.muk_queued_at))
+        token = worker_wait.set((admitted - conn.muk_queued_at) / 1e6)
         with self._guard:
             self._waiting -= 1
             self._active += 1
             observation = ({'active_at_enqueue': conn.muk_admission[0], 'queued_at_enqueue': conn.muk_admission[1],
-                            'active_at_service': self._active, 'threads': self.cfg.threads} if self._occupancy else None)
+                            'active_at_service': self._active, 'threads': self.cfg.threads,
+                            'thread_enter_ns': admitted} if self._occupancy else None)
         if observation is not None:
             started = monotonic_ns()
             measurement = worker_observation.set(observation)

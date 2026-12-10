@@ -5,10 +5,18 @@ from contextvars import ContextVar
 import json
 from pathlib import Path
 from threading import Event, Thread
-from time import perf_counter, thread_time
+from time import monotonic_ns, perf_counter, thread_time
 
 measurement = ContextVar('performance_measurement', default=None)
 client_release = ContextVar('performance_client_release', default=None)
+RECEIPT_SQL = {
+    'delivery_ledger': 'editorial_distributionevent',
+    'recipient': 'editorial_publicationrecipient',
+    'custody_reference': 'editorial_artifactreference',
+    'artifact_inventory': 'editorial_renderartifact',
+    'account': 'accounts_user',
+    'editorial': 'editorial_',
+}
 
 
 def instrument_wsgi(application, *, advisory_timing=False):
@@ -73,10 +81,15 @@ def instrument_wsgi(application, *, advisory_timing=False):
         stats = {'sql_ms': 0.0, 'sql_count': 0, 'connect_ms': 0.0, 'opened': 0,
                  'orm_fetch_ms': 0.0, 'orm_fetch_sql_ms': 0.0}
         token = measurement.set(stats)
+        path = environ.get('PATH_INFO', '')
+        profile_receipt = path.startswith('/api/v1/magazine-receipts/') and '/artifacts/' in path
+        if profile_receipt:
+            stats.update({f'receipt_{label}_queries': 0 for label in (*RECEIPT_SQL, 'other')})
         observation = worker_observation.get()
         if observation is not None:
-            path = environ.get('PATH_INFO', '').removeprefix('/api/v1/admin/')
-            observation['request_type'] = request_label(environ.get('REQUEST_METHOD'), path+'?'+environ.get('QUERY_STRING', ''))
+            stats['thread_before_wsgi_ms'] = (monotonic_ns() - observation['thread_enter_ns']) / 1e6
+            observation['request_type'] = request_label(environ.get('REQUEST_METHOD'),
+                path.removeprefix('/api/v1/admin/') + '?' + environ.get('QUERY_STRING', ''))
 
         def timed_sql(execute, sql, params, many, context):
             query_start = perf_counter()
@@ -92,6 +105,10 @@ def instrument_wsgi(application, *, advisory_timing=False):
             finally:
                 stats['sql_ms'] += (perf_counter() - query_start) * 1000
                 stats['sql_count'] += 1
+                if profile_receipt:
+                    group = next((label for label, table in RECEIPT_SQL.items()
+                                  if isinstance(sql, str) and table in sql), 'other')
+                    stats[f'receipt_{group}_queries'] += 1
 
         def send(status, headers, exc_info=None):
             headers = [*headers, ('X-Fixture-WSGI-Ms', f'{(perf_counter() - started) * 1000:.3f}')]
@@ -130,7 +147,8 @@ def request_label(method, path):
         target, 'publication_download' if target.startswith('/api/v1/magazine-receipts/') else 'other')
 
 
-def record_request(observations, method, path, elapsed, response, *, first_byte, tcp_connect_ms=0.0, launch_ms=None):
+def record_request(observations, method, path, elapsed, response, *, first_byte, tcp_connect_ms=0.0,
+                   launch_ms=None, connection_reused=False, request_send_ms=0.0, acquisition_ms=0.0):
     values = {}
     for key in ('wsgi-ms', 'sql-ms', 'sql-count', 'connect-ms', 'opened'):
         value = response.getheader('X-Fixture-' + key)
@@ -139,8 +157,10 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
         values[key] = float(value)
     for key in ('thread-cpu-ms', 'thread-involuntary-switches', 'thread-voluntary-switches', 'worker-queue-ms',
                 'active-at-enqueue', 'queued-at-enqueue', 'active-at-service', 'threads',
+                'thread-before-wsgi-ms',
                 'orm-fetch-ms', 'orm-fetch-sql-ms',
-                'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'issue-lock-acquire-ms', 'issue-lock-hold-ms'):
+                'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'issue-lock-acquire-ms', 'issue-lock-hold-ms',
+                *(f'receipt-{label.replace("_", "-")}-queries' for label in (*RECEIPT_SQL, 'other'))):
         if (value := response.getheader('X-Fixture-' + key)) is not None:
             values[key] = float(value)
     values['wall-ms'] = elapsed
@@ -152,11 +172,17 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
     values['before-headers-outside-wsgi-ms'] = max(0, first_byte - values['wsgi-ms'])
     values['outside-wsgi-ms'] = max(0, elapsed - values['wsgi-ms'])
     values['tcp-connect-ms'] = tcp_connect_ms
+    values['connection-reused'] = int(connection_reused)
+    values['client-acquisition-ms'] = acquisition_ms
+    values['request-send-ms'] = request_send_ms
     if launch_ms is not None:
         values['client-release-to-connect-ms'] = launch_ms
     values['unattributed-before-headers-ms'] = max(0, first_byte - tcp_connect_ms - values['wsgi-ms'])
     if 'worker-queue-ms' in values:
         values['unattributed-after-queue-ms'] = max(0, values['unattributed-before-headers-ms'] - values['worker-queue-ms'])
+    for metric in ('proxy-admission-ms', 'proxy-upstream-first-byte-ms'):
+        if (value := response.getheader('X-Fixture-' + metric)) is not None:
+            values[metric] = float(value)
     for key, value in values.items():
         observations[request_label(method, path)][key].append(value)
     if (reused := response.getheader('X-Fixture-Proxy-Upstream-Reused')) in ('0', '1'):

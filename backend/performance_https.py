@@ -51,10 +51,12 @@ class Handler(BaseHTTPRequestHandler):
         chunked = response.getheader('Content-Length') is None and response.status not in (204, 304)
         self.send_response_only(response.status)
         for name, value in response.getheaders():
-            if name.lower() not in HOP_HEADERS | {'x-fixture-proxy-upstream-reused', 'x-fixture-proxy-admission-ms'}:
+            if name.lower() not in HOP_HEADERS | {'x-fixture-proxy-upstream-reused', 'x-fixture-proxy-admission-ms',
+                                                  'x-fixture-proxy-upstream-first-byte-ms'}:
                 self.send_header(name, value)
         self.send_header('X-Fixture-Proxy-Upstream-Reused', str(int(upstream_reused)))
         self.send_header('X-Fixture-Proxy-Admission-Ms', f'{(sent - admitted) * 1000:.3f}')
+        self.send_header('X-Fixture-Proxy-Upstream-First-Byte-Ms', f'{(first_byte - sent) * 1000:.3f}')
         if chunked:
             self.send_header('Transfer-Encoding', 'chunked')
         self.end_headers()

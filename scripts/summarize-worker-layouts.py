@@ -19,7 +19,7 @@ def summarize(root, alternative):
         groups = dict(report, standalone=report)
         server = report['server']
         executor = report.get('executor_distribution', {})
-        expected = 'control' if label.startswith('control') else alternative
+        expected = 'control' if label.startswith('control') or alternative == 'renderer' else alternative
         expected_pools = {'admin', 'transfer'} if expected.startswith('split') else {'shared'}
         trial['profile_valid'] = (
             report['source_commit'] == allocation['source_commit']
@@ -32,11 +32,24 @@ def summarize(root, alternative):
             and all(exit_code is None for exit_code in report['pool_exits_before_cleanup'])
             and set(executor.get('pools', {})) == expected_pools
             and sum(worker['threads'] for worker in executor['workers']) == 16
-            and sum(worker.get('http_reused_dispatches', 0) for worker in executor['workers']) == len(expected_pools)
+            and (alternative == 'renderer'
+                 or sum(worker.get('http_reused_dispatches', 0) for worker in executor['workers']) == len(expected_pools))
             and groups.get('publication_mixed', {}).get('unauthorized_receipt_status') == 404
             and groups.get('publication_endurance', {}).get('requested_duration_seconds') == 120
             and groups.get('publication_endurance', {}).get('maximum_transfer', {}).get('requests', 0) >= 2
         )
+        if alternative == 'renderer':
+            https = root / f'{label}.https.json'
+            counts = json.loads(https.read_text())['counts'] if https.exists() else {}
+            rendering = groups.get('publication_mixed', {}).get('renderer_overlap', {})
+            active = label.startswith('alternative')
+            trial['https'] = counts
+            trial['renderer_overlap'] = {key: rendering.get(key) for key in ('arm', 'overlapping', 'outside')}
+            trial['profile_valid'] &= (
+                counts.get('upstream_reused', 0) > 0 and counts.get('downstream_reused', 0) > 0
+                and counts.get('errors', 0) == 0 and rendering.get('arm') == ('active' if active else 'idle')
+                and bool(rendering.get('overlapping')) == active
+            )
         trial['groups'] = {
             name: {
                 'correctness_passed': groups[name].get('correctness_passed', False),

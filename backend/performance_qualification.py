@@ -114,6 +114,7 @@ class BrowserlessClient:
         elif payload is not None:
             body = json.dumps(payload).encode()
             headers['Content-Type'] = 'application/json'
+        acquisition_start = time.perf_counter()
         proxy_port = os.getenv('PERF_HTTPS_PORT')
         if proxy_port:
             from performance_https import client_connection
@@ -131,17 +132,22 @@ class BrowserlessClient:
         started = time.perf_counter()
         released = client_release.get()
         try:
-            if connection.sock is None:
+            reused = connection.sock is not None
+            if not reused:
                 connection.connect()
-            tcp_connect_ms = (time.perf_counter() - started) * 1000
+            send_start = time.perf_counter()
+            tcp_connect_ms = (send_start - started) * 1000 if not reused else 0.0
             connection.request(method, path if path.startswith('/api/v1/magazine-receipts/') else BASE + path,
                                body=body, headers=headers)
+            request_send_ms = (time.perf_counter() - send_start) * 1000
             response = connection.getresponse()
             first_byte = (time.perf_counter() - started) * 1000
             content = response.read()
             elapsed = (time.perf_counter() - started) * 1000
             record_request(self.diagnostics, method, path, elapsed, response, first_byte=first_byte,
-                           tcp_connect_ms=tcp_connect_ms, launch_ms=(started-released)*1000 if released is not None else None)
+                           tcp_connect_ms=tcp_connect_ms, connection_reused=reused, request_send_ms=request_send_ms,
+                           acquisition_ms=(started-acquisition_start)*1000,
+                           launch_ms=(acquisition_start-released)*1000 if released is not None else None)
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     cookie = SimpleCookie(); cookie.load(value)

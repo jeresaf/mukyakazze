@@ -5,6 +5,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile, disk_usage
@@ -64,6 +65,7 @@ def run_publication_workload(clients, total, report, *, server_pids):
     from editorial.models import DistributionEvent, RenderJob
     from editorial.render_worker import process_next
     from events.models import Occurrence
+    from isolated_renderer import render_container
 
     guard()
     require(total == 50000 and len(clients) == 50, 'Sustained profile must preserve the scale cohort')
@@ -78,16 +80,29 @@ def run_publication_workload(clients, total, report, *, server_pids):
         outsider.diagnostics.clear()
     data['measurements'] = {}
     outcomes = {key: [] for key in ('listing', 'date_filter', 'report', 'create', 'custody', 'publication_download')}
-    started, overlap = monotonic(), 0
+    render_arm = os.getenv('PERF_RENDER_ARM', 'scheduled')
+    require(render_arm in ('active', 'idle', 'scheduled'), 'Unknown renderer experiment arm')
+    require(render_arm == 'scheduled' or os.getenv('PERF_R2_LAYOUT') == 'control',
+            'Renderer comparison requires the shared control layout')
+    render_windows, request_windows = [], []
+    overlap = 0
     indexes = {client.user_id: index for index, client in enumerate(fleet)}
 
     def render():
+        def launch(*args, **kwargs):
+            def finished(state):
+                render_windows.append(tuple(datetime.fromisoformat(state[key])
+                                            for key in ('StartedAt', 'FinishedAt')))
+
+            return render_container(*args, qualification_finished=finished, **kwargs)
+
         try:
-            return process_next(root, f'publication-perf-{uuid4().hex}', image)
+            return process_next(root, f'publication-perf-{uuid4().hex}', image, launch=launch)
         finally:
             connections.close_all()
 
     def hit(client):
+        request_start = datetime.now(timezone.utc)
         index = indexes[client.user_id]
         if index == 49:
             label, status, elapsed, raw = 'custody', *client.request('GET', 'artifact-custody/usage/')
@@ -106,26 +121,57 @@ def run_publication_workload(clients, total, report, *, server_pids):
             label, path = specs[index % len(specs)]
             status, elapsed, raw = client.request('GET', path)
             require(status == 200 and isinstance(json.loads(raw), dict), 'Administrative read failed')
-        return label, status, elapsed
+        request_end = datetime.now(timezone.utc)
+        diagnostics = client.diagnostics['writes' if label == 'create' else label]
+        timings = {key: diagnostics[key][-1] for key in ('wsgi-ms', 'sql-ms', 'worker-queue-ms', 'body-read-ms')
+                   if diagnostics.get(key)}
+        return label, status, elapsed, request_start, request_end, timings
 
     with sample_resources(data.setdefault('diagnostics', {})), ThreadPoolExecutor(max_workers=1) as pool:
+        if render_arm == 'idle':
+            for _ in jobs:
+                require(str(pool.submit(render).result(timeout=180)) in jobs, 'Idle arm render did not complete')
+        started = monotonic()
         for wave in range(12):
-            if wave in (0, 6):
+            if render_arm != 'idle' and wave in (0, 6):
                 worker = pool.submit(render)
-            overlapping = not worker.done()
-            for label, status, elapsed in cohort(fleet, hit):
+            overlapping = render_arm != 'idle' and not worker.done()
+            for label, status, elapsed, request_start, request_end, timings in cohort(fleet, hit):
                 outcomes[label].append((status, elapsed))
+                request_windows.append((label, status, elapsed, request_start, request_end, timings))
             overlap += int(overlapping)
             sleep(max(0, started + (wave + 1) * 2 - monotonic()))
-            if wave in (5, 11):
+            if render_arm != 'idle' and wave in (5, 11):
                 require(str(worker.result(timeout=180)) in jobs, 'Expected candidate worker did not complete')
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['waves_started_while_worker_active'] = overlap
+    populations = {'overlapping': {}, 'outside': {}}
+    intervals = []
+    for label, status, elapsed, start, end, timings in request_windows:
+        seconds = sum(max(0, (min(end, stop) - max(start, begin)).total_seconds())
+                      for begin, stop in render_windows)
+        populations['overlapping' if seconds else 'outside'].setdefault(label, []).append((status, elapsed))
+        intervals.append({'route': label, 'status': status, 'start': start.isoformat(), 'end': end.isoformat(),
+                          'wall_ms': round(elapsed, 3), 'overlap_ms': round(seconds * 1000, 3), 'timings': timings})
+    data['renderer_overlap'] = {
+        'arm': render_arm,
+        'containers': [{'start': start.isoformat(), 'end': end.isoformat()} for start, end in render_windows],
+        'requests': intervals,
+        **{population: {label: summarize(rows) for label, rows in samples.items()}
+           for population, samples in populations.items()},
+    }
     data['measurements'] = {label: summarize(samples, BUDGET_MS.get(label)) for label, samples in outcomes.items()}
     data['diagnostics']['request_p95'] = request_evidence(fleet)
     data['successful_deliveries'] = DistributionEvent.objects.filter(grant__version_id=edition, action='stream_started').count()
     data['successful_candidates'] = RenderJob.objects.filter(pk__in=jobs, state=RenderJob.State.SUCCEEDED).count()
-    require(overlap >= 2 and data['successful_candidates'] == 2, 'Actual worker overlap or completion missing')
+    require(data['successful_candidates'] == 2 and len(render_windows) == 2, 'Actual renderer completion missing')
+    if render_arm == 'idle':
+        require(not populations['overlapping'], 'Renderer idle arm overlapped a container')
+    else:
+        require(overlap >= 2, 'Worker overlap missing')
+        if render_arm == 'active':
+            require(all(any(max(start, begin) < min(end, stop) for _, _, _, start, end, _ in request_windows)
+                        for begin, stop in render_windows), 'Active arm missed a genuine container')
     require(data['successful_deliveries'] == len(outcomes['publication_download']) == 48, 'Delivery accounting mismatch')
     require(Occurrence.objects.filter(event__title__startswith='Synthetic publication load ').count() ==
             len(outcomes['create']), 'Administrative write reconciliation mismatch')
