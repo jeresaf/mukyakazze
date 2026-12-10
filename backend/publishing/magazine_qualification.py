@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, time as clock_time, timedelta
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 import json
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event as ThreadEvent
 import time
@@ -22,6 +23,7 @@ from django.contrib.auth.models import Permission
 from django.contrib.sessions.models import Session
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -294,20 +296,63 @@ def source_database_tools():
             'PGPASSWORD': cfg['PASSWORD'], 'PGHOST': cfg['HOST'], 'PGPORT': str(cfg['PORT'])}
 
 
-def qualify_older_source(dump, profiles):
+def schema_fingerprint(env):
+    schema = subprocess.check_output(['pg_dump', '--schema-only', '--no-owner'], env=env, timeout=45)
+    # pg_dump emits a random restriction token on each invocation.
+    return sha256(b'\n'.join(line for line in schema.splitlines()
+                            if not line.startswith((b'\\restrict ', b'\\unrestrict ')))).hexdigest()
+
+
+def qualify_older_source(dump, profiles, expected_schema, custody_id):
     cfg = connection.settings_dict
     source = cfg['NAME']
     env = source_database_tools()
-    destination = 'phase09e_restored_' + uuid4().hex
+    destination = 'phase09c_restored_' + uuid4().hex
     cursors = [(profile, send(key, {'kind': 'status'}, profile)) for key, profile in profiles]
+    clone_env = {**env, 'POSTGRES_DB': destination, 'PGDATABASE': destination}
+    candidate_manage = [sys.executable, str(ROOT / 'backend/manage.py')]
+    prior_manage = [sys.executable, str(Path(os.environ['MUK_PHASE09E_PRIOR_ROOT']) / 'backend/manage.py')]
+    evidence = {'backup_schema_sha256': expected_schema, 'previous_application': os.environ['MUK_PHASE09E_PRIOR_SHA'],
+                'streams': {}}
+    with dump.open('rb') as data:
+        evidence['backup_sha256'] = file_digest(data, 'sha256').hexdigest()
     with connection.cursor() as cursor:
         cursor.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(destination)))
     try:
         with dump.open('rb') as data:
-            subprocess.run(['pg_restore', '--exit-on-error', '--no-owner', '--dbname', destination],
+            subprocess.run(['pg_restore', '--exit-on-error', '--single-transaction', '--no-owner', '--dbname', destination],
                            stdin=data, env=env, capture_output=True, check=True, timeout=45)
+        assert schema_fingerprint(clone_env) == expected_schema
+        subprocess.run([*candidate_manage, 'migrate', '--noinput'], env=clone_env, check=True, timeout=45)
+        subprocess.run([*prior_manage, 'migrate', '--check'], env=clone_env, check=True, timeout=45)
+        subprocess.run([*prior_manage, 'check'], env=clone_env, check=True, timeout=45)
+        probe = """
+import json
+import os
+from django.contrib.auth import get_user_model
+from editorial.custody import verify_version
+from editorial.models import ArtifactVersion
+from editorial.render_storage import PosixCustody
+actor = get_user_model().objects.get(email='magazine-public-release@example.test')
+custody = ArtifactVersion.objects.get(pk=os.environ['MUK_PHASE09E_CUSTODY'])
+verify_version(PosixCustody(), custody)
+print(json.dumps({'permissions': sorted(actor.get_all_permissions()), 'manifest': custody.manifest_sha256}))
+"""
+        outputs = []
+        for manage in (candidate_manage, prior_manage):
+            output = subprocess.check_output([*manage, 'shell', '--no-imports', '-c', probe],
+                                             env={**clone_env, 'MUK_PHASE09E_CUSTODY': custody_id}, timeout=45)
+            outputs.append(json.loads(output))
+        assert outputs[0] == outputs[1] and magazine.RELEASE in outputs[0]['permissions']
+        evidence['application_probe'] = outputs[0]
+        evidence['restored_schema_sha256'] = schema_fingerprint(clone_env)
+        assert evidence['restored_schema_sha256'] == expected_schema
         connection.close()
         cfg['NAME'] = destination
+        executor = MigrationExecutor(connection)
+        executor.loader.check_consistent_history(connection)
+        assert not executor.migration_plan(executor.loader.graph.leaf_nodes())
+        evidence['applied_migrations'] = sorted(executor.loader.applied_migrations)
         for profile, receiver in cursors:
             older = profile.stream_model.objects.get(pk=1)
             assert older.sequence < receiver['target']
@@ -317,6 +362,12 @@ def qualify_older_source(dump, profiles):
                 assert str(error) == 'Source does not cover trusted operational history.'
             else:
                 raise AssertionError('An older source vouched for later trusted history')
+            evidence['streams'][profile.stream_id] = {
+                'source_sequence': older.sequence, 'source_digest': older.digest,
+                'trusted_target_sequence': receiver['target'], 'receiver_digest': receiver['digest'],
+                'older_source_rejected': True,
+            }
+        return evidence
     finally:
         connection.close()
         cfg['NAME'] = source
@@ -496,14 +547,12 @@ def qualify_renderer_overlap(editor, source_job, workload):
              ).total_seconds()) * 1_000, 3)}
             for start, end in windows
         ]
-    assert any(lane['render_overlapping_operations'] for lane in samples['lanes'].values()), (
-        'No measured operation overlapped the genuine render'
-    )
     verify_version(PosixCustody(), queued.custody)
     samples['renderer'] = {
         'queue_depth_before_claim': queue_depth, 'page_count': queued.page_count,
         'container_started_at': render_window['start'].isoformat(),
         'container_finished_at': render_window['end'].isoformat(),
+        'custody_manifest_sha256': queued.custody.manifest_sha256,
         'queue_ms': round((queued.started_at - queued.created_at).total_seconds() * 1_000, 2),
         'render_ms': round((queued.finished_at - queued.started_at).total_seconds() * 1_000, 2),
         'workload_overlap_ms': round(overlap.total_seconds() * 1_000, 2),
@@ -717,12 +766,16 @@ def run():
             return result
 
         mixed_samples = qualify_renderer_overlap(contributor, revision.custody.job, workload)
-        checkpoint('overlapping_workload_verified', concurrent_workload_samples=mixed_samples,
+        checkpoint('overlapping_workload_measured', concurrent_workload_samples=mixed_samples,
                    administrative_workspace_samples=samples)
+        missing_overlap = [name for name, lane in mixed_samples['lanes'].items()
+                           if not lane['render_overlapping_operations']]
+        assert not missing_overlap, ('No renderer overlap for required workload lanes', missing_overlap)
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
         work = Path(processes.enter_context(TemporaryDirectory(prefix='source-restore-', dir=root.parent)))
         dump = work / 'before-withdrawal.dump'
+        backup_schema = schema_fingerprint(source_database_tools())
         with dump.open('wb') as target:
             subprocess.run(['pg_dump', '--format=custom', '--no-owner'], env=source_database_tools(),
                            stdout=target, stderr=subprocess.PIPE, check=True, timeout=45)
@@ -796,7 +849,7 @@ def run():
         public(api, 404)
         withdrawal_ms = round((time.monotonic() - start_time) * 1000)
         assert withdrawal_ms < 60_000
-        qualify_older_source(dump, profiles)
+        compatibility = qualify_older_source(dump, profiles, backup_schema, current['custody'])
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
         # Hold both streams without a new watermark until their real leases expire.
@@ -811,6 +864,7 @@ def run():
         assert json.loads(public(events_api, 200))['events'] == []
         public(api, 404)
         checkpoint('older_source_rejected_and_leases_reconciled',
+                   disposable_clone_rehearsal=compatibility,
                    event_withdrawal_ms=event_withdrawal_ms, withdrawal_ms=withdrawal_ms)
 
     shutil.copyfile(event_backup, event_snapshot)

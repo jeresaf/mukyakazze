@@ -87,6 +87,14 @@ The event engine uses an indexed dependency table and a source epoch. An epoch c
 
 GitHub reports 19 of 20 successful workflows on `f1cf6644931350f59cd779f92bb487b47419b061`. Operational reliability passed 12 of 13 jobs. The repeated 60-minute job failed the sustained p95 gate with listing at 520.03 ms, date filtering at 514.88 ms and reporting at 575.75 ms against the unchanged 500 ms budget. The original archive SHA-256 is `0ea825147b1286221e31bee49de891fa818a3b2125437b142adc7aa77f4df219`. [Exact baseline checks](https://github.com/jeresaf/mukyakazze/commit/f1cf6644931350f59cd779f92bb487b47419b061/checks) · [Reliability workflow](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068) · [Failed job](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661259) · [Original archive](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/artifacts/16265323358)
 
+| Baseline repeated hour route | Wall p95 | Worker queue p95 | WSGI p95 | SQL wrapper p95 | SQL count p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Listing | 520.03 | 464.07 | 142.41 | 107.53 | 9 |
+| Date filter | 514.88 | 457.50 | 143.71 | 92.59 | 9 |
+| Reporting | 575.75 | 463.85 | 272.49 | 251.45 | 8 |
+
+The repeated hour showed similar worker queue p95 across all three reads and a larger SQL component for reporting. These component p95s come from separate distributions. The matched query arms below isolate the indexed reporting predicate on a shared snapshot. The repeated hour supplies no matched renderer-active arm and cannot attribute admission delays to rendering. [Failed job diagnostics](https://github.com/jeresaf/mukyakazze/actions/runs/48255370068/job/148135661259)
+
 | SHA | Job | Baseline p95 misses | Mixed p95 misses | Sustained p95 misses | Original evidence |
 | --- | --- | --- | --- | --- | --- |
 | `2a5bb1f` | Scale rep 2 | Listing 539.47 | Date 526.82, report 512.22 | — | [Job](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/job/147952182928) · [Raw artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48200759370/artifacts/16236765957) |
@@ -167,7 +175,7 @@ For manual assistive technology test keyboard-only flow, navigation order, skip 
 4. Start the pinned previous application against the upgraded copy with dispatch and public ingress closed. Verify startup, reports, privileged authorization and custody access. If this compatibility exercise fails, keep ingress closed and recover through a coordinated isolated restore using the authorized recovery principal.
 5. Rebuild each projection independently against its latest trusted anchor. Verify the older source cannot authorize freshness, then supply the complete verified later journal and replay withdrawals before reopening the controlled surfaces. Stop on provenance mismatches, missing custody bytes or sequence gaps. Reconcile source data, custody receipts, journal digests and receiver anchors and record public responses for withdrawn subjects and their assets.
 
-Record the exact candidate, named operator, timestamps, recovery duration, commands with secrets removed, expected and observed outcomes, and retained evidence for each step. The existing older-source fixture covers part of step 5. The full migration and prior-application rehearsal remains outstanding.
+Record the exact candidate, named operator, timestamps, recovery duration, commands with secrets removed, expected and observed outcomes, and retained evidence for each step. The hosted fixture applies the publishing expansion to the initial disposable database and then checks the candidate and pinned previous application against a restored disposable clone. The previous application shares the current migration graph. The restored-clone checks compare schema fingerprints, verify the same release principal's permissions and custody bytes in each application, and exercise earlier source and projection restores against later receiver anchors. This uses the hosted fixture database principal and the existing disposable custody. Separate migration and recovery principals and target-equivalent compatibility remain outstanding.
 
 ## Phase 09F entry checklist
 

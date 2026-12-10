@@ -7,6 +7,10 @@ root="$1/operational"
 umask 077
 mkdir "$root"
 mkdir "$root"/{event-projection,event-anchor,event-images,magazine-projection,magazine-anchor,magazine-derivatives}
+export MUK_PHASE09E_PRIOR_SHA=f1cf6644931350f59cd779f92bb487b47419b061
+export MUK_PHASE09E_PRIOR_ROOT="$root/prior"
+mkdir "$MUK_PHASE09E_PRIOR_ROOT"
+git archive "$MUK_PHASE09E_PRIOR_SHA" backend | tar -x -C "$MUK_PHASE09E_PRIOR_ROOT"
 head -c 32 /dev/urandom > "$root/event-key"
 head -c 32 /dev/urandom > "$root/magazine-key"
 export MUK_EVENT_PUBLICATION=1 MUK_PUBLIC_MAGAZINE=1
