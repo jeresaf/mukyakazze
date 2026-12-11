@@ -679,6 +679,7 @@ def run():
     collector = login(user('magazine-event-collector', 'events.view_occurrence', 'events.add_occurrence',
                            'events.change_occurrence', 'events.manage_all_occurrences', 'catalog.add_mediaasset'))
     verifier = login(user('magazine-event-verifier', 'events.view_occurrence', 'events.review_occurrence'))
+    workbook_actor = user('editorial-workbook-browser', 'editorial.view_issue', 'editorial.change_issue')
     original = IssueEvent.objects.filter(issue_id=issue).order_by('rank', 'pk').first().occurrence
     occurrence, weekly_samples = qualify_weekly_event(collector, verifier, preparer, original)
     checkpoint('weekly_event_and_workbook_reconciled', weekly_event_samples=weekly_samples)
@@ -832,7 +833,7 @@ def run():
         event_probe = workspace + f'events/{occurrence}/{event_id}/public/'
         assert release.get(magazine_probe).json()['status'] == 'available'
         assert release.get(event_probe).json()['status'] == 'available'
-        workbook_editor = login(user('editorial-workbook-browser', 'editorial.view_issue', 'editorial.change_issue'))
+        workbook_editor = login(workbook_actor)
         template = workbook_editor.get(ADMIN + 'issues/workbook/')
         assert template.status_code == 200
         workbook = load_workbook(BytesIO(template.content))
@@ -1024,12 +1025,10 @@ def run():
         command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest)
         command(authorizer, 'approve', 409, revision=second, snapshot_digest='0' * 64, pdf_sha256=pdf['sha256'])
         command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256='0' * 64)
-        MagazineRevision.objects.filter(pk=second).update(rights_until=timezone.now() - timedelta(seconds=1))
-        try:
+        with patch('publishing.magazine_source.timezone') as rights_clock:
+            rights_clock.now.return_value = successor.rights_until
             command(authorizer, 'approve', 409, revision=second,
                     snapshot_digest=successor.snapshot_digest, pdf_sha256=pdf['sha256'])
-        finally:
-            MagazineRevision.objects.filter(pk=second).update(rights_until=successor.rights_until)
         command(authorizer, 'approve', revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256=pdf['sha256'])
 
         derivative_dir = derivative_root()

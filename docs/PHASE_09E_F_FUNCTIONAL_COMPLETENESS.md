@@ -2,7 +2,7 @@
 
 Baseline `1b05ae47aa6f21fc71b1e01af09614f56feed214`. Work applies to disposable development. Phase 09E remains open and Phase 07F and Phase 09F remain gated. The shared 4×4 server, two-CPU renderer and mandatory performance cohorts and budgets stay in force. [Baseline evidence](PHASE_09E_R2_TARGETED_CONTENTION_REMEDIATION.md) · [Requirements and gates](PHASE_09E_RELEASE_READINESS.md)
 
-The first implementation push was `79c1a02fb8b04abba65b41b6411b2e8720906e06`. The reviewed delivery contains application code, fixtures, tests and documentation. Raw local reports and fixture storage are excluded. [First implementation checks](https://github.com/jeresaf/mukyakazze/commit/79c1a02fb8b04abba65b41b6411b2e8720906e06/checks)
+The reviewed delivery contains application code, fixtures, tests and documentation. Raw local reports and fixture storage are excluded.
 
 ## Editorial workbook exchange
 
@@ -53,3 +53,11 @@ The backend regression lane includes workbook validation, permission checks, sta
 | Backend, browser and recovery | Existing PostgreSQL checks, Chromium, migration rehearsal and signed projection recovery | Hosted workflows pending |
 
 The implementation adds no model migrations or dependency changes. Source PDF generation and public delivery default off. The qualification uses disposable fixtures and records hosted results by exact source commit.
+
+The first implementation push `79c1a02fb8b04abba65b41b6411b2e8720906e06` passed the genuine operational workflow. The independently checked artifact ZIP SHA-256 is `acfc920386fd2926e4b49813909288c1b164e5807b306873aad73b0d8e8a25c0`. Its completed report verifies public PDF withdrawal, event and magazine derivative quarantine and restoration, and the disposable older-source compatibility and signed receiver recovery checks. Event and magazine withdrawal took 47 ms and 53 ms in the rehearsal. The reported public PDF SHA-256 is `f52596b9d1b614bf3285915b27811c646098fb0c57de2855d6447c95df281e0a`. The follow-up candidate has its own workflow results. [First implementation job](https://github.com/jeresaf/mukyakazze/actions/runs/48721842283/job/149769874444) · [Checksummed artifact](https://github.com/jeresaf/mukyakazze/actions/runs/48721842283/artifacts/16489819933)
+
+The first implementation backend job passed Django checks and migrations and finished pytest with 301 passes, 11 skips, one failure and four setup errors. The competing-import test was denied its fixture Editor permission, and four later transactional tests encountered duplicate Django content types. The follow-up puts the new PostgreSQL concurrency test on the suite's existing serialized rollback convention. [First implementation backend job](https://github.com/jeresaf/mukyakazze/actions/runs/48721842026/job/149769874802)
+
+The follow-up `799c392d5c0f658402b33174bba2d4697e6fe4fc` completed the browser workbook commit and export but failed the subsequent operational released-queue assertion. A fixture permission grant made after publication approval advanced the permission epoch. The harness now grants the workbook principal's permissions before publication decisions and uses a fresh sign-in for the workbook browser. The PDF expiry exercise advances the rights check's clock while preserving the immutable revision. [Follow-up operational job](https://github.com/jeresaf/mukyakazze/actions/runs/48722484071/job/149772018219)
+
+Local static checks passed for Python compilation, shell and JavaScript syntax, and Git whitespace. The admin production build, public web type check and synthetic magazine Node suite also passed locally. PostgreSQL, live renderer, Chromium and recovery results below come from hosted runs.
