@@ -1,4 +1,4 @@
-# Requirements and release readiness through Phase 09E-R2
+# Requirements and release readiness through Phase 09E-F
 
 Reviewed source `1b05ae47aa6f21fc71b1e01af09614f56feed214` on `codex/phase-05-admin-production`. The original SRS is admin-first. The approved Phase 08 and 09A–09E amendments extend development to disposable public integration. Engineering qualification below applies to the cited fixture and phase. Named staff, owner and target acceptance remain open. [SRS](SRS.md) · [Roadmap](IMPLEMENTATION_PLAN.md) · [Qualification strategy](TEST_STRATEGY.md) · [09A scope](PHASE_09A_OPERATIONAL_INTEGRATION_PLAN.md) · [Exact-source performance evidence](PHASE_09E_R2_TARGETED_CONTENTION_REMEDIATION.md)
 
@@ -6,7 +6,7 @@ The early implementation notes include prospective test counts and historical pe
 
 All twenty follow-up workflows finished with nineteen passing. Operational reliability failed because the independent hour repeat missed seven read/report gates after passing correctness. The 15-minute job and first hour passed. Controlled Linux remains an external prerequisite, and neither Phase 07F nor Phase 09F is ready to proceed. [Terminal endurance evidence](PHASE_09E_R2_TARGETED_CONTENTION_REMEDIATION.md#follow-up-endurance-reconciliation)
 
-Phase 09E-F adds versioned editorial workbook exchange, opt-in public PDF review and delivery, and disposable derivative quarantine and restoration. The genuine operational job on `9c5ab7d7203bc0610943e0de9ca6170c46416410` passed the Chromium workbook round trip, public PDF approval and withdrawal, derivative fault and restoration checks, and disposable clone recovery. Performance, controlled Linux and named acceptance remain open. [Phase 09E-F qualification](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#qualification-and-acceptance)
+Phase 09E-F adds versioned editorial workbook exchange, opt-in public PDF review and delivery, and disposable derivative quarantine and restoration. The consolidated `3d8e8b8915615504d9e96e0495eb15aa6004d571` passed the PostgreSQL backend, browser and axe regressions, operational workbook and PDF delivery, derivative fault and recovery rehearsal, and all three scale repetitions. The remaining operational reliability cohorts, controlled Linux and named acceptance leave release qualification open. [Phase 09E-F exact hosted evidence](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#consolidated-hosted-verdict)
 
 ## Requirements matrix
 
