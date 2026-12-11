@@ -10,6 +10,7 @@ from django.db import connection
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from events.models import Occurrence
+from .filesystem import sync_directory
 from .wire import IMAGE_LIMIT, digest, image_root
 
 # All writers, including imports and bulk updates, enter the same database
@@ -134,6 +135,7 @@ def verify_image(asset):
         finally:
             temporary.unlink(missing_ok=True)
     staged_bytes({'version': 1, 'sha256': checksum, 'bytes': len(data)})
+    sync_directory(root)
     return {'width': clean.width, 'height': clean.height, 'bytes': len(data), 'sha256': checksum,
             'type': 'image/png', 'alt': reviewed(re.sub(r'\s+', ' ', asset.alt_text).strip(), 180)}
 

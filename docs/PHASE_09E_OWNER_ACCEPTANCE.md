@@ -26,7 +26,9 @@
 
 ## Phase 09E-F disposable additions
 
-Record the delivered SHA and link the applicable hosted workbook, renderer and derivative results before the named exercise. In F1 include two staff previews competing for one issue revision. In F2 include a changed-rights check and compare the delivered bytes to the approved hash. In F3 rehearse loss of receiver status and a directory sync interruption before retrying. Review the public PDF itself in the manual document session and record its reading order and any barriers. [Engineering evidence](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#qualification-and-acceptance)
+Record the delivered SHA and link the applicable hosted workbook, renderer and derivative results before the named exercise. In F1 include two staff previews competing for one issue revision. In F2 include a changed-rights check and compare the delivered bytes to the approved hash. In F3 rehearse loss of receiver status, repeated directory sync failures, a conflicting restore destination and a database rollback. After retrying, confirm the exact bytes, unchanged source history and continued withdrawal. Review the public PDF itself in the manual document session and record its reading order and any barriers. [Engineering evidence](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#qualification-and-acceptance)
+
+The disposable operational run on `9c5ab7d7203bc0610943e0de9ca6170c46416410` provides engineering evidence for the Chromium workbook controls, genuine PDF bytes and derivative recovery. F1–F3 still require named participants and observed acceptance. [Operational run](https://github.com/jeresaf/mukyakazze/actions/runs/48723250576)
 
 | Scenario and role | Steps | Expected outcome |
 | --- | --- | --- |

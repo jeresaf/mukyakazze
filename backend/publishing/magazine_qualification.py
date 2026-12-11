@@ -25,7 +25,7 @@ from django.contrib.sessions.models import Session
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -992,18 +992,59 @@ def run():
         assert event_orphan.read_bytes() == event_orphan_bytes
         quarantined = event_root / '.quarantine' / event_orphan.name
         assert quarantined.samefile(event_orphan)
-        apply_event_quarantine()
+
+        def interrupt_removal(path):
+            if path == event_root and not event_orphan.exists():
+                raise OSError('invented interruption after removing the serving path')
+            sync_directory(path)
+
+        with patch.object(derivative_cleanup, 'sync_directory', side_effect=interrupt_removal):
+            for _ in range(2):
+                try:
+                    apply_event_quarantine()
+                except OSError as error:
+                    assert 'invented interruption' in str(error)
+                else:
+                    raise AssertionError('Quarantine reported success before syncing the serving directory')
+                assert quarantined.read_bytes() == event_orphan_bytes
         assert not event_orphan.exists() and historical_poster.read_bytes() == poster_bytes
         for _ in range(2):
             apply_event_quarantine()
             assert not event_orphan.exists()
-        for _ in range(2):
+
+        def restore_event_derivative():
             call_command('reconcile_public_derivatives', 'events', restore=event_orphan.name,
                          confirm_environment=event_environment, stdout=StringIO())
+
+        event_orphan.write_bytes(b'incorrect destination bytes')
+        try:
+            restore_event_derivative()
+        except CommandError as error:
+            assert 'different file' in str(error)
+        else:
+            raise AssertionError('Restore overwrote a conflicting destination')
+        assert event_orphan.read_bytes() == b'incorrect destination bytes'
+        event_orphan.unlink()
+
+        with patch.object(derivative_cleanup, 'sync_directory',
+                          side_effect=OSError('invented interruption during restore directory sync')):
+            for _ in range(2):
+                try:
+                    restore_event_derivative()
+                except OSError as error:
+                    assert 'invented interruption' in str(error)
+                else:
+                    raise AssertionError('Restore reported success before syncing the serving directory')
+                assert event_orphan.samefile(quarantined)
+        with transaction.atomic():
+            restore_event_derivative()
+            transaction.set_rollback(True)
+        assert event_orphan.samefile(quarantined)
+        restore_event_derivative()
         assert event_orphan.read_bytes() == event_orphan_bytes
         journal = [json.loads(line) for line in (quarantined.parent / 'journal.jsonl').read_text().splitlines()]
         assert [entry['action'] for entry in journal if entry['name'] == event_orphan.name] == [
-            'quarantine-intent', 'quarantine-intent', 'quarantined', 'restore-intent', 'restored', 'restored',
+            'quarantine-intent', 'quarantine-intent', 'restore-intent', 'restored', 'restored',
         ]
         assert Stream.objects.values_list('sequence', 'digest', 'acknowledged_digest').get(pk=1) == event_history
         public(poster_path, 404)
@@ -1189,6 +1230,9 @@ def run():
                                      'older_projection_with_later_anchor'],
         public_pdf_sha256=pdf['sha256'], public_pdf_withdrawal_verified=True, derivative_quarantine_restore_verified=True,
         event_derivative_quarantine_restore_verified=True, editorial_workbook_browser_verified=True,
+        derivative_recovery_faults=['quarantine_link_sync', 'repeated_serving_unlink_sync',
+                                    'conflicting_restore_destination', 'repeated_restore_link_sync',
+                                    'restore_database_rollback'],
         magazine_busy_command_retries=busy_commands, magazine_history_rows_checked=26,
     )
 

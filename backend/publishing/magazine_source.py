@@ -21,6 +21,7 @@ from editorial.publication import published_files
 from editorial.render_jobs import check_revision
 from editorial.render_storage import PosixCustody, RenderIntegrityError
 
+from .filesystem import sync_directory
 from .public_pdf import PDF_LIMIT, render_public_pdf
 from .source import Conflict
 from .wire import IMAGE_LIMIT, canonical
@@ -123,6 +124,7 @@ def stage(subject, revision, custody, document, *, include_pdf=False):
     write_derivative(snapshot, 'cover', data)
     if include_pdf:
         write_derivative(snapshot, 'download', pdf)
+    sync_directory(derivative_root())
     return snapshot
 
 

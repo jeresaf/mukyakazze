@@ -14,11 +14,12 @@ from django.utils import timezone
 
 from catalog.directory import directory_lock
 from editorial.custody import custody_lock
+from publishing.filesystem import sync_directory
 from publishing.magazine_source import derivative_root
 from publishing.magazine_transport import MAGAZINE
 from publishing.models import MagazineOutbox, MagazineRevision, MagazineStream, Outbox, Revision, Stream
 from publishing.source import Conflict, lock_sources
-from publishing.transport import EVENTS, send
+from publishing.transport import EVENTS, send, sequence_digest
 from publishing.wire import environment, image_root, key_bytes, magazine_environment
 
 EVENT_NAME = re.compile(r'[0-9a-f]{64}\.png')
@@ -30,7 +31,7 @@ def magazine_names(snapshot):
     for key in ('cover', 'download'):
         asset = detail[key]
         if asset:
-            yield '-'.join(str(UUID(value)) for value in (detail['id'], detail['revision'], asset['id']))
+            yield '-'.join(str(UUID(value)) for value in (detail['id'], detail['revision'], asset['id'])), asset['sha256']
 
 
 def event_names(snapshot):
@@ -39,7 +40,7 @@ def event_names(snapshot):
         name = image['sha256'] + '.png'
         if not EVENT_NAME.fullmatch(name):
             raise CommandError('Unexpected event reference identity.')
-        yield name
+        yield name, image['sha256']
 
 
 @contextmanager
@@ -61,14 +62,6 @@ def evidence(quarantine, action, name, checksum):
         target.write(entry)
         target.flush()
         os.fsync(target.fileno())
-
-
-def sync_directory(path):
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 class Command(BaseCommand):
@@ -111,12 +104,20 @@ class Command(BaseCommand):
         name_reader = magazine_names if magazine else event_names
         revisions = MagazineRevision if magazine else Revision
         outbox = MagazineOutbox if magazine else Outbox
-        protected = {name for snapshot in revisions.objects.values_list('snapshot', flat=True).iterator()
-                     for name in name_reader(snapshot)}
+        references = {}
+
+        def collect(snapshot):
+            for name, digest in name_reader(snapshot):
+                if references.setdefault(name, digest) != digest:
+                    raise CommandError('Conflicting derivative hashes in source history.')
+
+        for snapshot in revisions.objects.values_list('snapshot', flat=True).iterator():
+            collect(snapshot)
         for entry in outbox.objects.values_list('entry', flat=True).iterator():
             operation = entry['operation']
             if operation['kind'] == 'release':
-                protected.update(name_reader(operation['edition'] if magazine else operation['snapshot']))
+                collect(operation['edition'] if magazine else operation['snapshot'])
+        protected = set(references)
         hold_file = root / '.derivative-holds'
         if hold_file.exists() or hold_file.is_symlink():
             with regular(hold_file) as (source, info):
@@ -144,18 +145,21 @@ class Command(BaseCommand):
                 checksum = sha256()
                 for chunk in iter(lambda: source.read(65536), b''):
                     checksum.update(chunk)
+                os.fsync(source.fileno())
             expected_hash = checksum.hexdigest()
-            if not magazine and name != expected_hash + '.png':
-                raise CommandError('Event derivative does not match its identity.')
+            recorded_hash = references.get(name) if magazine else name.removesuffix('.png')
+            if recorded_hash is not None and expected_hash != recorded_hash:
+                raise CommandError('Derivative bytes do not match the recorded identity.')
             try:
                 existing = (root / name).lstat()
             except FileNotFoundError:
                 evidence(quarantine, 'restore-intent', name, expected_hash)
                 os.link(quarantine / name, root / name, follow_symlinks=False)
-                sync_directory(root)
             else:
                 if not os.path.samestat(existing, info):
                     raise CommandError('A different file already occupies this identity.')
+            # A previous attempt may have linked the file before its directory sync failed.
+            sync_directory(root)
             evidence(quarantine, 'restored', name, expected_hash)
             self.stdout.write(json.dumps({'restored': name, 'sha256': expected_hash}))
             return
@@ -172,13 +176,16 @@ class Command(BaseCommand):
                 key = key_bytes('MUK_PUBLIC_MAGAZINE_KEY') if magazine else key_bytes()
                 cursor = send(key, {'kind': 'status'}, profile, timeout=1)
                 if (cursor['quarantine'] or
-                        not stream.acknowledged <= cursor['sequence'] <= cursor['target'] <= stream.sequence):
+                        not stream.acknowledged <= cursor['sequence'] <= cursor['target'] <= stream.sequence or
+                        stream.acknowledged_digest != sequence_digest(stream.acknowledged, profile) or
+                        stream.digest != sequence_digest(stream.sequence, profile)):
                     raise Conflict('The trusted receiver history does not match the source acknowledgement.')
             except (ValueError, OSError) as error:
                 raise CommandError('Reconcile the trusted receiver with this source before quarantine.') from error
-        if options['quarantine'] and candidates:
-            quarantine.mkdir(mode=0o700, exist_ok=True)
-            # Persist the quarantine directory entry before removing any serving paths.
+        if options['quarantine'] and (candidates or quarantine.exists()):
+            if candidates:
+                quarantine.mkdir(mode=0o700, exist_ok=True)
+            # Persist the quarantine directory entry and any prior interrupted unlink.
             sync_directory(root)
             for name in candidates:
                 with regular(root / name) as (source, info):
