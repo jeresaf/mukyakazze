@@ -18,7 +18,7 @@ from .models import Issue
 from .presentation import cover_data, grid_data
 
 ACTIONS = ('issue_review_submitted', 'issue_review_approved', 'issue_review_returned')
-CONTRIBUTIONS = ('issue_created', 'issue_updated', 'issue_roster_replaced', 'issue_cover_updated', 'issue_grid_updated', 'issue_feature_updated', 'issue_teasers_replaced')
+CONTRIBUTIONS = ('issue_created', 'issue_updated', 'issue_roster_replaced', 'issue_cover_updated', 'issue_grid_updated', 'issue_feature_updated', 'issue_teasers_replaced', 'issue_workbook_imported')
 
 
 def digest(value):

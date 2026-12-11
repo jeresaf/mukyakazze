@@ -11,7 +11,7 @@ from editorial.custody import custody_lock
 from editorial.models import ArtifactVersion
 from editorial.readiness import CONTRIBUTIONS
 
-from .magazine_source import binding, require_rights, stage, verified_cover
+from .magazine_source import binding, require_rights, stage, verified_cover, verified_pdf
 from .models import MagazineDecision, MagazineOutbox, MagazineRevision, MagazineStream, MagazineSubject, Stream
 from .service import current_actor, has, state
 from .source import Conflict, lock_sources
@@ -69,6 +69,8 @@ def validate(revision):
     if current != revision.source_binding or digest(revision.snapshot) != revision.snapshot_digest:
         raise Conflict('Magazine source or public inventory changed.')
     verified_cover(revision.snapshot)
+    if revision.snapshot['detail'].get('download'):
+        verified_pdf(revision.snapshot)
 
 
 def authorization(revision, epoch):
@@ -140,7 +142,7 @@ def command(request, issue_id, values):
                                     custody=custody, preparer=actor, source_binding=source,
                                     review=values['review'], rights_until=values['rights_until'])
         require_rights(revision, custody)
-        revision.snapshot = stage(subject, identifier, custody, document)
+        revision.snapshot = stage(subject, identifier, custody, document, include_pdf=values.get('include_pdf', False))
         revision.snapshot_digest = digest(revision.snapshot)
         revision.save(force_insert=True)
     else:
@@ -153,6 +155,9 @@ def command(request, issue_id, values):
             if prior != 'prepare' or values['snapshot_digest'] != revision.snapshot_digest:
                 raise Conflict('The exact reviewed candidate is required.')
             if action == 'approve':
+                pdf = revision.snapshot['detail'].get('download')
+                if (pdf and values.get('pdf_sha256') != pdf['sha256']) or (not pdf and 'pdf_sha256' in values):
+                    raise Conflict('Confirm the exact public PDF SHA-256 for approval.')
                 validate(revision)
         elif action == 'release':
             approval = authorization(revision, epoch)

@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, time as clock_time, timedelta
 from hashlib import file_digest, sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -16,12 +16,15 @@ from threading import Event as ThreadEvent
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.contrib.sessions.models import Session
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import close_old_connections, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
@@ -41,7 +44,8 @@ from isolated_renderer import render_container
 from performance_diagnostics import system_counters
 from performance_qualification import summarize
 from . import magazine, service
-from .magazine_source import cover_path
+from .management.commands import reconcile_public_derivatives as derivative_cleanup
+from .magazine_source import cover_path, derivative_path, derivative_root
 from .magazine_transport import MAGAZINE
 from .models import MagazineOutbox, MagazineRevision
 from .qualification import ADMIN, KAMPALA, PUBLIC, ROOT, login, post, prepare, user
@@ -49,7 +53,7 @@ from .qualification import command as event_command
 from .qualification import stop_receiver
 from .source import Conflict
 from .transport import EVENTS, export, send, synchronize
-from .wire import canonical, key_bytes, sign
+from .wire import canonical, image_root, key_bytes, sign
 
 CANARY = 'PHASE09C_PRIVATE_CANARY'
 
@@ -898,15 +902,131 @@ def run():
         assert event_withdrawal_ms < 60_000
         public(api, 200)
 
-        second = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
+        event_root = image_root()
+        event_environment = EVENTS.environment()
+        (event_root / '.disposable-environment').write_text(event_environment)
+        event_orphan_bytes = b'invented unreferenced event derivative'
+        event_orphan = event_root / (sha256(event_orphan_bytes).hexdigest() + '.png')
+        event_orphan.write_bytes(event_orphan_bytes)
+        historical_poster = event_root / (sha256(poster_bytes).hexdigest() + '.png')
+        event_inventory = StringIO()
+        call_command('reconcile_public_derivatives', 'events', stdout=event_inventory)
+        candidates = json.loads(event_inventory.getvalue())['candidates']
+        assert event_orphan.name in candidates and historical_poster.name not in candidates
+        assert not (event_root / '.quarantine').exists()
+        for receiver_error in (OSError('invented receiver outage'), Conflict('invented invalid acknowledgement')):
+            with patch.object(derivative_cleanup, 'send', side_effect=receiver_error):
+                try:
+                    call_command('reconcile_public_derivatives', 'events', quarantine=True,
+                                 confirm_environment=event_environment, stdout=StringIO())
+                except CommandError:
+                    pass
+                else:
+                    raise AssertionError('Invalid receiver evidence allowed event cleanup')
+            assert event_orphan.read_bytes() == event_orphan_bytes
+
+        sync_directory = derivative_cleanup.sync_directory
+
+        def interrupt_quarantine(path):
+            if path == event_root / '.quarantine':
+                raise OSError('invented interruption during quarantine directory sync')
+            sync_directory(path)
+
+        with patch.object(derivative_cleanup, 'sync_directory', side_effect=interrupt_quarantine):
+            try:
+                call_command('reconcile_public_derivatives', 'events', quarantine=True,
+                             confirm_environment=event_environment, stdout=StringIO())
+            except OSError as error:
+                assert 'invented interruption' in str(error)
+            else:
+                raise AssertionError('Quarantine continued after filesystem sync failure')
+        assert event_orphan.read_bytes() == event_orphan_bytes
+        quarantined = event_root / '.quarantine' / event_orphan.name
+        assert quarantined.samefile(event_orphan)
+        call_command('reconcile_public_derivatives', 'events', quarantine=True,
+                     confirm_environment=event_environment, stdout=StringIO())
+        assert not event_orphan.exists() and historical_poster.read_bytes() == poster_bytes
+        for _ in range(2):
+            call_command('reconcile_public_derivatives', 'events', quarantine=True,
+                         confirm_environment=event_environment, stdout=StringIO())
+            if event_orphan.exists():
+                raise AssertionError('Repeated cleanup recreated the serving file')
+        for _ in range(2):
+            call_command('reconcile_public_derivatives', 'events', restore=event_orphan.name,
+                         confirm_environment=event_environment, stdout=StringIO())
+        assert event_orphan.read_bytes() == event_orphan_bytes
+        public(poster_path, 404)
+
+        second = command(preparer, 'prepare', custody=current['custody'], include_pdf=True, **evidence)['id']
         successor = MagazineRevision.objects.get(pk=second)
-        command(authorizer, 'approve', revision=second, snapshot_digest=successor.snapshot_digest)
-        command(release, 'release', revision=second)
+        public_detail = successor.snapshot['detail']
+        pdf = public_detail['download']
+        pdf_url = f"/api/public/v1/edition-assets/{public_detail['id']}/{second}/{pdf['id']}"
+        pdf_review = ADMIN + path + second + '/pdf/'
+        assert unaffiliated.get(pdf_review).status_code == 403
+        preview = authorizer.get(pdf_review)
+        assert preview.status_code == 200 and sha256(preview.content).hexdigest() == pdf['sha256']
+        assert CANARY.encode().hex().encode() not in preview.content
+        assert pdf['sha256'] != current['downloads']['magazine.pdf']
+        public(pdf_url, 404)
+        command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest)
+        command(authorizer, 'approve', 409, revision=second, snapshot_digest='0' * 64, pdf_sha256=pdf['sha256'])
+        command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256='0' * 64)
+        command(authorizer, 'approve', revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256=pdf['sha256'])
+
+        derivative_dir = derivative_root()
+        cleanup_env = os.environ['MUK_PUBLIC_MAGAZINE_ENV']
+        (derivative_dir / '.disposable-environment').write_text(cleanup_env)
+        orphan = derivative_dir / '-'.join(str(uuid4()) for _ in range(3))
+        orphan.write_bytes(b'invented orphan')
+        held_derivative = derivative_dir / '-'.join(str(uuid4()) for _ in range(3))
+        held_derivative.write_bytes(b'invented explicit hold')
+        (derivative_dir / '.derivative-holds').write_text(held_derivative.name + '\n')
+        inventory = StringIO()
+        call_command('reconcile_public_derivatives', 'magazine', stdout=inventory)
+        assert json.loads(inventory.getvalue())['candidates'] == [orphan.name]
+        assert orphan.exists()
+
+        def quarantine_derivatives():
+            try:
+                output = StringIO()
+                call_command('reconcile_public_derivatives', 'magazine', quarantine=True,
+                             confirm_environment=cleanup_env, stdout=output)
+                return json.loads(output.getvalue())
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cleanup = pool.submit(quarantine_derivatives)
+            command(release, 'release', revision=second)
+            assert cleanup.result(timeout=10)['candidates'] == [orphan.name]
+        assert not orphan.exists() and derivative_path(successor.snapshot, 'download').is_file()
+        assert held_derivative.read_bytes() == b'invented explicit hold'
+        restored = StringIO()
+        call_command('reconcile_public_derivatives', 'magazine', restore=orphan.name,
+                     confirm_environment=cleanup_env, stdout=restored)
+        assert orphan.read_bytes() == b'invented orphan'
+        quarantine_derivatives()
+        assert not orphan.exists()
+
         assert synchronize(magazine_key, MAGAZINE)
         public(old_asset, 404)
         assert release.get(magazine_probe).json()['status'] == 'withdrawal_confirmed'
         new_asset = asset(successor.snapshot['detail'])
         public(new_asset, 200)
+        assert public(pdf_url, 200) == preview.content
+        public(pdf_url, 416, headers={'Range': 'bytes=0-63'})
+        pdf_path = derivative_path(successor.snapshot, 'download')
+        saved_pdf = pdf_path.with_suffix('.fixture-backup')
+        pdf_path.rename(saved_pdf)
+        try:
+            pdf_path.write_bytes(b'%PDF-1.4\n' + b'0' * (pdf['bytes'] - 9))
+            public(pdf_url, 404)
+            assert authorizer.get(pdf_review).status_code == 404
+        finally:
+            saved_pdf.replace(pdf_path)
+        assert public(pdf_url, 200) == preview.content
+        assert b'Download PDF' in public('/magazine/' + public_detail['slug'], 200)
 
         snapshot = Path(os.environ['PUBLIC_WEB_OPER_MAGAZINE_PROJECTION'])
         backup = root / 'pre-withdrawal.sqlite'
@@ -956,6 +1076,7 @@ def run():
         assert json.loads(public(events_api, 200))['events'] == []
         public(api, 404)
         public(new_asset, 404)
+        public(pdf_url, 404)
         third = command(preparer, 'prepare', custody=current['custody'], **evidence)['id']
         candidate = MagazineRevision.objects.get(pk=third)
         command(authorizer, 'approve', revision=third, snapshot_digest=candidate.snapshot_digest)
@@ -1008,6 +1129,8 @@ def run():
         both_stream_recovery_faults=['duplicate_batch', 'conflicting_replay', 'future_or_expired_watermark',
                                      'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
                                      'older_projection_with_later_anchor'],
+        public_pdf_sha256=pdf['sha256'], public_pdf_withdrawal_verified=True, derivative_quarantine_restore_verified=True,
+        event_derivative_quarantine_restore_verified=True,
         magazine_busy_command_retries=busy_commands, magazine_history_rows_checked=26,
     )
 

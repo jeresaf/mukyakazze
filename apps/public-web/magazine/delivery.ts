@@ -65,7 +65,7 @@ export function deliverEditionAsset(request: Request, parts: string[], peer = 'l
     }
     headers.set('Content-Length', String(asset.bytes));
     headers.set('Content-Type', asset.type);
-    if (asset.type === 'application/pdf') headers.set('Content-Disposition', 'attachment; filename="mukyakazze-synthetic-weekly.pdf"');
+    if (asset.type === 'application/pdf') headers.set('Content-Disposition', 'attachment; filename="mukyakazze-weekly.pdf"');
     if (request.method === 'HEAD') { release(); return new Response(null, { headers }); }
     let offset = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;

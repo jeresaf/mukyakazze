@@ -34,7 +34,7 @@ export const readingSchema = z.strictObject({
 });
 const operationalCover = cover.extend({ width: z.literal(640), height: z.literal(800) });
 export const operationalSummarySchema = summarySchema.extend({ cover: operationalCover });
-const operationalDetail = detailSchema.extend({ cover: operationalCover, download: z.null() });
+const operationalDetail = detailSchema.extend({ cover: operationalCover, download: pdf.extend({ bytes: z.number().int().positive().max(256 * 1024) }).nullable() });
 const matchingEdition = ({ detail, reading }: { detail: { id: string; revision: string }; reading: Reading }) =>
   detail.id === reading.id && detail.revision === reading.revision;
 type Reading = z.infer<typeof readingSchema>;
@@ -42,7 +42,7 @@ export const editionSchema = z.strictObject({ detail: detailSchema, reading: rea
   .refine(edition => matchingEdition(edition) && (!edition.detail.cover || !edition.detail.download ||
     edition.detail.cover.id !== edition.detail.download.id));
 export const operationalEditionSchema = z.strictObject({ detail: operationalDetail, reading: readingSchema })
-  .refine(matchingEdition);
+  .refine(edition => matchingEdition(edition) && edition.detail.cover.id !== edition.detail.download?.id);
 export const operations = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('release'), ordinal: sequence.min(1), edition: editionSchema }),
   z.strictObject({ kind: z.literal('withdraw'), ordinal: sequence.min(1), revision: publicId }),

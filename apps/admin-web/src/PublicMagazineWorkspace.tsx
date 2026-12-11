@@ -18,7 +18,7 @@ type Revision = {
   rights_until: string;
   review: Record<keyof typeof reviewFields, string>;
   snapshot: {
-    detail: { title: string; summary: string; cover: { alt: string; sha256: string; bytes: number } };
+    detail: { title: string; summary: string; download: { sha256: string } | null; cover: { alt: string; sha256: string; bytes: number } };
     reading: { sections: { heading: string; blocks: { kind: 'paragraph'; text: string }[] }[] };
   };
   history: History[];
@@ -26,6 +26,7 @@ type Revision = {
   binding: { attempt: string; issueVersion: number; decision: string; manifest: string };
 };
 type Detail = {
+  public_pdf_enabled: boolean;
   actions: string[];
   active: string | null;
   suspended: boolean;
@@ -73,12 +74,20 @@ export function PublicMagazineWorkspace({ sourceId, revisionId, onChange }: { so
     };
     if (action === 'prepare') {
       fields.custody = form.get('custody');
+      if (form.get('include_pdf')) fields.include_pdf = true;
       fields.rights_until = new Date(String(form.get('rights_until'))).toISOString();
       fields.review = Object.fromEntries(Object.keys(reviewFields).map(key => [key, form.get(key)]));
     }
     if (revision) {
       fields.revision = revision.id;
       if (action === 'approve' || action === 'reject') fields.snapshot_digest = revision.snapshot_digest;
+      if (action === 'approve' && revision.snapshot.detail.download) {
+        fields.pdf_sha256 = String(form.get('pdf_sha256') ?? '').trim();
+        if (fields.pdf_sha256 !== revision.snapshot.detail.download.sha256) {
+          setError('Enter the SHA-256 of the exact public PDF you reviewed.');
+          return;
+        }
+      }
     }
     if (action !== 'prepare' && !await confirm({
       title: `Confirm ${action}?`,
@@ -128,6 +137,7 @@ export function PublicMagazineWorkspace({ sourceId, revisionId, onChange }: { so
         {Object.entries(reviewFields).map(([name, label]) =>
           <label key={name}>{label} <input name={name} maxLength={500} required /></label>)}
         <label>Rights expiry (local time) <input type="datetime-local" name="rights_until" required /></label>
+        {detail.public_pdf_enabled && <label><input name="include_pdf" type="checkbox" /> Generate a separate public PDF for review</label>}
         {reasonInput}
         <button name="action" value="prepare" disabled={busy}>Prepare edition</button>
       </form>}
@@ -159,6 +169,9 @@ export function PublicMagazineWorkspace({ sourceId, revisionId, onChange }: { so
             {Object.entries(revision.review).map(([key, value]) =>
               <div key={key}><dt>{reviewFields[key as keyof typeof reviewFields]}</dt><dd>{value}</dd></div>)}
           </dl>
+          {copy.download && detail.public_pdf_enabled && <p>
+            <a href={`/api/v1/admin/${route}${revision.id}/pdf/`}>Download exact public PDF for review</a> · SHA-256 <code>{copy.download.sha256}</code>
+          </p>}
           <PublicRevisionCheck stream="magazine" source={selected} revision={revision.id}/>
           <h3>Decision history</h3>
           <ol>{revision.history.map(entry => <li key={entry.created_at}>
@@ -166,6 +179,7 @@ export function PublicMagazineWorkspace({ sourceId, revisionId, onChange }: { so
           </li>)}</ol>
           {actions.length > 0 && <form onSubmit={event => void submit(event, revision)}>
             {reasonInput}
+            {copy.download && actions.includes('approve') && <label>Reviewed public PDF SHA-256 <input name="pdf_sha256" maxLength={64} /></label>}
             {actions.map(action => <button name="action" value={action} disabled={busy} key={action}>
               {action[0].toUpperCase() + action.slice(1)} edition
             </button>)}

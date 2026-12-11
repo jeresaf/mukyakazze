@@ -62,6 +62,7 @@ MFA_MODE, MFA_KEYS = mfa_settings(os.environ)
 # installations. The disposable adapter has no production enablement flag.
 EVENT_PUBLICATION = os.getenv('MUK_EVENT_PUBLICATION', '0') == '1'
 PUBLIC_MAGAZINE = os.getenv('MUK_PUBLIC_MAGAZINE', '0') == '1'
+PUBLIC_MAGAZINE_PDF = PUBLIC_MAGAZINE and os.getenv('MUK_PUBLIC_MAGAZINE_PDF') == '1'
 if EVENT_PUBLICATION or PUBLIC_MAGAZINE:
     import re
 

@@ -21,6 +21,7 @@ from editorial.publication import published_files
 from editorial.render_jobs import check_revision
 from editorial.render_storage import PosixCustody, RenderIntegrityError
 
+from .public_pdf import PDF_LIMIT, render_public_pdf
 from .source import Conflict
 from .wire import IMAGE_LIMIT, canonical
 
@@ -64,12 +65,16 @@ def derivative_root():
     return root
 
 
-def cover_path(snapshot):
+def derivative_path(snapshot, kind):
     detail = snapshot['detail']
-    identifiers = (detail['id'], detail['revision'], detail['cover']['id'])
+    identifiers = (detail['id'], detail['revision'], detail[kind]['id'])
     if any(str(UUID(value)) != value for value in identifiers):
         raise Conflict('Invalid derivative identity.')
     return derivative_root() / '-'.join(identifiers)
+
+
+def cover_path(snapshot):
+    return derivative_path(snapshot, 'cover')
 
 
 def cover_bytes(custody):
@@ -88,7 +93,7 @@ def cover_bytes(custody):
     return data
 
 
-def stage(subject, revision, custody, document):
+def stage(subject, revision, custody, document, *, include_pdf=False):
     title = copy(document['cover']['name'], 160)
     summary = copy(document['cover']['subtitle'], 600)
     sections = [
@@ -107,28 +112,52 @@ def stage(subject, revision, custody, document):
                    'cover': descriptor, 'download': None, 'events': []},
         'reading': {**identifiers, 'sections': sections},
     }
+    if include_pdf:
+        if not settings.PUBLIC_MAGAZINE_PDF:
+            raise Conflict('Public PDF preparation is disabled.')
+        pdf = render_public_pdf(snapshot)
+        snapshot['detail']['download'] = {'id': str(uuid4()), 'sha256': sha256(pdf).hexdigest(),
+                                          'bytes': len(pdf), 'type': 'application/pdf'}
     if len(canonical(snapshot)) > 4000:
         raise Conflict('Public reading exceeds its encoded byte budget.')
-    fd = os.open(cover_path(snapshot), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    write_derivative(snapshot, 'cover', data)
+    if include_pdf:
+        write_derivative(snapshot, 'download', pdf)
+    return snapshot
+
+
+def write_derivative(snapshot, kind, data):
+    fd = os.open(derivative_path(snapshot, kind), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o440 if kind == 'download' else 0o640)
     with os.fdopen(fd, 'wb') as target:
         target.write(data)
         target.flush()
         os.fsync(target.fileno())
-    return snapshot
-
 
 def verified_cover(snapshot):
-    asset = snapshot['detail']['cover']
-    if not 0 < asset['bytes'] <= IMAGE_LIMIT:
-        raise Conflict('Invalid public cover size.')
-    fd = os.open(cover_path(snapshot), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    return verified_derivative(snapshot, 'cover', IMAGE_LIMIT)
+
+
+def verified_pdf(snapshot):
+    if not settings.PUBLIC_MAGAZINE_PDF or not snapshot['detail'].get('download'):
+        raise Conflict('Public PDF is unavailable.')
+    data = verified_derivative(snapshot, 'download', PDF_LIMIT)
+    if data != render_public_pdf(snapshot):
+        raise Conflict('Public PDF does not match the reviewed reading.')
+    return data
+
+
+def verified_derivative(snapshot, kind, limit):
+    asset = snapshot['detail'][kind]
+    if not 0 < asset['bytes'] <= limit:
+        raise Conflict('Invalid public derivative size.')
+    fd = os.open(derivative_path(snapshot, kind), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as source:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size != asset['bytes']:
-            raise Conflict('Public cover is unavailable.')
+            raise Conflict('Public derivative is unavailable.')
         data = source.read(asset['bytes'] + 1)
     if len(data) != asset['bytes'] or sha256(data).hexdigest() != asset['sha256']:
-        raise Conflict('Public cover integrity changed.')
+        raise Conflict('Public derivative integrity changed.')
     return data
 
 

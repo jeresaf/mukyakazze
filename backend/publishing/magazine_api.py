@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import OperationalError
 from django.http import HttpResponse
@@ -9,7 +10,7 @@ from accounts.serializers import StrictSerializer
 from editorial.models import ArtifactVersion, Issue
 
 from .magazine import PERMISSIONS, authorization, command, independent
-from .magazine_source import verified_cover
+from .magazine_source import verified_cover, verified_pdf
 from .models import MagazineRevision, MagazineStream, Stream
 from .service import has, state
 from .source import Conflict
@@ -32,13 +33,17 @@ class Command(StrictSerializer):
     revision = serializers.UUIDField(required=False)
     snapshot_digest = serializers.RegexField(r'^[a-f0-9]{64}$', required=False)
 
+    include_pdf = serializers.BooleanField(required=False)
+    pdf_sha256 = serializers.RegexField(r'^[a-f0-9]{64}$', required=False)
+
     def validate(self, values):
         fields = {
             'prepare': {'custody', 'review', 'rights_until'},
             'approve': {'revision', 'snapshot_digest'}, 'reject': {'revision', 'snapshot_digest'},
             'release': {'revision'}, 'withdraw': {'revision'}, 'suspend': set(), 'resume': set(),
         }
-        if set(values) != {'action', 'request_id', 'reason'} | fields[values['action']]:
+        optional = {'prepare': {'include_pdf'}, 'approve': {'pdf_sha256'}}.get(values['action'], set())
+        if set(values) - optional != {'action', 'request_id', 'reason'} | fields[values['action']]:
             raise serializers.ValidationError('Command fields do not match the requested action.')
         return values
 
@@ -73,6 +78,7 @@ class MagazinePublication(MagazineStaff):
         stream = MagazineStream.objects.get(pk=1)
         epoch = Stream.objects.values_list('permission_epoch', flat=True).get(pk=1)
         return Response({
+            'public_pdf_enabled': settings.PUBLIC_MAGAZINE_PDF,
             'renders': list(renders.values('id', 'job__issue_version', 'manifest_sha256', 'registered_at')[:40]),
             'actions': [action for action, permission in PERMISSIONS.items() if has(request.user, permission)],
             'active': stream.active_id, 'suspended': stream.suspended,
@@ -124,14 +130,17 @@ class MagazinePublication(MagazineStaff):
 
 
 class CoverPreview(MagazineStaff):
+    pdf = False
+
     def get(self, request, pk, revision):
         candidate = MagazineRevision.objects.filter(pk=revision, subject__issue_id=pk).first()
         if not candidate:
             return Response(status=404)
         try:
-            content = verified_cover(candidate.snapshot)
+            content = (verified_pdf if self.pdf else verified_cover)(candidate.snapshot)
         except (ValueError, OSError):
             return Response(status=404)
-        return HttpResponse(content, content_type='image/png', headers={
+        return HttpResponse(content, content_type='application/pdf' if self.pdf else 'image/png', headers={
+            **({'Content-Disposition': 'attachment; filename=public-edition-review.pdf'} if self.pdf else {}),
             'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
         })

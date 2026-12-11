@@ -38,6 +38,9 @@ urlpatterns += [path(base+'events/assignment-choices/', AssignmentChoices.as_vie
 from events.workbooks import WorkbookImport, WorkbookExport
 urlpatterns += [path(base+'events/workbook/import/', WorkbookImport.as_view()), path(base+'events/workbook/export/', WorkbookExport.as_view())]
 
+from editorial.workbooks import EditorialWorkbook
+urlpatterns += [path(base+'issues/workbook/', EditorialWorkbook.as_view())]
+
 from editorial.api import Issues, IssueDetail, Candidates, IssueRoster
 urlpatterns += [path(base+'issues/', Issues.as_view()), path(base+'issues/<uuid:pk>/', IssueDetail.as_view()), path(base+'issues/<uuid:pk>/candidates/', Candidates.as_view()), path(base+'issues/<uuid:pk>/roster/', IssueRoster.as_view())]
 
@@ -93,6 +96,7 @@ if settings.PUBLIC_MAGAZINE:
         path(base+'public-magazine/', MagazineQueue.as_view()),
         path(base+'issues/<uuid:pk>/public-magazine/', OperationalMagazinePublication.as_view()),
         path(base+'issues/<uuid:pk>/public-magazine/<uuid:revision>/cover/', CoverPreview.as_view()),
+        path(base+'issues/<uuid:pk>/public-magazine/<uuid:revision>/pdf/', CoverPreview.as_view(pdf=True)),
     ]
 
 if settings.EVENT_PUBLICATION or settings.PUBLIC_MAGAZINE:
