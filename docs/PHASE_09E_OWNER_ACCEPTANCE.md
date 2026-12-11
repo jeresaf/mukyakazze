@@ -26,6 +26,8 @@
 
 ## Phase 09E-F disposable additions
 
+Record the delivered SHA and link the applicable hosted workbook, renderer and derivative results before the named exercise. In F1 include two staff previews competing for one issue revision. In F2 include a changed-rights check and compare the delivered bytes to the approved hash. In F3 rehearse loss of receiver status and a directory sync interruption before retrying. Review the public PDF itself in the manual document session and record its reading order and any barriers. [Engineering evidence](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#qualification-and-acceptance)
+
 | Scenario and role | Steps | Expected outcome |
 | --- | --- | --- |
 | F1 Editorial workbook. Editor and independent approver | Download the versioned template in Weekly issues. Map the invented issue and a verified roster by ID/version. Preview a formula, duplicate rank and stale occurrence variant. Preview and commit the corrected workbook after fresh MFA where required. Open the issue, export and reconcile every sheet. Retry the exact commitment and attempt approval as the importer. | Row diagnostics identify rejected inputs. The corrected workbook changes one draft atomically. Replay returns the same issue/version. Export values reconcile. The importer cannot independently approve. |

@@ -6,6 +6,8 @@ The early implementation notes include prospective test counts and historical pe
 
 All twenty follow-up workflows finished with nineteen passing. Operational reliability failed because the independent hour repeat missed seven read/report gates after passing correctness. The 15-minute job and first hour passed. Controlled Linux remains an external prerequisite, and neither Phase 07F nor Phase 09F is ready to proceed. [Terminal endurance evidence](PHASE_09E_R2_TARGETED_CONTENTION_REMEDIATION.md#follow-up-endurance-reconciliation)
 
+Phase 09E-F adds versioned editorial workbook exchange, opt-in public PDF review and delivery, and disposable derivative quarantine and restoration. The added engineering checks and exact-source disposition are tracked separately from the earlier performance and release gates. [Phase 09E-F qualification](PHASE_09E_F_FUNCTIONAL_COMPLETENESS.md#qualification-and-acceptance)
+
 ## Requirements matrix
 
 | Requirement | Implementation and engineering evidence | Release evidence still due |

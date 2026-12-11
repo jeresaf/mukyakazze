@@ -171,8 +171,9 @@ class Command(BaseCommand):
             try:
                 key = key_bytes('MUK_PUBLIC_MAGAZINE_KEY') if magazine else key_bytes()
                 cursor = send(key, {'kind': 'status'}, profile, timeout=1)
-                if cursor['quarantine'] or cursor['target'] > stream.sequence or cursor['sequence'] > stream.sequence:
-                    raise Conflict('The trusted receiver history is ahead or unavailable.')
+                if (cursor['quarantine'] or
+                        not stream.acknowledged <= cursor['sequence'] <= cursor['target'] <= stream.sequence):
+                    raise Conflict('The trusted receiver history does not match the source acknowledgement.')
             except (ValueError, OSError) as error:
                 raise CommandError('Reconcile the trusted receiver with this source before quarantine.') from error
         if options['quarantine'] and candidates:
@@ -184,6 +185,7 @@ class Command(BaseCommand):
                     checksum = sha256()
                     for chunk in iter(lambda: source.read(65536), b''):
                         checksum.update(chunk)
+                    os.fsync(source.fileno())
                 digest = checksum.hexdigest()
                 evidence(quarantine, 'quarantine-intent', name, digest)
                 try:

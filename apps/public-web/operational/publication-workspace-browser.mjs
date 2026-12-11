@@ -46,6 +46,32 @@ try {
   const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
   assert.deepEqual(violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) })), []);
   assert.doesNotMatch(await page.content(), /PHASE09C_PRIVATE_CANARY/);
+
+  if (process.env.PHASE09EF_EDITORIAL_WORKBOOK) {
+    const editor = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await editor.addCookies([{ url: origin, name: 'sessionid', value: process.env.PHASE09EF_EDITOR_SESSION, httpOnly: true }]);
+    const workbook = await editor.newPage();
+    workbook.setDefaultTimeout(5000);
+    assert.equal((await workbook.goto(origin)).status(), 200);
+    const editorNav = workbook.getByRole('navigation', { name: 'Admin navigation' });
+    if (!await editorNav.isVisible()) await workbook.getByRole('button', { name: 'Menu', exact: true }).click();
+    await editorNav.getByRole('button', { name: 'Weekly issues & picks' }).click();
+    const download = workbook.waitForEvent('download');
+    await workbook.getByRole('link', { name: 'Download editorial template' }).click();
+    assert.equal((await download).suggestedFilename(), 'editorial-v1.xlsx');
+    await workbook.getByLabel('Editorial workbook', { exact: true }).setInputFiles(process.env.PHASE09EF_EDITORIAL_WORKBOOK);
+    await workbook.getByRole('button', { name: 'Preview editorial workbook' }).click();
+    const commit = workbook.getByRole('button', { name: 'Commit editorial draft' });
+    await commit.waitFor();
+    assert.equal(await commit.isEnabled(), false);
+    await workbook.getByRole('checkbox', { name: 'I reviewed this workbook and confirm the draft import.' }).check();
+    await commit.click();
+    await workbook.getByRole('heading', { name: 'Issue 900001', exact: true }).waitFor();
+    const exported = workbook.waitForEvent('download');
+    await workbook.getByRole('link', { name: 'Export editable editorial workbook' }).click();
+    assert.equal((await exported).suggestedFilename(), 'editorial-v1.xlsx');
+    await editor.close();
+  }
 } finally {
   await browser.close();
 }

@@ -92,7 +92,7 @@ def read(upload):
         book.close()
 
 
-def plan(sheets):
+def plan(sheets, *, committing=False):
     checks = []
 
     def check(sheet, row, message, level='error'):
@@ -124,7 +124,10 @@ def plan(sheets):
         check('Issue', 2, 'Use TRUE or FALSE for explicit grid mode.')
     if not grid_explicit and sheets['Grid']:
         check('Grid', 2, 'Explicit grid mode is required for grid placements.')
-    issue_ref = clean('Issue', IssueCreate, 2, {key: source.get(key) for key in ('number', 'week_start', 'grid_day')})
+    issue_fields = {key: source.get(key) for key in ('number', 'week_start')}
+    if source.get('grid_day') is not None:
+        issue_fields['grid_day'] = source['grid_day']
+    issue_ref = clean('Issue', IssueCreate, 2, issue_fields)
     text = clean('Issue', IssueEdit, 2, {'expected_version': version if version is not None else 1,
                 **{key: source.get(key) or '' for key in ('picks_title', 'picks_byline', 'picks_intro')}})
     issue = None
@@ -160,8 +163,13 @@ def plan(sheets):
     feature = clean('Feature', FeatureInput, 2, {**feature, 'expected_version': 1, 'feature_tips': [v for _, v in tips]})
     assets = ((cover.get('photo_id'), 'cover', 'Cover'), (cover.get('headshot_id'), 'photo', 'Cover'),
               (feature.get('sponsor_logo_id'), 'logo', 'Feature'))
+    asset_rows = MediaAsset.objects.defer('content').order_by('pk')
+    if committing:
+        asset_rows = asset_rows.select_for_update()
+    asset_rows = asset_rows.in_bulk([pk for pk, _, _ in assets if pk])
     for pk, kind, sheet in assets:
-        if pk and not MediaAsset.objects.filter(pk=pk, is_active=True, kind=kind).exists():
+        asset = asset_rows.get(pk)
+        if pk and (not asset or not asset.is_active or asset.kind != kind):
             check(sheet, 2, f'Select an active {kind} asset by ID.')
     if feature.get('sponsor_id') and not Sponsor.objects.filter(pk=feature['sponsor_id'], is_active=True).exists():
         check('Feature', 2, 'Select an active sponsor by ID.')
@@ -204,13 +212,19 @@ def plan(sheets):
         check('Grid', 2, 'More than eight category rows; refine the grid selection.', 'warning')
 
     teasers, seen = [], set()
-    for row, entry in lines('Coming Up', Teaser):
+    teaser_rows = lines('Coming Up', Teaser)
+    categories = Category.objects.order_by('pk')
+    if committing:
+        categories = categories.select_for_update()
+    categories = categories.in_bulk([entry['category_id'] for _, entry in teaser_rows if entry])
+    for row, entry in teaser_rows:
         if not entry:
             continue
         key = (entry['date'], entry['name'].casefold(), entry['place'].casefold())
         if key in seen or not draft or entry['date'] <= week_end(draft):
             check('Coming Up', row, 'Choose a unique teaser after the issue week.')
-        if not Category.objects.filter(pk=entry['category_id'], is_active=True).exists():
+        category = categories.get(entry['category_id'])
+        if not category or not category.is_active:
             check('Coming Up', row, 'Select an active category by ID.')
         seen.add(key)
         teasers.append(entry)
@@ -286,7 +300,7 @@ class EditorialWorkbook(APIView):
                 if previous.actor_id != request.user.pk:
                     return Response({'message': 'This workbook has already been committed.'}, status=409)
                 return Response({'issue': previous.target_id, 'version': previous.details['version'], 'replayed': True})
-        checks, issue, attrs, roster, teasers, selections = plan(sheets)
+        checks, issue, attrs, roster, teasers, selections = plan(sheets, committing=mode == 'commit')
         ready = not any(item['level'] == 'error' for item in checks)
         result = {'checks': checks, 'can_commit': ready, 'roster': len(roster), 'teasers': len(teasers),
                   'issue_number': attrs.get('number'), 'week_start': attrs.get('week_start'),

@@ -47,7 +47,7 @@ from . import magazine, service
 from .management.commands import reconcile_public_derivatives as derivative_cleanup
 from .magazine_source import cover_path, derivative_path, derivative_root
 from .magazine_transport import MAGAZINE
-from .models import MagazineOutbox, MagazineRevision
+from .models import MagazineOutbox, MagazineRevision, Revision, Stream
 from .qualification import ADMIN, KAMPALA, PUBLIC, ROOT, login, post, prepare, user
 from .qualification import command as event_command
 from .qualification import stop_receiver
@@ -728,6 +728,13 @@ def run():
         previous_count + scaled_queue['eligible_rows']
     )
     event_id = prepare(preparer, occurrence)['id']
+    staged_image = Revision.objects.get(pk=event_id).snapshot['image']
+    staged_name = staged_image['sha256'] + '.png'
+    staged_inventory = StringIO()
+    call_command('reconcile_public_derivatives', 'events', stdout=staged_inventory)
+    staged_report = json.loads(staged_inventory.getvalue())
+    assert (image_root() / staged_name).is_file()
+    assert staged_name not in staged_report['candidates'] and not staged_report['missing']
     event_command(preparer, occurrence, 'submit', revision=event_id)
     event_command(authorizer, occurrence, 'approve', revision=event_id)
     event_command(release, occurrence, 'release', revision=event_id)
@@ -825,9 +832,24 @@ def run():
         event_probe = workspace + f'events/{occurrence}/{event_id}/public/'
         assert release.get(magazine_probe).json()['status'] == 'available'
         assert release.get(event_probe).json()['status'] == 'available'
+        workbook_editor = login(user('editorial-workbook-browser', 'editorial.view_issue', 'editorial.change_issue'))
+        template = workbook_editor.get(ADMIN + 'issues/workbook/')
+        assert template.status_code == 200
+        workbook = load_workbook(BytesIO(template.content))
+        workbook['Issue']['C2'] = 900001
+        workbook['Issue']['D2'] = '2030-01-03'
+        workbook['Cover']['B2'] = 'Invented browser workbook'
+        workbook_path = root / 'editorial-browser-fixture.xlsx'
+        workbook.save(workbook_path)
+        workbook.close()
         subprocess.run(['node', 'operational/publication-workspace-browser.mjs'], cwd=ROOT / 'apps/public-web',
                        check=True, timeout=30, env={**os.environ,
-                           'PHASE09D_SESSION': release.cookies['sessionid'].value})
+                           'PHASE09D_SESSION': release.cookies['sessionid'].value,
+                           'PHASE09EF_EDITOR_SESSION': workbook_editor.cookies['sessionid'].value,
+                           'PHASE09EF_EDITORIAL_WORKBOOK': str(workbook_path)})
+        workbook_issue = Issue.objects.get(number=900001)
+        assert workbook_issue.version == 1 and workbook_issue.cover_name == 'Invented browser workbook'
+        assert (workbook_issue.grid_day - workbook_issue.week_start).days == 1
 
         assert synchronize(event_key, EVENTS)
         assert synchronize(magazine_key, MAGAZINE)
@@ -902,6 +924,7 @@ def run():
         assert event_withdrawal_ms < 60_000
         public(api, 200)
 
+        event_history = Stream.objects.values_list('sequence', 'digest', 'acknowledged_digest').get(pk=1)
         event_root = image_root()
         event_environment = EVENTS.environment()
         (event_root / '.disposable-environment').write_text(event_environment)
@@ -914,16 +937,42 @@ def run():
         candidates = json.loads(event_inventory.getvalue())['candidates']
         assert event_orphan.name in candidates and historical_poster.name not in candidates
         assert not (event_root / '.quarantine').exists()
-        for receiver_error in (OSError('invented receiver outage'), Conflict('invented invalid acknowledgement')):
-            with patch.object(derivative_cleanup, 'send', side_effect=receiver_error):
-                try:
-                    call_command('reconcile_public_derivatives', 'events', quarantine=True,
-                                 confirm_environment=event_environment, stdout=StringIO())
-                except CommandError:
-                    pass
-                else:
-                    raise AssertionError('Invalid receiver evidence allowed event cleanup')
+
+        def apply_event_quarantine():
+            call_command('reconcile_public_derivatives', 'events', quarantine=True,
+                         confirm_environment=event_environment, stdout=StringIO())
+
+        def require_event_cleanup_denial():
+            try:
+                apply_event_quarantine()
+            except CommandError:
+                pass
+            else:
+                raise AssertionError('Unsafe state allowed event cleanup')
             assert event_orphan.read_bytes() == event_orphan_bytes
+
+        hold_file = event_root / '.derivative-holds'
+        hold_file.write_text('unresolved\n')
+        try:
+            require_event_cleanup_denial()
+        finally:
+            hold_file.unlink()
+
+        staged_backup = historical_poster.with_suffix('.fixture-backup')
+        historical_poster.rename(staged_backup)
+        try:
+            require_event_cleanup_denial()
+        finally:
+            staged_backup.replace(historical_poster)
+
+        for receiver_fault in (
+            {'side_effect': OSError('invented receiver outage')},
+            {'side_effect': Conflict('invented invalid acknowledgement')},
+            {'return_value': {'sequence': 0, 'target': 0, 'quarantine': False}},
+            {'return_value': {'quarantine': True}},
+        ):
+            with patch.object(derivative_cleanup, 'send', **receiver_fault):
+                require_event_cleanup_denial()
 
         sync_directory = derivative_cleanup.sync_directory
 
@@ -934,8 +983,7 @@ def run():
 
         with patch.object(derivative_cleanup, 'sync_directory', side_effect=interrupt_quarantine):
             try:
-                call_command('reconcile_public_derivatives', 'events', quarantine=True,
-                             confirm_environment=event_environment, stdout=StringIO())
+                apply_event_quarantine()
             except OSError as error:
                 assert 'invented interruption' in str(error)
             else:
@@ -943,18 +991,20 @@ def run():
         assert event_orphan.read_bytes() == event_orphan_bytes
         quarantined = event_root / '.quarantine' / event_orphan.name
         assert quarantined.samefile(event_orphan)
-        call_command('reconcile_public_derivatives', 'events', quarantine=True,
-                     confirm_environment=event_environment, stdout=StringIO())
+        apply_event_quarantine()
         assert not event_orphan.exists() and historical_poster.read_bytes() == poster_bytes
         for _ in range(2):
-            call_command('reconcile_public_derivatives', 'events', quarantine=True,
-                         confirm_environment=event_environment, stdout=StringIO())
-            if event_orphan.exists():
-                raise AssertionError('Repeated cleanup recreated the serving file')
+            apply_event_quarantine()
+            assert not event_orphan.exists()
         for _ in range(2):
             call_command('reconcile_public_derivatives', 'events', restore=event_orphan.name,
                          confirm_environment=event_environment, stdout=StringIO())
         assert event_orphan.read_bytes() == event_orphan_bytes
+        journal = [json.loads(line) for line in (quarantined.parent / 'journal.jsonl').read_text().splitlines()]
+        assert [entry['action'] for entry in journal if entry['name'] == event_orphan.name] == [
+            'quarantine-intent', 'quarantine-intent', 'quarantined', 'restore-intent', 'restored', 'restored',
+        ]
+        assert Stream.objects.values_list('sequence', 'digest', 'acknowledged_digest').get(pk=1) == event_history
         public(poster_path, 404)
 
         second = command(preparer, 'prepare', custody=current['custody'], include_pdf=True, **evidence)['id']
@@ -967,11 +1017,19 @@ def run():
         preview = authorizer.get(pdf_review)
         assert preview.status_code == 200 and sha256(preview.content).hexdigest() == pdf['sha256']
         assert CANARY.encode().hex().encode() not in preview.content
+        assert not any(token in preview.content for token in
+                       (b'/Info', b'/Metadata', b'/OpenAction', b'/JavaScript', b'/EmbeddedFiles', b'/Annots'))
         assert pdf['sha256'] != current['downloads']['magazine.pdf']
         public(pdf_url, 404)
         command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest)
         command(authorizer, 'approve', 409, revision=second, snapshot_digest='0' * 64, pdf_sha256=pdf['sha256'])
         command(authorizer, 'approve', 409, revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256='0' * 64)
+        MagazineRevision.objects.filter(pk=second).update(rights_until=timezone.now() - timedelta(seconds=1))
+        try:
+            command(authorizer, 'approve', 409, revision=second,
+                    snapshot_digest=successor.snapshot_digest, pdf_sha256=pdf['sha256'])
+        finally:
+            MagazineRevision.objects.filter(pk=second).update(rights_until=successor.rights_until)
         command(authorizer, 'approve', revision=second, snapshot_digest=successor.snapshot_digest, pdf_sha256=pdf['sha256'])
 
         derivative_dir = derivative_root()
@@ -1014,6 +1072,7 @@ def run():
         assert release.get(magazine_probe).json()['status'] == 'withdrawal_confirmed'
         new_asset = asset(successor.snapshot['detail'])
         public(new_asset, 200)
+        public(f"/api/public/v1/edition-assets/{public_detail['id']}/{second}/{current['custody']}", 404)
         assert public(pdf_url, 200) == preview.content
         public(pdf_url, 416, headers={'Range': 'bytes=0-63'})
         pdf_path = derivative_path(successor.snapshot, 'download')
@@ -1130,7 +1189,7 @@ def run():
                                      'withdrawal_sequence_gap', 'older_postgres_source', 'expired_lease',
                                      'older_projection_with_later_anchor'],
         public_pdf_sha256=pdf['sha256'], public_pdf_withdrawal_verified=True, derivative_quarantine_restore_verified=True,
-        event_derivative_quarantine_restore_verified=True,
+        event_derivative_quarantine_restore_verified=True, editorial_workbook_browser_verified=True,
         magazine_busy_command_retries=busy_commands, magazine_history_rows_checked=26,
     )
 

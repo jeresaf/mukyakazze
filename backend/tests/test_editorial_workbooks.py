@@ -5,13 +5,13 @@ from threading import Barrier
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import connections
+from django.db import IntegrityError, connections
 from openpyxl import load_workbook
 
 from accounts.models import AuditEvent
-from editorial.models import Issue
+from editorial.models import Issue, IssueEvent
 from test_events import staff
-from test_editorial import occurrences  # reused editorial roster fixtures
+from test_editorial import occurrences, ready_issue, review_action
 
 URL = '/api/v1/admin/issues/workbook/'
 
@@ -82,24 +82,46 @@ def test_invalid_editorial_input_and_permissions():
 
 
 @pytest.mark.django_db
-def test_roster_and_grid_reconcile_current_occurrence(occurrences):
+def test_roster_and_grid_reconcile_current_occurrence(occurrences, monkeypatch):
     client, csrf, _ = staff('Editor', 'editorial-roster')
-    row = occurrences[0]
+    row, later = occurrences[:2]
 
-    def fill(book):
+    def fill(book, later_rank=2):
         book['Issue']['E2'] = row.editorial_date.isoformat()
         book['Issue']['F2'] = True
+        book['Roster'].append([str(later.pk), later.version, later_rank, 'Second pick', False, False])
         book['Roster'].append([str(row.pk), row.version, 1, 'Invented pick', False, True])
         book['Grid'].append([str(row.pk), row.version, 2])
 
+    duplicate = upload(client, csrf, payload(client, lambda book: fill(book, later_rank=1)))
+    assert duplicate.status_code == 200 and not duplicate.json()['can_commit']
+    assert any(check['sheet'] == 'Roster' and check['row'] == 3 and 'Duplicate' in check['message']
+               for check in duplicate.json()['checks'])
     content = payload(client, fill)
     preview = upload(client, csrf, content)
     assert preview.status_code == 200 and preview.json()['can_commit'], preview.content
+    assert [item['rank'] for item in preview.json()['selections']] == [2, 1]
+
+    def fail_insert(*args, **kwargs):
+        raise IntegrityError('Invented interruption before roster insert')
+
+    with monkeypatch.context() as failure:
+        failure.setattr(IssueEvent.objects, 'bulk_create', fail_insert)
+        with pytest.raises(IntegrityError, match='Invented interruption'):
+            upload(client, csrf, content, 'commit', token=preview.json()['token'], confirm='yes')
+    assert not Issue.objects.exists()
+    assert not AuditEvent.objects.filter(action='issue_workbook_imported').exists()
+
     committed = upload(client, csrf, content, 'commit', token=preview.json()['token'], confirm='yes')
     assert committed.status_code == 201, committed.content
     issue = Issue.objects.get()
-    assert issue.entries.get().occurrence_id == row.pk
-    assert issue.entries.get().rank == 1
+    assert list(issue.entries.values_list('occurrence_id', 'rank')) == [(row.pk, 1), (later.pk, 2)]
+    exported = load_workbook(BytesIO(client.get(URL, {'issue': issue.pk}).content))
+    assert list(exported['Roster'].values)[1:] == [
+        (str(row.pk), row.version, 1, 'Invented pick', False, True),
+        (str(later.pk), later.version, 2, 'Second pick', False, False),
+    ]
+    exported.close()
     assert issue.grid_configuration['entries'] == [
         {'occurrence_id': str(row.pk), 'occurrence_version': row.version, 'span': 2},
     ]
@@ -107,7 +129,28 @@ def test_roster_and_grid_reconcile_current_occurrence(occurrences):
     assert row.status == 'VERIFIED' and row.version == 1
 
 
-@pytest.mark.django_db(transaction=True)
+@pytest.mark.django_db
+def test_workbook_importer_requires_an_independent_approver(occurrences):
+    editor, editor_csrf, _, path, state, _, _ = ready_issue(occurrences)
+    importer, importer_csrf, importer_user = staff('Administrator', 'workbook-approval-importer')
+    approver, approver_csrf, _ = staff('Administrator', 'workbook-independent-approver')
+    issue = Issue.objects.get()
+    exported = importer.get(URL, {'issue': issue.pk}).content
+    preview = upload(importer, importer_csrf, exported)
+    assert preview.status_code == 200 and preview.json()['can_commit'], preview.content
+    result = upload(importer, importer_csrf, exported, 'commit', token=preview.json()['token'], confirm='yes')
+    assert result.status_code == 201, result.content
+    assert AuditEvent.objects.filter(actor=importer_user, target_id=issue.pk, action='issue_workbook_imported').exists()
+    current = editor.get(path + 'review/').json()
+    assert current['version'] == state['version'] + 1 and current['ready']
+    submitted = review_action(editor, editor_csrf, path, current, 'submit')
+    assert submitted.status_code == 200, submitted.content
+    assert review_action(importer, importer_csrf, path, submitted.json(), 'approve').status_code == 403
+    independently_reviewed = approver.get(path + 'review/').json()
+    assert review_action(approver, approver_csrf, path, independently_reviewed, 'approve').status_code == 200
+
+
+@pytest.mark.django_db(transaction=True, serialized_rollback=True)
 def test_editorial_competing_workbooks_commit_once():
     first, first_csrf, _ = staff('Editor', 'workbook-concurrent-first')
     second, second_csrf, _ = staff('Editor', 'workbook-concurrent-second')
