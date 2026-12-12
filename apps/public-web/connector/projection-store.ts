@@ -38,6 +38,14 @@ export interface LeaseClock {
   monotonic: number;
 }
 
+export function validateLeaseClock(now: number, clock: LeaseClock) {
+  if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(clock.monotonic) ||
+      clock.monotonic < 0 || clock.monotonic > Number.MAX_SAFE_INTEGER - leaseMs ||
+      typeof clock.bootId !== 'string' || !clock.bootId.trim()) {
+    throw new Error('Lease clock unavailable');
+  }
+}
+
 export function sampleLeaseClock(): LeaseClock {
   // Linux gives both loopback processes a common monotonic clock and boot ID.
   const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
@@ -91,6 +99,7 @@ export function readWithLease<T>(path: string, anchorPath: string, now: number,
           const head = trustedHead(anchor);
           const lease = anchor.prepare('SELECT issued_at, boot_id, expires_monotonic FROM trusted_lease').get();
           const clock = sampleClock();
+          validateLeaseClock(now, clock);
           if (!head || head.stream !== stream ||
               ('environment' in head && head.environment !== environment) ||
               !lease || lease.issued_at !== head.issuedAt || lease.boot_id !== clock.bootId ||

@@ -66,7 +66,9 @@ def report_snapshot(user, start, end):
     # even when all occurrences share identical grouping dimensions.
     # Keep the date restriction on the outer query so PostgreSQL can use the
     # date index on both sides of the bounded cohort join.
-    cohort_ids = qs.order_by('pk').values('pk')[:5001]
+    # Every accepted cohort fits in full. For oversized cohorts any 5001
+    # distinct primary keys prove overflow, so sorting them is unnecessary.
+    cohort_ids = qs.order_by().values('pk')[:5001]
     rows = list(qs.filter(pk__in=cohort_ids).order_by()
                 .values(*dimensions).annotate(occurrence_count=Count('pk')))
     total = sum(r['occurrence_count'] for r in rows)

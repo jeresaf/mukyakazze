@@ -11,6 +11,14 @@ out="$RUNNER_TEMP/muk-07er-pair"
 mkdir -p "$out"
 trap 'if [[ $root == "$RUNNER_TEMP"/muk-07er-pair.* ]]; then rm -rf -- "$root"; fi' EXIT
 git archive "$baseline" backend | tar -x -C "$root"
+# Apply only the pinned security backport to the disposable historical tree.
+# Both the original inputs and the resulting pair must match byte for byte.
+export BASELINE_SECURITY_PATCH=e191e1364139db28391cb88d621c932be82afe83
+for file in backend/requirements.lock.txt backend/requirements.txt; do
+    git show "$BASELINE_SECURITY_PATCH^:$file" | cmp - "$root/$file"
+done
+git diff "$BASELINE_SECURITY_PATCH^" "$BASELINE_SECURITY_PATCH" -- \
+    backend/requirements.lock.txt backend/requirements.txt | (cd "$root" && git apply -)
 cmp "$root/backend/requirements.lock.txt" backend/requirements.lock.txt
 cmp "$root/backend/requirements.txt" backend/requirements.txt
 
@@ -104,7 +112,7 @@ deltas = {
 result = {
     "baseline": baseline, "candidate": candidate, "order": labels,
     "environment": {key.lower(): os.environ[key] for key in (
-        "BASELINE_TREE", "CANDIDATE_TREE", "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256"
+        "BASELINE_TREE", "BASELINE_SECURITY_PATCH", "CANDIDATE_TREE", "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256"
     )},
     "p95_ms": reports, "candidate_minus_baseline_p95_ms": deltas,
     "latency_gates": latency_gates,

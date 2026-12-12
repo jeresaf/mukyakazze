@@ -1,7 +1,7 @@
 """Hosted integration over the genuine artifacts produced by the Phase 06G harness."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
-from datetime import datetime, time as clock_time, timedelta
+from datetime import datetime, timedelta
 from hashlib import file_digest, sha256
 from io import BytesIO, StringIO
 import json
@@ -48,7 +48,8 @@ from .management.commands import reconcile_public_derivatives as derivative_clea
 from .magazine_source import cover_path, derivative_path, derivative_root
 from .magazine_transport import MAGAZINE
 from .models import MagazineOutbox, MagazineRevision, Revision, Stream
-from .qualification import ADMIN, KAMPALA, PUBLIC, ROOT, login, post, prepare, user
+from .qualification_dates import upcoming_overnight
+from .qualification import ADMIN, PUBLIC, ROOT, login, post, prepare, user
 from .qualification import command as event_command
 from .qualification import stop_receiver
 from .source import Conflict
@@ -148,9 +149,9 @@ def verify_occurrence(collector, verifier, event):
 
 
 def qualify_weekly_event(collector, verifier, preparer, original):
-    day = original.editorial_date
-    starts = datetime.combine(day, clock_time(23, 30), KAMPALA)
-    ends = starts + timedelta(hours=2)
+    # The archive is fixed, but the default public feed only shows upcoming events.
+    starts, ends = upcoming_overnight(timezone.now())
+    day = starts.date()
     poster_input = BytesIO()
     metadata = PngImagePlugin.PngInfo()
     metadata.add_text('fixture-note', CANARY)

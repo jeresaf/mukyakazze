@@ -315,7 +315,7 @@ def compare_report_date_plans(day):
     from events.reports import REPORT_DIMENSIONS
 
     cohort = Occurrence.objects.filter(editorial_date__range=(day, day))
-    ids = cohort.order_by('pk').values('pk')[:5001]
+    ids = cohort.order_by().values('pk')[:5001]
     queries = {
         label: queryset.filter(pk__in=ids).order_by()
         .values_list(*REPORT_DIMENSIONS).annotate(occurrence_count=Count('pk'))
