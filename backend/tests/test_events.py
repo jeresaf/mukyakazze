@@ -448,3 +448,16 @@ def test_search_broad_venue_candidates_preserve_scope(catalog, monkeypatch):
     result = successful(c.get(URL, {'search':'broad SEARCH hall'}))
     assert result['count'] == 4
     assert {r['id'] for r in result['results']} == expected
+
+
+def test_listing_matches_detail_without_unneeded_related_columns(full, django_assert_max_num_queries):
+    c, token, _ = staff('Collector', 'listing')
+    rows = [draft(c, token, full), draft(c, token, {'title': 'Nullable draft'})]
+    expected = {row['id']: successful(c.get(URL + row['id'] + '/')) for row in rows}
+    with django_assert_max_num_queries(12) as queries:
+        result = successful(c.get(URL))
+    assert {row['id']: row for row in result['results']} == expected
+    sql = ' '.join(q['sql'] for q in queries.captured_queries)
+    assert '"catalog_city"' not in sql
+    assert '"catalog_promoter"."contact_phone"' not in sql
+    assert '"catalog_mediaasset"."content"' not in sql

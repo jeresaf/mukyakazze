@@ -116,9 +116,15 @@ def test_grouped_report_preserves_counts_and_staff(occurrences):
 def test_grouped_report_limit_applies_to_occurrences_not_groups(occurrences):
     from events.models import Occurrence
     c,_,_=staff('Editor'); source=occurrences[0]
+    existing = Occurrence.objects.filter(editorial_date__range=('2026-12-10', '2026-12-16')).count()
     Occurrence.objects.bulk_create([
         Occurrence(event=source.event, editorial_date=source.editorial_date)
-        for _ in range(4997)
+        for _ in range(5000 - existing)
     ], batch_size=500)
+    accepted = c.get(URL + PERIOD)
+    assert accepted.status_code == 200, accepted.content
+    data = accepted.json()
+    assert data['active'] + data['cancelled'] == 5000
+    Occurrence.objects.create(event=source.event, editorial_date=source.editorial_date)
     r=c.get(URL+PERIOD); assert r.status_code==400,r.content
     assert '5000 occurrences' in str(r.json())

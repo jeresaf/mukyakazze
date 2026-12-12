@@ -244,6 +244,18 @@ class Events(generics.GenericAPIView):
             if value not in ('true','false'):
                 raise serializers.ValidationError({'cancelled':'Use true or false.'})
             qs=qs.filter(is_cancelled=value=='true')
+        # Listing needs display labels only. Keep scope and ordering intact,
+        # without materializing city, contact, media or audit metadata.
+        qs = qs.select_related(None).defer(None).select_related(
+            'event__category', 'event__promoter', 'venue__area', 'poster',
+        ).only(
+            'event__title', 'event__description', 'event__created_by_id',
+            'event__category__label', 'event__promoter__name',
+            'venue__name', 'venue__area__name', 'poster__name',
+            'editorial_date', 'starts_at', 'ends_at', 'source', 'notes',
+            'assigned_collector_id', 'assigned_reviewer_id', 'submitted_by_id',
+            'status', 'is_cancelled', 'version', 'created_at', 'updated_at',
+        )
         page = self.paginate_queryset(qs)
         return self.get_paginated_response(page_output(page, request.user))
 
