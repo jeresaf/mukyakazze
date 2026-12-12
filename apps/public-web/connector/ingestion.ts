@@ -1,6 +1,6 @@
 import { database, transaction } from './storage.ts';
 import { assetDigest, authenticate, hash, leaseMs, type Operation, type StreamBatch } from './protocol.ts';
-import { initializeAnchor, initializeProjection, readSnapshots, readState, sampleLeaseClock, trustedHead } from './projection-store.ts';
+import { initializeAnchor, initializeProjection, readSnapshots, readState, sampleLeaseClock, trustedHead, validateLeaseClock } from './projection-store.ts';
 import { resolve } from 'node:path';
 
 type Store = ReturnType<typeof database>;
@@ -50,6 +50,7 @@ export function createStreamIngestion<T>(path: string, anchorPath: string, key: 
   return {
     ingest(message: { body: string; mac: string }, now = Date.now(), reconcile = false) {
       const clock = sampleClock();
+      validateLeaseClock(now, clock);
       const { watermark, entries } = adapter.authenticate(message.body, message.mac, key);
       if (watermark.issuedAt > now || now - watermark.issuedAt >= leaseMs) throw new Error('Expired publication batch');
 
