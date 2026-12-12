@@ -53,3 +53,7 @@ All 20 workflow conclusions were successful. Of 37 jobs, 35 succeeded and two we
 | [Admin browser qualification](https://github.com/jeresaf/mukyakazze/actions/runs/48732115937) | 2 | 0 |
 | [Phase 07D disaster recovery qualification](https://github.com/jeresaf/mukyakazze/actions/runs/48732115575) | 3 | 0 |
 | [Phase 07C operational reliability qualification](https://github.com/jeresaf/mukyakazze/actions/runs/48732115628) | 8 | 2 |
+
+### Interrupted withdrawal follow-up
+
+- Follow-up verification on 12 December 2026. GitHub access was restored and [PR #1](https://github.com/jeresaf/mukyakazze/pull/1) entered CI. An injected SQLite failure after the trusted event head advanced left older event bytes in storage but inaccessible to readers. Reopening the receiver and replaying a stale release preserved denial. The signed withdrawal reconciled twice without restoring the event. All seven operational wire and recovery tests passed locally. Magazine interruption and target recovery remain open.
