@@ -69,6 +69,20 @@ class GateTests(EvidenceFixture):
         self.assertEqual(self.verify()['status'], 'READY_FOR_OWNER_REVIEW')
         self.assertIs(self.verify()['deployment_authorized'], False)
 
+    def test_raw_performance_report_cannot_double_as_gate_review(self):
+        self.manifest['gates']['functional_ci']['evidence'] = 'performance/run-1.json'
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.verify()
+
+    def test_hardlinked_repetitions_rejected(self):
+        second = self.root/'performance/run-2.json'
+        second.unlink()
+        second.hardlink_to(self.root/'performance/run-1.json')
+        self.refresh()
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            self.verify()
+
     def test_missing_gate(self):
         del self.manifest['gates']['privileged_mfa_and_account_recovery']; self.refresh()
         with self.assertRaises(ValueError): self.verify()
@@ -280,6 +294,17 @@ class MagazineGateTests(EvidenceFixture):
         ref = self.reviews['magazine_rollback']['attachments']['rollback_rehearsal']
         (self.root/ref['path']).write_text('Modified evidence', encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.verify()
+
+    def test_hardlinked_attachments_rejected(self):
+        refs = self.reviews['magazine_rollback']['attachments']
+        original = self.root/refs['rollback_runbook']['path']
+        alias = self.root/refs['rollback_rehearsal']['path']
+        alias.unlink()
+        alias.hardlink_to(original)
+        refs['rollback_rehearsal']['sha256'] = release.digest_file(alias)
+        self.save()
+        with self.assertRaisesRegex(ValueError, 'distinct'):
             self.verify()
 
     def test_attachment_reuse_rejected(self):

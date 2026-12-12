@@ -135,7 +135,18 @@ def verify_bundle(root, commit, target, evaluate, *, profile='magazine', now=Non
             manifest['source_commit'] == commit and manifest['target'] == target, 'Release identity mismatch')
     gates = manifest['gates']
     require(isinstance(gates, dict) and set(gates) == set(expected_gates), 'Missing or unknown release gates')
-    seen = {evidence_file(root, 'release.json')}
+    # Distinct names can still identify one file through hard links.
+    seen = set()
+
+    def reserve(path, message):
+        info = path.stat()
+        identity = (info.st_dev, info.st_ino)
+        require(identity not in seen, message)
+        seen.add(identity)
+
+    reserve(evidence_file(root, 'release.json'), 'Duplicate manifest')
+    for name in ('summary.json', 'run-1.json', 'run-2.json', 'run-3.json'):
+        reserve(evidence_file(root, 'performance/' + name), 'Performance files must be distinct')
     paths = {}
     for gate in expected_gates:
         record = gates[gate]
@@ -144,11 +155,11 @@ def verify_bundle(root, commit, target, evaluate, *, profile='magazine', now=Non
                 bool(record['reviewer'].strip()) and isinstance(record['sha256'], str) and
                 DIGEST.fullmatch(record['sha256']), 'Gate not reviewed or malformed: '+gate)
         path = evidence_file(root, record['evidence'])
-        require(path not in seen and path.name != 'release.json' and path.stat().st_size > 0,
+        require(path.name != 'release.json' and path.stat().st_size > 0,
                 'Evidence must be distinct and nonempty: '+gate)
         if gate in MAGAZINE_GATES:
             require(path.stat().st_size <= MAX_JSON, 'Oversized magazine review')
-        seen.add(path)
+        reserve(path, 'Evidence must be distinct: '+gate)
         require(digest_file(path) == record['sha256'], 'Evidence digest mismatch: '+gate)
         paths[gate] = path
     require(gates['controlled_performance']['evidence'] == 'performance/index.json',
@@ -158,17 +169,15 @@ def verify_bundle(root, commit, target, evaluate, *, profile='magazine', now=Non
         spec = importlib.util.spec_from_file_location('magazine_release', Path(__file__).with_name('magazine_release.py'))
         policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(policy)
-        seen.update(evidence_file(root, f'performance/{path}') for path in
-                    ('summary.json', 'run-1.json', 'run-2.json', 'run-3.json'))
 
         def attachment(record, *, machine_readable=False):
             require(isinstance(record, dict) and set(record) == {'path', 'sha256'}
                     and isinstance(record['sha256'], str) and DIGEST.fullmatch(record['sha256']),
                     'Invalid attachment reference')
             path = evidence_file(root, record['path'])
-            require(path not in seen and path.name != 'release.json' and 0 < path.stat().st_size <= MAX_JSON,
+            require(path.name != 'release.json' and 0 < path.stat().st_size <= MAX_JSON,
                     'Attachment must be distinct and bounded')
-            seen.add(path)
+            reserve(path, 'Attachment must be distinct')
             if machine_readable:
                 return read_json(path, expected_digest=record['sha256'])
             require(digest_file(path) == record['sha256'], 'Attachment digest mismatch')
