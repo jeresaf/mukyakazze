@@ -1,5 +1,5 @@
 # Direct dependency pins; install with requirements.lock.txt on Linux/Python 3.13.
-Django==5.2.17
+Django==5.2.20
 djangorestframework==3.18.2
 psycopg[binary]==3.2.12
 pytest==9.0.3

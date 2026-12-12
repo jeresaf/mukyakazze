@@ -18,7 +18,7 @@ foreach ($line in $pythonLock) {
     if ($line -notmatch '^[A-Za-z0-9_.-]+==[^\s]+$') { throw 'Unexpected Python lock output; no lock files were written.' }
 }
 $pythonText = ($pythonLock -join "`n") + "`n"
-foreach ($pin in @('Django==5.2.17','djangorestframework==3.18.2','Pillow==13.0.0','pytest==9.0.3','psycopg==3.2.12','psycopg-binary==3.2.12','openpyxl==3.1.5','pytest-django==4.11.1','defusedxml==0.7.1')) {
+foreach ($pin in @('Django==5.2.20','djangorestframework==3.18.2','Pillow==13.0.0','pytest==9.0.3','psycopg==3.2.12','psycopg-binary==3.2.12','openpyxl==3.1.5','pytest-django==4.11.1','defusedxml==0.7.1')) {
     if ($pythonLock -notcontains $pin) { throw "Expected Python dependency missing: $pin" }
 }
 
