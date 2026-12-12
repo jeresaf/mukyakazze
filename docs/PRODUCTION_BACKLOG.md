@@ -57,3 +57,11 @@ All 20 workflow conclusions were successful. Of 37 jobs, 35 succeeded and two we
 ### Interrupted withdrawal follow-up
 
 - Follow-up verification on 12 December 2026. GitHub access was restored and [PR #1](https://github.com/jeresaf/mukyakazze/pull/1) entered CI. An injected SQLite failure after the trusted event head advanced left older event bytes in storage but inaccessible to readers. Reopening the receiver and replaying a stale release preserved denial. The signed withdrawal reconciled twice without restoring the event. All seven operational wire and recovery tests passed locally. Magazine interruption and target recovery remain open.
+
+### PR #1 qualification on 12 December 2026
+
+Retain these failures from `eb9adbf7` when assessing the next candidate.
+
+- [Python audit](https://github.com/jeresaf/mukyakazze/actions/runs/49005937166/job/150733406457) flagged nine advisories for Django 5.2.17. The 5.2.20 lock passed the same strict local audit and package compatibility check. Verify both hosted audits.
+- [PR magazine rehearsal](https://github.com/jeresaf/mukyakazze/actions/runs/49005940986) and [push rehearsal](https://github.com/jeresaf/mukyakazze/actions/runs/49005937078) failed. The discovery fixture inherited an archived date outside the upcoming feed. The new overnight event starts three Kampala calendar days ahead. Five date regressions passed locally. The live filter and exact event count are unchanged.
+- [Scale repetition 3](https://github.com/jeresaf/mukyakazze/actions/runs/49005937174/job/150733406678) returned 100 successful listing responses but p95 reached 516.68 ms against 500 ms. Repetitions 1 and 2 passed. [Retained artifact](https://github.com/jeresaf/mukyakazze/actions/runs/49005937174/artifacts/16630172963). This remains an open latency finding pending fresh measurements and controlled verification.
