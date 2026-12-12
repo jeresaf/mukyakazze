@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ingestOperationalMagazine, operationalStream } from '../magazine/projection.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,8 +43,7 @@ test('operational stream fences gaps and repeated/boot-invalid leases', t => {
 });
 
 for (const stream of ['operational-events', 'operational-magazine']) {
-  test(stream + ' rejects invalid clocks and requires fresh evidence after expiry', async t => {
-    const { ingestOperationalMagazine } = await import('../magazine/projection.ts');
+  test(stream + ' rejects invalid clocks and requires fresh evidence after expiry', t => {
     const root = mkdtempSync(join(tmpdir(), 'publication-clock-'));
     const path = join(root, 'projection'), anchor = join(root, 'anchor');
     const key = Buffer.alloc(32, 7), environment = stream === 'operational-events' ? 'phase09b-clock' : 'phase09c-clock';
@@ -73,53 +74,82 @@ for (const stream of ['operational-events', 'operational-magazine']) {
   });
 }
 
-test('interrupted event withdrawal stays unavailable across restart until signed replay', t => {
-  const root = mkdtempSync(join(tmpdir(), 'withdrawal-'));
-  const path = join(root, 'projection'), anchor = join(root, 'anchor');
-  const key = Buffer.alloc(32, 8), environment = 'phase09b-interruption';
-  const open = () => ingestOperational(path, anchor, key, environment);
-  let receiver = open();
-  t.after(() => { receiver?.close(); rmSync(root, { recursive: true, force: true }); });
+function eventScenario() {
   const fixture = JSON.parse(readFileSync(new URL('../fixtures/v1/public.json', import.meta.url)));
   const event = fixture.events[0];
   event.asset = null;
   const category = fixture.categories.find(row => row.slug === event.category.slug);
-  function sign(entry) {
-    const watermark = { stream, environment, version: 1, issuedAt: 1000 + entry.sequence,
-      sequence: entry.sequence, digest: wireDigest(entry), suspended: false };
-    const body = canonical({ watermark, entries: [entry] });
-    return { body, mac: mac(key, labels.batch, body) };
-  }
-  const release = { sequence: 1, previous: genesis, operation: { kind: 'release', revision: 1,
-    snapshot: { event, category, image: null } } };
-  const withdrawal = sign({ sequence: 2, previous: wireDigest(release),
-    operation: { kind: 'withdraw', id: event.id, revision: 1 } });
-  const snapshot = db => db.prepare('SELECT snapshot FROM events WHERE id = ?').get(event.id).snapshot;
-  const read = () => readWithLease(path, anchor, 1002, stream, snapshot, undefined, environment);
-  receiver.ingest(sign(release), 1001, true);
-  assert.equal(JSON.parse(read()).event.id, event.id);
+  return {
+    stream, environment: 'phase09b-interruption', label: labels.batch, create: ingestOperational,
+    publish: { kind: 'release', revision: 1, snapshot: { event, category, image: null } },
+    withdraw: { kind: 'withdraw', id: event.id, revision: 1 },
+    snapshot: db => db.prepare('SELECT snapshot FROM events WHERE id = ?').get(event.id).snapshot,
+    verify: data => assert.equal(data.event.id, event.id),
+  };
+}
 
-  // Fail the projection transaction after the separate trusted head has advanced.
-  const projection = database(path);
-  try {
-    projection.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON applied WHEN NEW.sequence = 2
-      BEGIN SELECT RAISE(ABORT, 'interrupted withdrawal'); END`);
-    assert.throws(() => receiver.ingest(withdrawal, 1002, true), /could not be applied/);
-    assert.ok(snapshot(projection));
-    const trust = database(anchor, true);
-    try { assert.equal(trustedHead(trust).sequence, 2); } finally { trust.close(); }
+function magazineScenario() {
+  const identity = { version: 1, id: randomUUID(), revision: randomUUID(), language: 'en' };
+  const edition = {
+    detail: { ...identity, slug: 'weekly-recovery', title: 'Recovery test', date: '2026-12-12',
+      summary: 'Synthetic edition', events: [], download: null,
+      cover: { id: randomUUID(), type: 'image/png', width: 640, height: 800, bytes: 100,
+        sha256: 'a'.repeat(64), alt: 'Synthetic cover' } },
+    reading: { ...identity, sections: [{ heading: 'Weekend', blocks: [{ kind: 'paragraph', text: 'Fixture' }] }] },
+  };
+  return {
+    stream: operationalStream, environment: 'phase09c-interruption', label: '09C batch',
+    create: ingestOperationalMagazine,
+    publish: { kind: 'release', ordinal: 1, edition },
+    withdraw: { kind: 'withdraw', ordinal: 1, revision: identity.revision },
+    snapshot: db => db.prepare('SELECT snapshot FROM edition WHERE singleton = 1').get().snapshot,
+    verify: data => assert.deepEqual(data, edition),
+  };
+}
+
+for (const scenario of [eventScenario, magazineScenario]) {
+  const { stream, environment, label, create, publish, withdraw, snapshot, verify } = scenario();
+  test(stream + ' interrupted withdrawal stays unavailable across restart until signed replay', t => {
+    const root = mkdtempSync(join(tmpdir(), 'withdrawal-'));
+    const path = join(root, 'projection'), anchor = join(root, 'anchor');
+    const key = Buffer.alloc(32, 8);
+    const open = () => create(path, anchor, key, environment);
+    let receiver = open();
+    t.after(() => { receiver?.close(); rmSync(root, { recursive: true, force: true }); });
+    function sign(entry) {
+      const watermark = { stream, environment, version: 1, issuedAt: 1000 + entry.sequence,
+        sequence: entry.sequence, digest: wireDigest(entry), suspended: false };
+      const body = canonical({ watermark, entries: [entry] });
+      return { body, mac: mac(key, label, body) };
+    }
+    const release = { sequence: 1, previous: genesis, operation: publish };
+    const withdrawal = sign({ sequence: 2, previous: wireDigest(release), operation: withdraw });
+    const read = () => readWithLease(path, anchor, 1002, stream, snapshot, undefined, environment);
+    receiver.ingest(sign(release), 1001, true);
+    verify(JSON.parse(read()));
+
+    // Fail the projection transaction after the separate trusted head has advanced.
+    const projection = database(path);
+    try {
+      projection.exec(`CREATE TRIGGER interrupt BEFORE INSERT ON applied WHEN NEW.sequence = 2
+        BEGIN SELECT RAISE(ABORT, 'interrupted withdrawal'); END`);
+      assert.throws(() => receiver.ingest(withdrawal, 1002, true), /could not be applied/);
+      verify(JSON.parse(snapshot(projection)));
+      const trust = database(anchor, true);
+      try { assert.equal(trustedHead(trust).sequence, 2); } finally { trust.close(); }
+      assert.throws(read, /Projection unavailable/);
+      projection.exec('DROP TRIGGER interrupt');
+    } finally { projection.close(); }
+
+    receiver.close();
+    receiver = undefined;
+    receiver = open();
     assert.throws(read, /Projection unavailable/);
-    projection.exec('DROP TRIGGER interrupt');
-  } finally { projection.close(); }
-
-  receiver.close();
-  receiver = undefined;
-  receiver = open();
-  assert.throws(read, /Projection unavailable/);
-  assert.throws(() => receiver.ingest(sign(release), 1002, true), /could not be applied/);
-  assert.throws(read, /Projection unavailable/);
-  receiver.ingest(withdrawal, 1002, true);
-  assert.equal(read(), null);
-  receiver.ingest(withdrawal, 1002, true);
-  assert.equal(read(), null);
-});
+    assert.throws(() => receiver.ingest(sign(release), 1002, true), /could not be applied/);
+    assert.throws(read, /Projection unavailable/);
+    receiver.ingest(withdrawal, 1002, true);
+    assert.equal(read(), null);
+    receiver.ingest(withdrawal, 1002, true);
+    assert.equal(read(), null);
+  });
+}
