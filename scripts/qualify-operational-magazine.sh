@@ -29,6 +29,8 @@ export PUBLIC_WEB_OPER_IMAGES="$MUK_EVENT_PUBLICATION_IMAGES" PUBLIC_WEB_OPER_MA
 python backend/manage.py migrate publishing 0002 --noinput
 python backend/manage.py migrate --noinput
 python backend/manage.py makemigrations --check --dry-run
+# Exercise concurrent authorization writes on a separate pytest database.
+(cd backend && python -m pytest -q tests/publication_permission_fences.py)
 MUK_EVENT_PUBLICATION=0 MUK_PUBLIC_MAGAZINE=0 python backend/manage.py check
 curl --fail --silent --max-time 3 http://127.0.0.1:8080/health/ready/ >/dev/null
 

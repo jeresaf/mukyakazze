@@ -128,3 +128,35 @@ def test_grouped_report_limit_applies_to_occurrences_not_groups(occurrences):
     Occurrence.objects.create(event=source.event, editorial_date=source.editorial_date)
     r=c.get(URL+PERIOD); assert r.status_code==400,r.content
     assert '5000 occurrences' in str(r.json())
+
+
+@pytest.mark.parametrize('role', ['Editor', 'Administrator'])
+def test_export_reconciles_editorial_dates_and_disclosures(occurrences, role):
+    editor, token, _ = staff('Editor')
+    edition = issue(editor, token)
+    assert roster(editor, token, edition, [
+        entry(occurrences[0], rank=1, why_go='Live set', paid_feature=True),
+        entry(occurrences[1]),
+    ]).status_code == 200
+    reader = editor if role == 'Editor' else staff(role)[0]
+    report = reader.get(URL + PERIOD).json()
+    download = reader.get(URL + 'export/' + PERIOD)
+    assert download.status_code == 200
+    book = load_workbook(BytesIO(download.content), read_only=True)
+    summary = dict(book['Summary'].values)
+    assert summary['Active occurrences'] == report['active'] == 3
+    assert summary['Cancelled occurrences'] == report['cancelled'] == 1
+    dates = [('2026-12-10', 1), ('2026-12-12', 1), ('2026-12-16', 1)]
+    assert list(book['Dates'].values)[1:] == dates
+    assert [(r['label'], r['count']) for r in report['by_date']] == dates
+    for sheet, key in [('Statuses', 'by_status'), ('Categories', 'categories'),
+                       ('Venues', 'venues'), ('Areas', 'areas')]:
+        rows = list(book[sheet].values)[1:]
+        assert rows == [(r['label'], r['count']) for r in report[key]]
+        assert sum(count for _, count in rows) == 3
+    headings, row = book['Issues'].values
+    exported = dict(zip(headings, row, strict=True))
+    for key, expected in [('selected', 2), ('picks', 1), ('paid_disclosures', 1)]:
+        assert exported[key] == report['issues'][0][key] == expected
+    assert ('Staff' in book.sheetnames) == (role == 'Administrator')
+    book.close()
