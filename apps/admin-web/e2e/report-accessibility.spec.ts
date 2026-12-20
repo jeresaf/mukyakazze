@@ -56,10 +56,22 @@ test('report runs retain keyboard focus and announce results without duplicate s
   await expect(download).toBeEnabled();
   expect(requests).toBe(2);
   const table = page.getByRole('region', {name: 'Weekly editorial reports'});
+  await expect(table).toBeVisible();
+  await expect(table).toHaveAttribute('tabindex', '0');
   await table.press('ArrowRight');
   await expect.poll(() => table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
+  // Column labels must remain readable even when narrower fonts fit one letter per line.
+  await page.setViewportSize({width: 414, height: 800});
+  await expect(table).toBeVisible();
+  await expect(table.getByRole('columnheader', {name: 'Selected'})).toHaveCSS('overflow-wrap', 'normal');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(414);
+  await page.setViewportSize({width: 1280, height: 800});
+  await expect(page.getByRole('table', {name: 'Weekly editorial reports'})).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await page.setViewportSize({width: 360, height: 800});
+  await expect(table).toBeVisible();
   const preset = page.getByRole('button', {name: 'Last 7 days'});
   await preset.press('Enter');
   await expect(page.getByRole('alert')).toContainText('Narrow the report dates.');

@@ -71,6 +71,8 @@ input[type=color]{height:42px;padding:5px;} .workspace-content input,.workspace-
 .table-scroll { max-inline-size: 100%; overflow: auto; padding: 3px; margin: -3px; }
 .table-scroll:focus-visible { outline-offset: -2px; }
 .table-scroll button { white-space: nowrap; }
+.report-table { min-inline-size: 40rem; }
+.report-table th { overflow-wrap: normal; }
 .workspace-content fieldset, .workspace-content label, .workspace-content form > div { min-inline-size: 0; }
 .workspace-content pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .confirm-dialog { inline-size: min(32rem, calc(100% - 2rem)); max-block-size: calc(100% - 2rem);
