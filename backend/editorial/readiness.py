@@ -1,4 +1,5 @@
 """Revision-bound editorial decisions. No publication authority is granted here."""
+from collections import defaultdict
 import hashlib
 import json
 from django.core.serializers.json import DjangoJSONEncoder
@@ -12,6 +13,7 @@ from accounts.serializers import StrictSerializer
 from accounts.services import audit
 from catalog.directory import directory_lock
 from catalog.models import Category, MediaAsset, Sponsor
+from events.models import EventAttachment, Price
 from .api import EditorialAccess, eligible, week_end
 from .features import feature_data, teaser_data
 from .models import Issue
@@ -39,8 +41,9 @@ def readiness(issue):
     category_ids = {x.occurrence.event.category_id for x in entries if x.occurrence.event.category_id} | {x.category_id for x in teasers}
     media_ids = {x for x in (issue.cover_photo_id, issue.headshot_id, issue.sponsor_logo_id) if x}
     media_ids |= {x.occurrence.poster_id for x in entries if x.occurrence.poster_id}
-    for item in entries:
-        media_ids.update(item.occurrence.attachments.values_list('asset_id', flat=True))
+    occurrence_ids = [entry.occurrence_id for entry in entries]
+    attachments = EventAttachment.objects.filter(occurrence_id__in=occurrence_ids)
+    media_ids.update(attachments.order_by().values_list('asset_id', flat=True))
     # Category and media mutations use row locks rather than the directory advisory lock.
     # Read fresh rows under those same locks before evaluating the revision.
     categories = {x.pk: x for x in Category.objects.select_for_update().filter(pk__in=category_ids).order_by('pk')}
@@ -61,6 +64,17 @@ def readiness(issue):
     check('contacts', 'Public contact labels', all(x.strip() for x in (issue.website_label,issue.whatsapp_label,issue.submission_contact)), 'Website, WhatsApp and submissions contact required.', warning=True)
     check('layout', 'Layout suggestions', not cover['warnings'] and all(len(x['body'])<=110 for x in issue.feature_tips) and all(len(x.why_go)<=70 for x in entries if x.rank), '; '.join(cover['warnings']) or 'Review tip and recommendation lengths.', warning=True)
     records = []
+    # Keep the second attachment read after the media locks. Preserve the
+    # per-occurrence ordering and exact fields used by existing fingerprints.
+    images_by_occurrence = defaultdict(list)
+    for occurrence_id, asset_id in attachments.order_by('occurrence_id', 'position').values_list(
+            'occurrence_id', 'asset_id'):
+        images_by_occurrence[occurrence_id].append(asset_id)
+    prices_by_occurrence = defaultdict(list)
+    tiers = Price.objects.filter(occurrence_id__in=occurrence_ids).order_by('occurrence_id', 'tier', 'pk')
+    for tier in tiers.values('occurrence_id', 'tier', 'kind', 'amount_ugx', 'note', 'ticket_url'):
+        prices_by_occurrence[tier.pop('occurrence_id')].append(tier)
+
     problems = []
     unknown = 0
     for entry in entries:
@@ -69,9 +83,9 @@ def readiness(issue):
         cat = categories.get(event.category_id)
         venue = row.venue
         refs = [cat, venue, venue.area if venue else None, venue.area.city if venue else None, venue.area.city.country if venue else None]
-        attachments = list(row.attachments.order_by('position').values_list('asset_id','position'))
-        images = [media.get(x) for x in ([row.poster_id] if row.poster_id else []) + [x[0] for x in attachments]]
-        prices = list(row.prices.order_by('tier','pk').values('tier','kind','amount_ugx','note','ticket_url'))
+        image_ids = ([row.poster_id] if row.poster_id else []) + images_by_occurrence[row.pk]
+        images = [media.get(asset_id) for asset_id in image_ids]
+        prices = prices_by_occurrence[row.pk]
         if (not eligible(issue,row) or entry.occurrence_version != row.version or not all(x and x.is_active for x in refs)
                 or (event.promoter and not event.promoter.is_active) or any(not x or not x.is_active for x in images)
                 or not prices or not row.source.strip()):

@@ -240,3 +240,48 @@ def test_review_history_reconciles_repeated_cycles_and_exclusions(occurrences, r
     else:
         assert report['staff'] is None and 'Staff' not in book.sheetnames
     book.close()
+
+
+def test_issue_report_batches_inputs_without_changing_revision_order(occurrences):
+    from catalog.models import MediaAsset
+    from editorial import readiness
+    from editorial.models import Issue
+    from events.models import EventAttachment, Price
+
+    editor, token, _ = staff('Editor')
+    edition = issue(editor, token)
+    first, second = occurrences[:2]
+    assert roster(editor, token, edition, [entry(first), entry(second)]).status_code == 200
+    Price.objects.create(occurrence=first, tier='Balcony', kind='PAID', amount_ugx=35000)
+    Price.objects.create(occurrence=second, tier='VIP', kind='FREE', amount_ugx=0)
+    for index, (row, position) in enumerate([(first, 2), (second, 1), (first, 1)]):
+        asset = MediaAsset.objects.create(name=f'Synthetic photo {index}', kind='photo',
+                                          mime_type='image/png', width=1, height=1,
+                                          size_bytes=1, content=b'x', sha256='a' * 64)
+        EventAttachment.objects.create(occurrence=row, asset=asset, position=position)
+
+    queries = []
+
+    def observe(execute, sql, params, many, context):
+        queries.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observe), patch.object(readiness, 'digest', wraps=readiness.digest) as digest:
+        report = editor.get(URL + PERIOD)
+    assert report.status_code == 200
+    assert report.json()['issues'][0]['selected'] == 2
+    payload = digest.call_args.args[0]
+    entries = Issue.objects.get(pk=edition['id']).entries.order_by('occurrence_id')
+    for record, item in zip(payload['entries'], entries, strict=True):
+        row = item.occurrence
+        assert record['occurrence'] == str(row.pk)
+        assert record['prices'] == list(row.prices.order_by('tier', 'pk').values(
+            'tier', 'kind', 'amount_ugx', 'note', 'ticket_url'))
+        assert record['media'] == [readiness.fingerprint_ref(a.asset)
+                                   for a in row.attachments.order_by('position')]
+    original = readiness.digest(payload)
+    assert readiness.readiness(entries.first().issue)[1] == original
+    Price.objects.filter(occurrence=first, tier='Balcony').update(amount_ugx=45000)
+    assert readiness.readiness(entries.first().issue)[1] != original
+    assert sum('FROM "events_eventattachment"' in sql for sql in queries) == 2
+    assert sum('FROM "events_price"' in sql for sql in queries) == 1
