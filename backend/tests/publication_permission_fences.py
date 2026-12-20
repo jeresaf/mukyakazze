@@ -14,9 +14,10 @@ from django.utils import timezone
 
 from accounts.models import User
 from accounts.strong_auth import STEP_UP_SECONDS
+from catalog.models import Category
 from editorial.models import Issue
 from publishing import magazine, service
-from publishing.models import Decision, MagazineDecision, MagazineOutbox, Outbox, Stream
+from publishing.models import Decision, MagazineDecision, MagazineOutbox, MagazineStream, Outbox, Stream
 
 
 def publish_during_change(command):
@@ -124,7 +125,8 @@ def post_approval(client, token, url, payload):
 
 
 @pytest.mark.django_db
-def test_authenticated_approval_during_revocation(granted_actor, publication_client):
+@pytest.mark.parametrize('writer', ['revocation', 'category', 'issue'])
+def test_authenticated_approval_during_source_change(granted_actor, publication_client, writer):
     _, grants, permissions = granted_actor
     client, token, issue_id = publication_client
     # Nonexistent revisions let us distinguish a successful authorization
@@ -139,8 +141,8 @@ def test_authenticated_approval_during_revocation(granted_actor, publication_cli
          'Select a revision belonging to this issue.'),
     ]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        def check_status(expected):
-            for url, payload, conflict in endpoints:
+        def check_status(event_status, magazine_status):
+            for (url, payload, conflict), expected in zip(endpoints, (event_status, magazine_status), strict=True):
                 status, body = pool.submit(post_approval, client, token, url, payload).result(timeout=10)
                 assert status == expected, body
                 if status == 409:
@@ -148,16 +150,34 @@ def test_authenticated_approval_during_revocation(granted_actor, publication_cli
                 elif status == 503:
                     assert 'inputs are busy' in body['message']
 
-        check_status(409)
+        def streams():
+            return [model.objects.values().get(pk=1) for model in (Stream, MagazineStream)]
+
+        before = streams()
+        original = Issue.objects.get(pk=issue_id).feature_title
+        check_status(409, 409)
         with transaction.atomic():
-            grants.remove(*permissions)
-            check_status(503)
-            # The writer's own transaction already sees the removed grants.
-            for url, payload, _ in endpoints:
-                denied = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
-                assert denied.status_code == 403, denied.content
+            if writer == 'revocation':
+                grants.remove(*permissions)
+                check_status(503, 503)
+                # The writer's own transaction already sees the removed grants.
+                for url, payload, _ in endpoints:
+                    denied = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+                    assert denied.status_code == 403, denied.content
+            elif writer == 'category':
+                category = Category.objects.create(code='FENCE', label='Synthetic category', colour='#123456')
+                assert streams()[0]['source_epoch'] > before[0]['source_epoch']
+                check_status(503, 503)
+            else:
+                # Magazine-only edits must not take the independent event endpoint offline.
+                assert Issue.objects.filter(pk=issue_id).update(feature_title='Pending edit') == 1
+                check_status(409, 503)
             transaction.set_rollback(True)
-        check_status(409)
+        assert Issue.objects.get(pk=issue_id).feature_title == original
+        if writer == 'category':
+            assert not Category.objects.filter(pk=category.pk).exists()
+        check_status(409, 409)
+        assert streams() == before
     for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
         assert not model.objects.exists()
 
