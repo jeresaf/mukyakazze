@@ -177,3 +177,66 @@ def test_export_reconciles_editorial_dates_and_disclosures(occurrences, role):
         assert exported[key] == report['issues'][0][key] == expected
     assert ('Staff' in book.sheetnames) == (role == 'Administrator')
     book.close()
+
+
+def test_large_venue_export_preserves_all_groups_and_literal_labels():
+    from events.reports import report_workbook
+
+    labels = ['=1+1', '#REF!', 'Kampala\x01 Central'] + [f'Location {i}' for i in range(4997)]
+    report = {
+        'from': '2026-12-10', 'to': '2026-12-16', 'active': 5000, 'cancelled': 0,
+        'verification': {'completed_cycles': 0, 'mean_hours': None, 'actions': []},
+        'by_status': [], 'categories': [], 'areas': [], 'by_date': [],
+        'venues': [{'label': label, 'count': 1} for label in labels],
+        'issues': None, 'staff': None,
+    }
+    book = load_workbook(BytesIO(report_workbook(report)), data_only=False)
+    sheet = book['Venues']
+    assert sheet.freeze_panes == 'A2'
+    assert sheet.auto_filter.ref == 'A1:B5001'
+    assert 'Staff' not in book.sheetnames and 'Issues' not in book.sheetnames
+    for (name, count), label in zip(sheet.iter_rows(min_row=2), labels, strict=True):
+        assert name.data_type == 's' and name.value == label.replace('\x01', '')
+        assert count.data_type == 'n' and count.value == 1
+    book.close()
+
+
+@pytest.mark.parametrize('role', ['Editor', 'Administrator'])
+def test_review_history_reconciles_repeated_cycles_and_exclusions(occurrences, role):
+    reader, _, reviewer = staff(role)
+    first, second, outside, cancelled, draft = occurrences
+    now = timezone.now()
+
+    def history(row, actions):
+        for version, (hours, action) in enumerate(actions, start=2):
+            actor = row.event.created_by if action == 'submit' else reviewer
+            with patch('django.utils.timezone.now', return_value=now + timedelta(hours=hours)):
+                Verification.objects.create(occurrence=row, actor=actor, action=action,
+                                            reason='Private review detail', version=version)
+
+    history(first, [(0, 'submit'), (1, 'review'), (2, 'verify'), (3, 'reopen'),
+                    (4, 'submit'), (8, 'verify')])
+    history(second, [(0, 'submit'), (1, 'return'), (2, 'submit'), (3, 'reject')])
+    history(draft, [(0, 'submit')])
+    for excluded in (outside, cancelled):
+        history(excluded, [(0, 'submit'), (20, 'verify')])
+
+    report = reader.get(URL + PERIOD).json()
+    book = load_workbook(BytesIO(reader.get(URL + 'export/' + PERIOD).content))
+    summary = dict(book['Summary'].values)
+    expected = {'submit': 5, 'review': 1, 'verify': 2, 'return': 1, 'reject': 1, 'reopen': 1}
+    verification = report['verification']
+    assert {r['label']: r['count'] for r in verification['actions']} == expected
+    assert dict(list(book['Review actions'].values)[1:]) == expected
+    assert summary['Verified cycles'] == verification['completed_cycles'] == 2
+    assert summary['Mean hours, submit to verify'] == verification['mean_hours'] == 3
+    assert 'Private review detail' not in str(report)
+    assert all(cell.value != 'Private review detail' for sheet in book for row in sheet for cell in row)
+    if role == 'Administrator':
+        headings, *rows = book['Staff'].values
+        exported = [dict(zip(headings, row, strict=True)) for row in rows]
+        assert exported == report['staff']
+        assert next(r for r in exported if r['id'] == str(reviewer.pk))['verify_actions'] == 2
+    else:
+        assert report['staff'] is None and 'Staff' not in book.sheetnames
+    book.close()

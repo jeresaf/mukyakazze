@@ -6,7 +6,7 @@ from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.cell.cell import Cell, ILLEGAL_CHARACTERS_RE
 from rest_framework import permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -143,9 +143,17 @@ def build_report(user, params):
 def report_workbook(report):
     wb=Workbook(); summary=wb.active; summary.title='Summary'
     def write(sheet, values):
-        sheet.append([ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v,str) else v for v in values])
-        for cell in sheet[sheet.max_row]:
-            if isinstance(cell.value,str): cell.data_type='s'
+        # Type untrusted labels before append. Looking up sheet.max_row and
+        # indexing the last row on every append scans all previous cells.
+        cells = []
+        for value in values:
+            if isinstance(value, str):
+                cell = Cell(sheet, value=ILLEGAL_CHARACTERS_RE.sub('', value))
+                cell.data_type = 's'
+                cells.append(cell)
+            else:
+                cells.append(value)
+        sheet.append(cells)
     for row in [('Metric','Value'),('From editorial date',report['from']),('To editorial date',report['to']),('Active occurrences',report['active']),('Cancelled occurrences',report['cancelled']),('Verified cycles',report['verification']['completed_cycles']),('Mean hours, submit to verify',report['verification']['mean_hours']),('Definition','Active occurrences by editorial date; historical review actions in that cohort; issue reports by week start. Paid disclosures are not revenue.')]: write(summary,row)
     for key,title in [('by_status','Statuses'),('categories','Categories'),('venues','Venues'),('areas','Areas'),('by_date','Dates')]:
         sheet=wb.create_sheet(title); write(sheet,['Label','Count'])
