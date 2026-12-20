@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from openpyxl import load_workbook
 from events.models import Verification
@@ -126,8 +127,24 @@ def test_grouped_report_limit_applies_to_occurrences_not_groups(occurrences):
     data = accepted.json()
     assert data['active'] + data['cancelled'] == 5000
     Occurrence.objects.create(event=source.event, editorial_date=source.editorial_date)
-    r=c.get(URL+PERIOD); assert r.status_code==400,r.content
+    with CaptureQueriesContext(connection) as queries:
+        r = c.get(URL + PERIOD)
+    assert r.status_code == 400, r.content
     assert '5000 occurrences' in str(r.json())
+    reads = [q['sql'] for q in queries if 'events_occurrence' in q['sql']]
+    assert any('LIMIT 5001' in sql for sql in reads)
+    assert not any('GROUP BY' in sql for sql in reads)
+
+
+def test_empty_occurrence_cohort_still_reports_issues():
+    editor, token, _ = staff('Editor')
+    edition = issue(editor, token)
+    response = editor.get(URL + PERIOD)
+    assert response.status_code == 200, response.content
+    report = response.json()
+    assert report['active'] == report['cancelled'] == 0
+    assert report['by_date'] == []
+    assert [row['number'] for row in report['issues']] == [edition['number']]
 
 
 @pytest.mark.parametrize('role', ['Editor', 'Administrator'])

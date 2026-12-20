@@ -62,18 +62,17 @@ def report_snapshot(user, start, end):
     dimensions = list(REPORT_DIMENSIONS)
     if include_staff:
         dimensions.extend(key for key, _ in STAFF_DIMENSIONS)
-    # A bounded set of source IDs preserves the existing 5000-record cap,
-    # even when all occurrences share identical grouping dimensions.
-    # Keep the date restriction on the outer query so PostgreSQL can use the
-    # date index on both sides of the bounded cohort join.
-    # Every accepted cohort fits in full. For oversized cohorts any 5001
-    # distinct primary keys prove overflow, so sorting them is unnecessary.
-    cohort_ids = qs.order_by().values('pk')[:5001]
-    rows = list(qs.filter(pk__in=cohort_ids).order_by()
-                .values(*dimensions).annotate(occurrence_count=Count('pk')))
-    total = sum(r['occurrence_count'] for r in rows)
-    if total>5000:
+    # The shared directory lock keeps the same scoped cohort across reads.
+    # Probe at most 5001 rows before grouping so oversized requests cannot
+    # trigger a full aggregation. Accepted cohorts need no UUID self-join.
+    cohort = qs.order_by()
+    size = cohort.values('pk')[:5001].count()
+    if size > 5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
+    rows = list(cohort.values(*dimensions).annotate(occurrence_count=Count('pk'))) if size else []
+    total = sum(r['occurrence_count'] for r in rows)
+    if total != size:
+        raise serializers.ValidationError('Report cohort changed; request the report again.')
     active = [r for r in rows if not r['is_cancelled']]
     # Keep review history per occurrence, not per aggregate group. The shared
     # directory lock continues to fence occurrence writers across both reads.
