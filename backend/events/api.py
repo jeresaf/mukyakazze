@@ -129,13 +129,20 @@ def page_output(rows, user):
     event_ids = {row.event_id for row in rows}
     prices = {price.occurrence_id: price for price in Price.objects.filter(
         occurrence_id__in=[row.pk for row in rows], tier='General')}
-    counts = dict(Occurrence.objects.filter(event_id__in=event_ids).order_by()
-                  .values('event_id').annotate(n=Count('pk')).values_list('event_id', 'n'))
-    contributed = set()
+    # Count siblings and check historical participation in one round trip.
+    # Keep the audit predicate inside the aggregate so it never filters the
+    # sibling count or multiplies occurrences with several audit entries.
+    series = Occurrence.objects.filter(event_id__in=event_ids).order_by().values('event_id')
+    aggregates = {'n': Count('pk')}
     if user.has_perm('events.review_occurrence'):
-        contributed = set(Occurrence.objects.filter(event_id__in=event_ids,
-            pk__in=contribution_audits(user).values('target_id')).order_by()
-            .values_list('event_id', flat=True).distinct())
+        audits = contribution_audits(user).values('target_id')
+        aggregates['contributions'] = Count('pk', filter=Q(pk__in=audits))
+    counts = {}
+    contributed = set()
+    for group in series.annotate(**aggregates):
+        counts[group['event_id']] = group['n']
+        if group.get('contributions'):
+            contributed.add(group['event_id'])
     return [output(row, user, price=prices[row.pk], shared=counts[row.event_id] > 1,
                    historical=row.event_id in contributed) for row in rows]
 

@@ -314,3 +314,33 @@ def sample_resources(report, *, listener_port=None):
         if listener_port is not None:
             report['tcp_listen_backlog_peak'] = backlog_peak
         report['runner_after'] = system_counters()
+
+
+def report_latency_breakdown(clients, budget_ms):
+    """Compare timings on the same requests, without subtracting unrelated percentiles."""
+    from statistics import median
+
+    fields = ('wall-ms', 'outside-wsgi-ms', 'worker-queue-ms', 'thread-before-wsgi-ms',
+              'unattributed-after-queue-ms', 'wsgi-ms', 'sql-ms', 'wsgi-nonsql-ms',
+              'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'body-read-ms')
+    groups = {'below_budget': [], 'at_or_above_budget': []}
+    for client in clients:
+        readings = client.diagnostics.get('report', {})
+        elapsed = readings.get('wall-ms', ())
+        # Optional headers can be absent. Never align a sparse array by position
+        # or let one client's missing measurement shift another client's data.
+        complete = {key: readings[key] for key in fields
+                    if key in readings and len(readings[key]) == len(elapsed)}
+        for index, wall in enumerate(elapsed):
+            group = 'below_budget' if wall < budget_ms else 'at_or_above_budget'
+            groups[group].append({key: values[index] for key, values in complete.items()})
+
+    result = {'budget_ms': budget_ms}
+    for group, rows in groups.items():
+        metrics = {}
+        for key in fields:
+            values = [row[key] for row in rows if key in row]
+            if values:
+                metrics[key] = {'observed': len(values), 'median_ms': round(median(values), 3)}
+        result[group] = {'requests': len(rows), 'metrics': metrics}
+    return result

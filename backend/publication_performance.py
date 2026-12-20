@@ -14,7 +14,7 @@ from threading import Event, Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
-from performance_diagnostics import request_evidence, sample_resources, system_counters
+from performance_diagnostics import report_latency_breakdown, request_evidence, sample_resources, system_counters
 from performance_qualification import BUDGET_MS, DAY, cohort, guard, require, summarize
 
 
@@ -226,6 +226,7 @@ def run_publication_workload(clients, total, report, *, server_pids):
     }
     data['measurements'] = {label: summarize(samples, BUDGET_MS.get(label)) for label, samples in outcomes.items()}
     data['diagnostics']['request_p95'] = request_evidence(fleet)
+    data['diagnostics']['report_latency'] = report_latency_breakdown(fleet, BUDGET_MS['report'])
     data['successful_deliveries'] = DistributionEvent.objects.filter(grant__version_id=edition, action='stream_started').count()
     data['successful_candidates'] = RenderJob.objects.filter(pk__in=jobs, state=RenderJob.State.SUCCEEDED).count()
     require(data['successful_candidates'] == 2 and len(render_windows) == 2, 'Actual renderer completion missing')
@@ -408,6 +409,7 @@ def run_endurance(fleet, root, fixture, publisher, report, *, server_pids):
     data['duration_seconds'] = round(monotonic() - started, 2)
     data['measurements'] = {name: summarize(rows, BUDGET_MS.get(name)) for name, rows in samples.items()}
     data['diagnostics']['request_p95'] = request_evidence(fleet)
+    data['diagnostics']['report_latency'] = report_latency_breakdown(fleet, BUDGET_MS['report'])
     data['filesystem_after'] = disk_usage(settings.RENDER_ARTIFACT_ROOT)._asdict()
     data['throughput_per_second'] = round(sum(map(len, samples.values())) / data['duration_seconds'], 2)
     data['edition_lifecycle'] = timings

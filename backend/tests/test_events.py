@@ -384,6 +384,12 @@ def test_event_page_queries_bounded_and_policy_equivalent(full):
     assert page.json()['count'] == 25
     assert len(page.json()['results']) == 25
     assert len(page_queries) <= 14, len(page_queries)
+    # The audit history of invisible siblings must remain part of the same
+    # series query without introducing an additional database round trip.
+    series_queries = [q['sql'] for q in page_queries
+                      if 'events_occurrence' in q['sql'] and 'accounts_auditevent' in q['sql']]
+    assert len(series_queries) == 1
+    assert 'GROUP BY' in series_queries[0] and 'FILTER (WHERE' in series_queries[0]
     assert len(page_queries) <= len(one_queries)+2
     results = {item['id']: item for item in page.json()['results']}
     assert results[str(rows[0].pk)]['shared_event'] is True

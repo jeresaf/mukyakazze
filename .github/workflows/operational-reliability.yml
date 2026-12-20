@@ -65,6 +65,8 @@ jobs:
       PERF_SERVER_CONFIG: '4x4'
       PERF_GIN_FASTUPDATE: 'off'
       PERF_OPS_ATTRIBUTION: ${{ matrix.experiment == 'control' && '0' || '1' }}
+      # Measure lock waits alongside executor timing in the disposable 15-minute run.
+      PERF_ADVISORY_TIMING: ${{ matrix.experiment == 'endurance15' && '1' || '0' }}
       PERF_OPS_OCCUPANCY: ${{ (startsWith(matrix.experiment, 'endurance') || matrix.experiment == 'backup-overlap') && '1' || '0' }}
       PERF_OPS_COMPARISON: ${{ contains(fromJSON('["control","attribution","backup-overlap"]'), matrix.experiment) && '1' || '0' }}
     steps:
