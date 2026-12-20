@@ -323,13 +323,14 @@ def report_latency_breakdown(clients, budget_ms):
     fields = ('wall-ms', 'outside-wsgi-ms', 'worker-queue-ms', 'thread-before-wsgi-ms',
               'unattributed-after-queue-ms', 'wsgi-ms', 'sql-ms', 'wsgi-nonsql-ms',
               'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'body-read-ms')
+    occupancy = ('threads', 'active-at-enqueue', 'queued-at-enqueue')
     groups = {'below_budget': [], 'at_or_above_budget': []}
     for client in clients:
         readings = client.diagnostics.get('report', {})
         elapsed = readings.get('wall-ms', ())
         # Optional headers can be absent. Never align a sparse array by position
         # or let one client's missing measurement shift another client's data.
-        complete = {key: readings[key] for key in fields
+        complete = {key: readings[key] for key in fields + occupancy
                     if key in readings and len(readings[key]) == len(elapsed)}
         for index, wall in enumerate(elapsed):
             group = 'below_budget' if wall < budget_ms else 'at_or_above_budget'
@@ -343,4 +344,26 @@ def report_latency_breakdown(clients, budget_ms):
             if values:
                 metrics[key] = {'observed': len(values), 'median_ms': round(median(values), 3)}
         result[group] = {'requests': len(rows), 'metrics': metrics}
+        # ObservedWorker increments waiting before taking its snapshot. Count
+        # only other work on this worker, without assuming FIFO dispatch.
+        counts = Counter()
+        waits = defaultdict(list)
+        for row in rows:
+            if not all(key in row for key in occupancy):
+                continue
+            threads, active, waiting = (row[key] for key in occupancy)
+            if not (threads >= 1 and 0 <= active <= threads and waiting >= 1):
+                continue
+            other = active + waiting - 1
+            band = 'below_capacity' if other < threads else 'above_capacity' if other > threads else 'at_capacity'
+            counts[band] += 1
+            if 'worker-queue-ms' in row:
+                waits[band].append(row['worker-queue-ms'])
+        if counts:
+            load = {}
+            for band, count in counts.items():
+                load[band] = {'requests': count, 'queue_observed': len(waits[band])}
+                if waits[band]:
+                    load[band]['median_queue_ms'] = round(median(waits[band]), 3)
+            result[group]['worker_load'] = load
     return result

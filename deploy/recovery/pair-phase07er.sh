@@ -84,6 +84,11 @@ for label, source in zip(labels, sources):
     }}
     assert all(section["correctness_passed"] for section in sections.values())
     assert report["publication_endurance"]["requested_duration_seconds"] == 120
+    # Print only post-run aggregate diagnostics. Historical baselines may lack them.
+    if label.startswith("candidate-"):
+        for name in ("publication_mixed", "publication_endurance"):
+            latency = sections[name]["diagnostics"]["report_latency"]
+            print(json.dumps({"trial": label, "phase": name, "report_latency": latency}))
     latency_gates[label] = {
         group: {
             "latency_targets_met": section["latency_targets_met"],
