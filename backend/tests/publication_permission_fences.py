@@ -1,12 +1,20 @@
 """FR-10: independent PostgreSQL sessions, synthetic identities only."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from django.contrib.auth.models import Group, Permission
+from django.contrib.sessions.models import Session
+from django.core.exceptions import PermissionDenied
 from django.db import OperationalError, connection, connections, transaction
+from django.test import Client
+from django.utils import timezone
 
 from accounts.models import User
+from accounts.strong_auth import STEP_UP_SECONDS
+from editorial.models import Issue
 from publishing import magazine, service
 from publishing.models import Decision, MagazineDecision, MagazineOutbox, Outbox, Stream
 
@@ -81,5 +89,105 @@ def test_inflight_revocation_fences_both_streams_and_rollback_restores_epoch(gra
     grants.add(*permissions)
     assert epoch() > revoked
     assert allowed() == [True, True]
+    for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
+        assert not model.objects.exists()
+
+
+@pytest.fixture(scope='module')
+def publication_client(granted_actor, django_db_blocker):
+    actor, _, _ = granted_actor
+    with django_db_blocker.unblock():
+        # Commit the session and issue before competing connections attempt
+        # publication. Seed step-up state only in the guarded disposable DB.
+        start = date(2026, 12, 10) + timedelta(days=7 * Issue.objects.count())
+        issue = Issue.objects.create(number=Issue.objects.count() + 1, week_start=start,
+                                     grid_day=start + timedelta(days=1), created_by=actor)
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(actor)
+        session = client.session
+        session.update({
+            'account_version': actor.session_version,
+            'security_level': 'mfa',
+            'security_step_up': int(timezone.now().timestamp()),
+        })
+        session.save()
+        token = client.get('/api/v1/admin/auth/session/').json()['csrf_token']
+        return client, token, issue.pk
+
+
+def post_approval(client, token, url, payload):
+    try:
+        response = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+        return response.status_code, response.json()
+    finally:
+        connections.close_all()
+
+
+@pytest.mark.django_db
+def test_authenticated_approval_during_revocation(granted_actor, publication_client):
+    _, grants, permissions = granted_actor
+    client, token, issue_id = publication_client
+    # Nonexistent revisions let us distinguish a successful authorization
+    # followed by a source conflict from a permission or locking failure.
+    event = {'action': 'approve', 'reason': 'Synthetic review', 'revision': str(uuid4()),
+             'request_id': str(uuid4())}
+    edition = {**event, 'request_id': str(uuid4()), 'snapshot_digest': 'a' * 64}
+    endpoints = [
+        (f'/api/v1/admin/public-events/{uuid4()}/', event,
+         'A current verified occurrence and active catalog are required.'),
+        (f'/api/v1/admin/issues/{issue_id}/public-magazine/', edition,
+         'Select a revision belonging to this issue.'),
+    ]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def check_status(expected):
+            for url, payload, conflict in endpoints:
+                status, body = pool.submit(post_approval, client, token, url, payload).result(timeout=10)
+                assert status == expected, body
+                if status == 409:
+                    assert body['message'] == conflict
+                elif status == 503:
+                    assert 'inputs are busy' in body['message']
+
+        check_status(409)
+        with transaction.atomic():
+            grants.remove(*permissions)
+            check_status(503)
+            # The writer's own transaction already sees the removed grants.
+            for url, payload, _ in endpoints:
+                denied = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+                assert denied.status_code == 403, denied.content
+            transaction.set_rollback(True)
+        check_status(409)
+    for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
+        assert not model.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('change', ['revoked', 'replaced', 'expired_step_up'])
+def test_approval_rechecks_session_after_request_authentication(granted_actor, publication_client, change):
+    actor, _, _ = granted_actor
+    client, _, issue_id = publication_client
+    cached = client.session
+    assert cached['security_level'] == 'mfa'  # Force the request-side read before the change.
+    request = SimpleNamespace(user=actor, session=cached)
+    assert service.current_actor(request, service.AUTHORIZE) == actor
+    assert service.current_actor(request, magazine.AUTHORIZE) == actor
+    if change == 'revoked':
+        Session.objects.get(session_key=cached.session_key).delete()
+    else:
+        persisted = client.session
+        if change == 'replaced':
+            persisted['security_step_up'] -= 1
+        else:
+            stale = int(timezone.now().timestamp()) - STEP_UP_SECONDS - 1
+            cached['security_step_up'] = persisted['security_step_up'] = stale
+        persisted.save()
+    for command, subject in ((service.command, uuid4()), (magazine.command, issue_id)):
+        with pytest.raises(PermissionDenied) as denied:
+            command(request, subject, {'action': 'approve', 'request_id': uuid4(),
+                                       'revision': uuid4(), 'reason': 'Expired authority',
+                                       'snapshot_digest': 'a' * 64})
+        expected = 'session changed' if change == 'replaced' else 'fresh multi-factor'
+        assert expected in str(denied.value)
     for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
         assert not model.objects.exists()
