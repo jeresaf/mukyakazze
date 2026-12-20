@@ -467,3 +467,47 @@ def test_listing_matches_detail_without_unneeded_related_columns(full, django_as
     assert '"catalog_city"' not in sql
     assert '"catalog_promoter"."contact_phone"' not in sql
     assert '"catalog_mediaasset"."content"' not in sql
+
+
+@pytest.mark.parametrize('populated', [False, True])
+def test_create_reuses_locked_references_and_matches_detail(full, populated):
+    from django.db import connection
+    from catalog.models import MediaAsset
+
+    client, token, _ = staff('Collector', 'draftqueries')
+    body = {'title': 'Minimal draft'}
+    if populated:
+        poster = MediaAsset.objects.create(name='Test poster', kind='poster', mime_type='image/png',
+                                           width=1, height=1, size_bytes=1, content=b'x', sha256='a' * 64)
+        body = {**full, 'poster_id': str(poster.pk), 'price_type': 'PAID', 'amount_ugx': 15000}
+    reads = []
+
+    def observe(execute, sql, params, many, context):
+        if sql.lstrip().startswith('SELECT'):
+            reads.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observe):
+        created = draft(client, token, body)
+    assert created == successful(client.get(URL + created['id'] + '/'))
+    assert not created['shared_event'] and not created['can_review']
+    catalog_reads = [sql for sql in reads if 'FROM "catalog_' in sql]
+    assert len(catalog_reads) == (4 if populated else 0)
+    assert all('FOR UPDATE' in sql and '"content"' not in sql for sql in catalog_reads)
+    assert not any('FROM "events_price"' in sql or 'COUNT(' in sql and 'FROM "events_occurrence"' in sql
+                   for sql in reads)
+
+
+def test_draft_rejects_inactive_venue_ancestors(full, catalog):
+    client, token, _ = staff('Collector', 'draftlocation')
+    _, venue, _ = catalog
+    for parent in (venue.area, venue.area.city, venue.area.city.country):
+        parent.is_active = False
+        parent.save(update_fields=['is_active'])
+        rejected = write(client, token, 'post', URL, full)
+        assert rejected.status_code == 400
+        assert 'Venue location must be active.' in rejected.content.decode()
+        assert not Occurrence.objects.exists()
+        parent.is_active = True
+        parent.save(update_fields=['is_active'])
+    assert draft(client, token, full)['area_name'] == venue.area.name

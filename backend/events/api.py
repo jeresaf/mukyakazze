@@ -148,20 +148,29 @@ def page_output(rows, user):
 
 
 def validate_refs(values):
+    refs = {}
     for field, model in REFERENCES.items():
         pk = values.get(field)
         if pk is None:
             continue
-        ref = model.objects.select_for_update().filter(pk=pk,is_active=True).first()
+        records = model.objects.select_for_update(of=('self',))
+        if model is Venue:
+            records = records.select_related('area__city__country')
+        elif model is MediaAsset:
+            records = records.defer('content')
+        ref = records.filter(pk=pk, is_active=True).first()
         if ref is None:
             raise serializers.ValidationError({field:'Select an active record.'})
         if field == 'venue_id' and not (ref.area.is_active and ref.area.city.is_active and ref.area.city.country.is_active):
             raise serializers.ValidationError({field:'Venue location must be active.'})
         if field == 'poster_id' and ref.kind != 'poster':
             raise serializers.ValidationError({field:'Select an event poster.'})
+        refs[field] = ref
+    return refs
+
 
 def validate_values(values, *, exclude=None, complete=False):
-    validate_refs(values)
+    refs = validate_refs(values)
     start,end,day = (values.get(k) for k in ('starts_at','ends_at','editorial_date'))
     if end and (not start or end <= start):
         raise serializers.ValidationError({'ends_at':'End must be after the actual start, including date.'})
@@ -187,6 +196,8 @@ def validate_values(values, *, exclude=None, complete=False):
             same = same.exclude(pk=exclude)
         if same.exists():
             raise serializers.ValidationError({'title':'Possible duplicate: same title, venue and actual start. Review the existing record.'})
+    return refs
+
 
 def current(row):
     price = row.prices.get(tier='General')
@@ -273,12 +284,19 @@ class Events(generics.GenericAPIView):
         data=CreateInput(data=request.data); data.is_valid(raise_exception=True)
         values=dict(data.validated_data)
         directory_lock()
-        validate_values(values)
-        event=Event.objects.create(created_by=request.user,**{k:values[k] for k in EVENT_FIELDS if k in values})
-        row=Occurrence.objects.create(event=event,**{k:values[k] for k in OCC_FIELDS if k in values})
-        Price.objects.create(occurrence=row,**{v:values[k] for k,v in PRICE_FIELDS.items() if k in values})
+        refs = validate_values(values)
+
+        def creation_fields(fields):
+            # Give Django the locked objects so output can use their relation caches.
+            return {key.removesuffix('_id') if key in refs else key: refs.get(key, values[key])
+                    for key in fields if key in values}
+
+        event = Event.objects.create(created_by=request.user, **creation_fields(EVENT_FIELDS))
+        row = Occurrence.objects.create(event=event, **creation_fields(OCC_FIELDS))
+        price = Price.objects.create(occurrence=row, **{v: values[k] for k, v in PRICE_FIELDS.items() if k in values})
         audit(request.user,'event_created',row.pk,event_id=str(event.pk),version=row.version)
-        return Response(output(row,request.user),status=201)
+        # This transaction created the event and its only occurrence together.
+        return Response(output(row, request.user, price=price, shared=False), status=201)
 
 class EventDetail(APIView):
     permission_classes=[EventAccess]
