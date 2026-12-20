@@ -1,0 +1,81 @@
+import AxeBuilder from '@axe-core/playwright';
+import {expect, test} from '@playwright/test';
+
+test('report runs retain keyboard focus and announce results without duplicate submissions', async ({page}) => {
+  let requests = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
+    user: {display_name: 'Sample editor', roles: ['Editor']},
+    security: {mode: 'off', strong: false, stage: null},
+    permissions: {view_events: true, manage_events: true},
+  }}));
+  await page.route('**/api/v1/admin/events/**', route => route.fulfill({json: {
+    count: 0, results: [], active: 0, cancelled: 0, by_status: {SUBMITTED: 0, UNDER_REVIEW: 0},
+  }}));
+  await page.route('**/api/v1/admin/reports/?*', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const attempt = ++requests;
+    if (attempt === 2) await pending;
+    if (attempt === 3) return route.fulfill({status: 400, json: {message: 'Narrow the report dates.'}});
+    return route.fulfill({json: {
+      from: query.get('from'), to: query.get('to'), active: 2, cancelled: 1,
+      by_status: [{label: 'VERIFIED', count: 2}], categories: [], areas: [], by_date: [], venues: [],
+      verification: {completed_cycles: 0, mean_hours: null, actions: []}, staff: null,
+      issues: [{number: 1, week_start: query.get('from'), state: 'DRAFT', ready: false,
+        checks_passed: 2, checks_total: 4, selected: 2, picks: 1, paid_disclosures: 0}],
+    }});
+  });
+  let exports = 0;
+  await page.route('**/api/v1/admin/reports/export/?*', route => {
+    exports++;
+    return route.fulfill({status: 200, body: 'Synthetic download', contentType: 'application/octet-stream'});
+  });
+  await page.setViewportSize({width: 360, height: 800});
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Menu', exact: true}).press('Enter');
+  await page.getByRole('navigation', {name: 'Admin navigation'})
+    .getByRole('button', {name: 'Reports & analytics'}).press('Enter');
+  const run = page.getByRole('button', {name: 'Run report'});
+  const download = page.getByRole('button', {name: 'Download Excel report'});
+  await expect(download).toBeEnabled();
+  await run.press('Enter');
+  try {
+    await expect.poll(() => requests).toBe(2);
+    await expect(run).toBeFocused();
+    await expect(run).toBeDisabled();
+    await expect(download).toBeDisabled();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await expect(page.getByRole('status')).toContainText('Working');
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('status')).toContainText('2 active, 1 cancelled');
+  await expect(run).toBeFocused();
+  await expect(download).toBeEnabled();
+  expect(requests).toBe(2);
+  const table = page.getByRole('region', {name: 'Weekly editorial reports'});
+  await table.press('ArrowRight');
+  await expect.poll(() => table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
+  const preset = page.getByRole('button', {name: 'Last 7 days'});
+  await preset.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Narrow the report dates.');
+  await expect(preset).toBeFocused();
+  await expect(download).toBeDisabled();
+  await expect(page.getByRole('status')).toBeEmpty();
+  await run.press('Enter');
+  await expect(download).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(requests).toBe(4);
+  const started = page.waitForEvent('download');
+  await download.press('Enter');
+  expect((await started).suggestedFilename()).toBe('mukyakazze-operational-report.xlsx');
+  await expect(download).toBeFocused();
+  await expect(page.getByRole('status')).toContainText('Excel report download started.');
+  await page.getByLabel('From editorial date').fill('2001-01-01');
+  await expect(download).toBeDisabled();
+  expect(exports).toBe(1);
+});

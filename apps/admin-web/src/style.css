@@ -87,3 +87,4 @@ input[type=color]{height:42px;padding:5px;} .workspace-content input,.workspace-
   .workspace-nav { display: none; overflow: visible; }
   .workspace-nav.mobile-open { display: block; }
 }
+.report-controls button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
