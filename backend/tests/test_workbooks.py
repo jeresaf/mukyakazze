@@ -167,3 +167,46 @@ def test_export_xml_safe_literal_text_on_both_sheets(full):
         book.close()
     assert occurrence.event.description == description
     assert occurrence.prices.get().note == '\ufffe=1+1\uffff'
+
+
+def test_export_reads_only_report_fields_and_batches_prices(full):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    client, token, _ = staff('Editor', 'editor')
+    draft(client, token, {**full, 'notes': 'Internal only'})
+    first = Occurrence.objects.get()
+    first.prices.create(tier='Gallery', kind='PAID', amount_ugx=50000)
+    Occurrence.objects.create(event=first.event, editorial_date=first.editorial_date)
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(URL + 'export/')
+    assert response.status_code == 200
+    book = load_workbook(BytesIO(response.content), read_only=True)
+    try:
+        events = {row[0]: row for row in list(book['Event report'].values)[1:]}
+        assert len(events) == 2
+        assert events[str(first.pk)][4:7] == ('Test venue', 'Test area', 'Test promoter')
+        prices = list(book['Ticket prices'].values)[1:]
+        assert {(r[0], r[1], r[3]) for r in prices} == {
+            (str(first.pk), 'General', None), (str(first.pk), 'Gallery', 50000)}
+    finally:
+        book.close()
+    reads = [q['sql'] for q in queries if 'FROM "events_' in q['sql'] or 'FROM "catalog_' in q['sql']]
+    assert len(reads) == 2
+    for column in ('notes', 'source', 'contact_phone', 'contact_email', 'poster_id'):
+        assert f'"{column}"' not in reads[0]
+
+
+def test_over_limit_export_does_not_fetch_prices_or_log_success(full):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    client, token, _ = staff('Administrator', 'admin')
+    draft(client, token, full)
+    event = Occurrence.objects.get().event
+    Occurrence.objects.bulk_create([Occurrence(event=event) for _ in range(5000)], batch_size=500)
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(URL + 'export/')
+    assert response.status_code == 400 and b'5000 occurrences' in response.content
+    assert not any('FROM "events_price"' in q['sql'] for q in queries)
+    assert not AuditEvent.objects.filter(action='event_workbook_exported').exists()

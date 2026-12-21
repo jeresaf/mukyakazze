@@ -6,6 +6,7 @@ from zipfile import ZipFile
 import json
 from django.core import signing
 from django.db import transaction
+from django.db.models import prefetch_related_objects
 from django.http import HttpResponse
 from openpyxl import Workbook, load_workbook
 from rest_framework import permissions, serializers
@@ -194,8 +195,17 @@ class WorkbookExport(APIView):
         for field, lookup in [('from', 'editorial_date__gte'), ('to', 'editorial_date__lte')]:
             if field in dates:
                 qs = qs.filter(**{lookup: dates[field]})
-        records=list(qs.prefetch_related('prices')[:5001])
+        # Keep scope predicates and ordering, but avoid reading private contact
+        # details, internal notes and media metadata into the export worker.
+        records = list(qs.select_related(None).defer(None).select_related(
+            'event__category', 'event__promoter', 'venue__area',
+        ).only(
+            'event__title', 'event__description', 'event__category__label',
+            'event__promoter__name', 'venue__name', 'venue__area__name',
+            'editorial_date', 'starts_at', 'ends_at', 'status', 'is_cancelled',
+        )[:5001])
         if len(records)>5000: fail('Export limit is 5000 occurrences; select a narrower date range.')
+        prefetch_related_objects(records, 'prices')
         book=Workbook(); sheet=book.active; sheet.title='Event report'
         safe_row(sheet,['Occurrence ID','Event ID','Event name','Category','Venue','Area','Promoter','Editorial date','Actual start (Kampala)','Actual end (Kampala)','Status','Cancelled','Description'])
         tiers=book.create_sheet('Ticket prices');safe_row(tiers,['Occurrence ID','Tier','Price type','Amount UGX','Note','Ticket link'])
