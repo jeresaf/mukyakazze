@@ -199,8 +199,9 @@ def validate_values(values, *, exclude=None, complete=False):
     return refs
 
 
-def current(row):
-    price = row.prices.get(tier='General')
+def current(row, *, price=None):
+    if price is None:
+        price = row.prices.get(tier='General')
     return {**{k:getattr(row.event,k) for k in EVENT_FIELDS}, **{k:getattr(row,k) for k in OCC_FIELDS}, **{k:getattr(price,v) for k,v in PRICE_FIELDS.items()}}
 
 def locked(user, pk):
@@ -356,6 +357,8 @@ class EventAction(APIView):
             raise serializers.ValidationError({'reason':'Record a reason for this action.'})
         if action=='verify' and (not method or not evidence):
             raise serializers.ValidationError({'evidence':'Verification requires a method and evidence.'})
+        price = None
+        refs = None
         if action in ('cancel','restore'):
             if row.is_cancelled != (action=='restore'):
                 return Response({'code':'state_conflict','message':'Cancellation state already set.'},status=409)
@@ -366,14 +369,23 @@ class EventAction(APIView):
             if row.is_cancelled or row.status not in allowed_states:
                 return Response({'code':'state_conflict','message':'Action not allowed in the current state.'},status=409)
             if action in ('submit','verify'):
-                validate_values(current(row),exclude=row.pk,complete=True)
+                price = row.prices.get(tier='General')
+                refs = validate_values(current(row, price=price), exclude=row.pk, complete=True)
                 validate_attachments(row, row.poster_id)
             if action=='submit':row.submitted_by=request.user
             row.status=new
         row.version+=1;row.save()
         Verification.objects.create(occurrence=row,actor=request.user,action=action,reason=reason,method=method,evidence=evidence,version=row.version)
         audit(request.user,'event_'+action,row.pk,version=row.version,status=row.status,is_cancelled=row.is_cancelled)
-        return Response(output(row,request.user))
+        if refs is not None:
+            # Submission and verification only change workflow state. Populate
+            # response relations from this transaction's validated rows after
+            # saving, without rereading catalog records or poster bytes.
+            row.event.category = refs['category_id']
+            row.event.promoter = refs.get('promoter_id')
+            row.venue = refs['venue_id']
+            row.poster = refs.get('poster_id')
+        return Response(output(row, request.user, price=price))
 
 class EventHistory(generics.GenericAPIView):
     permission_classes=[EventAccess]

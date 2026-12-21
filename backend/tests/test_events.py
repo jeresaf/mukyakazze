@@ -561,3 +561,43 @@ def test_editorial_day_page_index_is_ready():
         result = cursor.fetchone()
     assert result and result[:2] == (True, True)
     assert 'USING btree (editorial_date, created_at DESC, id)' in result[2]
+
+
+@pytest.mark.parametrize('with_media', [False, True])
+def test_submission_and_verification_reuse_locked_inputs(full, with_media):
+    from django.db import connection
+
+    collector, token, _ = staff('Collector', 'submit-owner')
+    reviewer, review_token, _ = staff('Verifier', 'independent-reviewer')
+    if with_media:
+        admin, admin_token, _ = staff('Administrator', 'image-manager')
+        full.update(poster_id=make_event_image(admin, admin_token, 'poster'),
+                    amount_ugx=12000, price_type='PAID')
+    else:
+        full.pop('promoter_id')
+    row = draft(collector, token, full)
+    reads = []
+
+    def observe(execute, sql, params, many, context):
+        if sql.lstrip().startswith('SELECT'):
+            reads.append(sql)
+        return execute(sql, params, many, context)
+
+    counts = []
+    for client, csrf, step, fields in [
+        (collector, token, 'submit', {}),
+        (reviewer, review_token, 'verify', dict(reason='Confirmed', method='Call', evidence='Synthetic')),
+    ]:
+        if step == 'verify':
+            row = successful(action(reviewer, review_token, row, 'review', reason='Independent review'))
+        reads.clear()
+        with connection.execute_wrapper(observe):
+            row = successful(action(client, csrf, row, step, **fields))
+        assert row == successful(client.get(URL + row['id'] + '/'))
+        assert row['status'] == ('SUBMITTED' if step == 'submit' else 'VERIFIED')
+        catalog_reads = [sql for sql in reads if 'FROM "catalog_' in sql]
+        counts.append((sum('FROM "events_price"' in sql for sql in reads), len(catalog_reads)))
+        assert all("FOR UPDATE" in sql for sql in catalog_reads)
+        assert all('"catalog_mediaasset"."content"' not in sql for sql in reads)
+    expected = (1, 4 if with_media else 2)
+    assert counts == [expected, expected]
