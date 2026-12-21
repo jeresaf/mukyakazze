@@ -9,7 +9,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from catalogue import (chosen, durable, parse_time, protected, read, recovery_digest,
-                       require, signed_proof, sync_directory, transport, utc)
+                       require, signed_proof, sync_directory, transport, utc, valid_version)
 
 
 def endpoint_args():
@@ -41,6 +41,12 @@ def compare(record, remote, stage, *, versions=None, destination=None):
     require(hashlib.sha256(transport.remote_prefix(remote).encode()).hexdigest() == record['binding']['remote_sha256'],
             'Object prefix does not bind the recovery point')
     bucket, encrypted, marker = keys(remote, record['backup_id'])
+    if destination is not None:
+        chosen(record)
+        proof = record['retention']
+        require(versions == [proof['archive_version'], proof['marker_version']],
+                'Fetch requires the pinned versions')
+        signed_until = parse_time(proof['retained_until'])
     outcome = []
     with tempfile.TemporaryDirectory(dir=stage, prefix='.lock-check-') as directory:
         files = [Path(directory)/'archive.age', Path(directory)/'marker.json']
@@ -50,11 +56,13 @@ def compare(record, remote, stage, *, versions=None, destination=None):
                 version = versions[index]
             else:
                 version = api('head-object', *args)['VersionId']
-            require(isinstance(version,str) and 1 <= len(version) <= 256 and version != 'null', 'Missing object version')
+            require(valid_version(version), 'Missing object version')
             version_args = [*args, '--version-id', version]
             status = api('get-object-retention', *version_args)['Retention']
             ends = parse_time(status['RetainUntilDate'])
             require(status['Mode'] == 'COMPLIANCE' and ends > utc(), 'Object version lacks active compliance retention')
+            if destination is not None:
+                require(ends >= signed_until, 'Object retention shorter than signed minimum')
             header = api('head-object', *version_args)
             expected = record['ciphertext']['ciphertext_bytes'] if index == 0 else 4096
             require(0 < header['ContentLength'] <= expected and (index or header['ContentLength'] == expected),
@@ -63,15 +71,20 @@ def compare(record, remote, stage, *, versions=None, destination=None):
             outcome.append((version, ends))
         transport.verify_manifest(record['backup_id'], record['ciphertext'], files[0])
         require(transport.read_receipt(files[1]) == record['ciphertext'], 'Conflicting completion marker')
-        if destination:
+        retained_until = min(row[1] for row in outcome)
+        # Downloads and hashing may outlast either lock. An extension at the
+        # provider does not extend the independent authority's signed deadline.
+        require(retained_until > utc(), 'Object retention expired during verification')
+        if destination is not None:
             protected(destination.parent, directory=True)
             with files[0].open('rb') as handle:
                 os.fsync(handle.fileno())
+            chosen(record)
             os.link(files[0], destination)
             sync_directory(destination.parent)
     return {'backup_id': record['backup_id'], 'catalogue_sha256': recovery_digest(record),
             'archive_version': outcome[0][0], 'marker_version': outcome[1][0], 'mode': 'COMPLIANCE',
-            'retained_until': min(row[1] for row in outcome).isoformat()}
+            'retained_until': retained_until.isoformat()}
 
 
 def main():

@@ -183,7 +183,7 @@ def chosen(record, *, retained=True):
     wanted = {'retained'} if retained else {'verified', 'retained'}
     require(record['state'] in wanted and record.get('verified_at') and record.get('ciphertext'), 'Backup is not a recovery point')
     if retained:
-        require(parse_time(record['retention']['retained_until']) > utc(), 'Recovery-point retention expired')
+        validate_retention(record, record['retention'])
 
 
 def inspect_remote(record, staging):
@@ -215,14 +215,22 @@ def recovery_digest(record):
     return hashlib.sha256(json.dumps(immutable, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def retain(path, proof):
-    record = read(path)
-    require(record['state'] == 'verified', 'Retention requires a verified transport')
+def valid_version(version):
+    return isinstance(version, str) and 1 <= len(version) <= 256 and version != 'null'
+
+
+def validate_retention(record, proof):
     require(set(proof) == {'backup_id', 'catalogue_sha256', 'archive_version', 'marker_version', 'retained_until', 'mode'}
             and proof['backup_id'] == record['backup_id'] and proof['catalogue_sha256'] == recovery_digest(record)
             and proof['mode'] == 'COMPLIANCE' and parse_time(proof['retained_until']) > utc()
-            and all(isinstance(proof[k], str) and 1 <= len(proof[k]) <= 256 for k in ('archive_version','marker_version')),
+            and all(valid_version(proof[k]) for k in ('archive_version','marker_version')),
             'Retention proof does not cover this verified record')
+
+
+def retain(path, proof):
+    record = read(path)
+    require(record['state'] == 'verified', 'Retention requires a verified transport')
+    validate_retention(record, proof)
     update(path, record, 'retained', retention=proof)
     return record
 
