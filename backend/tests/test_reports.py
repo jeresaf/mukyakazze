@@ -285,3 +285,54 @@ def test_issue_report_batches_inputs_without_changing_revision_order(occurrences
     assert readiness.readiness(entries.first().issue)[1] != original
     assert sum('FROM "events_eventattachment"' in sql for sql in queries) == 2
     assert sum('FROM "events_price"' in sql for sql in queries) == 1
+
+
+def test_staff_export_separates_same_name_assignments_and_excludes_inactive_rows(occurrences):
+    admin, _, _ = staff('Administrator')
+    editor, _, _ = staff('Editor')
+    _, _, collector = staff('Collector')
+    _, _, reviewer = staff('Verifier')
+    owner = occurrences[0].event.created_by
+    label = '=SyntheticTeam'
+    for person in (owner, collector, reviewer):
+        person.display_name = label
+        person.save(update_fields=['display_name'])
+
+    # The cancelled and out-of-period rows carry both assignments too.
+    for row in occurrences:
+        row.assigned_collector = collector
+        if row != occurrences[1]:
+            row.assigned_reviewer = reviewer
+        row.save(update_fields=['assigned_collector', 'assigned_reviewer'])
+
+    columns = ('id', 'label', 'creator_occurrences', 'current_submissions',
+               'collection_assignments', 'review_assignments', 'verify_actions')
+    expected = {
+        str(owner.pk): (label, 3, 3, 0, 0, 0),
+        str(collector.pk): (label, 0, 0, 3, 0, 0),
+        str(reviewer.pk): (label, 0, 0, 0, 2, 0),
+    }
+    for client in (admin, editor):
+        response = client.get(URL + PERIOD)
+        export = client.get(URL + 'export/' + PERIOD)
+        assert response.status_code == export.status_code == 200
+        report = response.json()
+        book = load_workbook(BytesIO(export.content), data_only=False)
+        try:
+            if client is editor:
+                assert report['staff'] is None and 'Staff' not in book.sheetnames
+                assert all(label not in str(cell.value) for sheet in book
+                           for row in sheet for cell in row)
+                continue
+            staff_rows = report['staff']
+            assert len(staff_rows) == len(expected)
+            assert {row['id']: tuple(row[key] for key in columns[1:])
+                    for row in staff_rows} == expected
+            header, *rows = book['Staff'].values
+            assert header == columns and len(rows) == len(expected)
+            assert {row[0]: row[1:] for row in rows} == expected
+            for row in book['Staff'].iter_rows(min_row=2):
+                assert row[1].data_type == 's'
+                assert all(cell.data_type == 'n' for cell in row[2:])
+        finally:
+            book.close()
