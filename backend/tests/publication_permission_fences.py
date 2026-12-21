@@ -125,9 +125,9 @@ def post_approval(client, token, url, payload):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('writer', ['revocation', 'category', 'issue'])
+@pytest.mark.parametrize('writer', ['revocation', 'membership', 'category', 'issue'])
 def test_authenticated_approval_during_source_change(granted_actor, publication_client, writer):
-    _, grants, permissions = granted_actor
+    actor, grants, permissions = granted_actor
     client, token, issue_id = publication_client
     # Nonexistent revisions let us distinguish a successful authorization
     # followed by a source conflict from a permission or locking failure.
@@ -164,6 +164,18 @@ def test_authenticated_approval_during_source_change(granted_actor, publication_
                 for url, payload, _ in endpoints:
                     denied = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
                     assert denied.status_code == 403, denied.content
+            elif writer == 'membership':
+                group = actor.groups.get()
+                inherited = group.permissions.filter(pk=permissions[0].pk).exists()
+                actor.groups.remove(group)
+                assert streams()[0]['permission_epoch'] > before[0]['permission_epoch']
+                check_status(503, 503)
+                # Direct grants survive removal from an unrelated group.
+                for url, payload, conflict in endpoints:
+                    response = client.post(url, payload, content_type='application/json', HTTP_X_CSRFTOKEN=token)
+                    assert response.status_code == (403 if inherited else 409), response.content
+                    if not inherited:
+                        assert response.json()['message'] == conflict
             elif writer == 'category':
                 category = Category.objects.create(code='FENCE', label='Synthetic category', colour='#123456')
                 assert streams()[0]['source_epoch'] > before[0]['source_epoch']
@@ -209,5 +221,61 @@ def test_approval_rechecks_session_after_request_authentication(granted_actor, p
                                        'snapshot_digest': 'a' * 64})
         expected = 'session changed' if change == 'replaced' else 'fresh multi-factor'
         assert expected in str(denied.value)
+    for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
+        assert not model.objects.exists()
+
+
+@pytest.mark.django_db
+def test_clock_change_between_authentication_and_approval(granted_actor, publication_client, monkeypatch):
+    actor, _, _ = granted_actor
+    client, _, issue_id = publication_client
+    request = SimpleNamespace(user=actor, session=client.session)
+    now = timezone.now()
+    verified = now + timedelta(seconds=request.session['security_step_up'] - int(now.timestamp()))
+    for elapsed in (0, STEP_UP_SECONDS, STEP_UP_SECONDS + 1, -1):
+        instant = verified + timedelta(seconds=elapsed)
+        monkeypatch.setattr(timezone, 'now', lambda: instant)
+        for command, subject, permission in (
+            (service.command, uuid4(), service.AUTHORIZE),
+            (magazine.command, issue_id, magazine.AUTHORIZE),
+        ):
+            if elapsed in (0, STEP_UP_SECONDS):
+                assert service.current_actor(request, permission) == actor
+                continue
+            with pytest.raises(PermissionDenied, match='fresh multi-factor'):
+                command(request, subject, {'action': 'approve', 'request_id': uuid4(),
+                                           'revision': uuid4(), 'reason': 'Clock changed',
+                                           'snapshot_digest': 'a' * 64})
+    for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
+        assert not model.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('revoked', [service.AUTHORIZE, magazine.AUTHORIZE])
+def test_partial_revocation_after_permission_cache_fill(granted_actor, publication_client, revoked):
+    actor, grants, permissions = granted_actor
+    client, _, issue_id = publication_client
+    request = SimpleNamespace(user=User.objects.get(pk=actor.pk), session=client.session)
+    targets = {
+        service.AUTHORIZE: (service.command, uuid4()),
+        magazine.AUTHORIZE: (magazine.command, issue_id),
+    }
+    for permission in targets:
+        assert request.user.has_perm(permission)
+        assert service.current_actor(request, permission) == actor
+    retained = next(name for name in targets if name != revoked)
+    with transaction.atomic():
+        grants.remove(next(p for p in permissions if p.codename == revoked.split('.')[1]))
+        # The request's cached grant must never authorize a publication.
+        assert request.user.has_perm(revoked)
+        command, subject = targets[revoked]
+        with pytest.raises(PermissionDenied, match='Current publication permission'):
+            command(request, subject, {'action': 'approve', 'request_id': uuid4(),
+                                       'revision': uuid4(), 'reason': 'Partial revocation',
+                                       'snapshot_digest': 'a' * 64})
+        assert service.current_actor(request, retained) == actor
+        transaction.set_rollback(True)
+    for permission in targets:
+        assert service.current_actor(request, permission) == actor
     for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
         assert not model.objects.exists()
