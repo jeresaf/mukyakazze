@@ -2,7 +2,7 @@ from datetime import timedelta, time
 from zoneinfo import ZoneInfo
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, F, Q
+from django.db.models import Count, Exists, F, OuterRef, Q
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.generics import get_object_or_404
@@ -224,10 +224,17 @@ def current(row, *, price=None):
         price = row.prices.get(tier='General')
     return {**{k:getattr(row.event,k) for k in EVENT_FIELDS}, **{k:getattr(row,k) for k in OCC_FIELDS}, **{k:getattr(price,v) for k,v in PRICE_FIELDS.items()}}
 
-def locked(user, pk):
+def locked(user, pk, *, for_action=False):
     # Lock only the occurrence first; joined nullable references cannot be FOR UPDATE locked.
     permitted = scope(user).filter(pk=pk).values('pk')
-    return get_object_or_404(Occurrence.objects.select_for_update().filter(pk__in=permitted),pk=pk)
+    rows = Occurrence.objects.filter(pk__in=permitted)
+    if for_action:
+        # The directory lock fences series edits. Actions never change event
+        # membership. Include hidden siblings just as detail output does.
+        siblings = Occurrence.objects.filter(event_id=OuterRef('event_id')).exclude(pk=OuterRef('pk'))
+        rows = rows.select_related('event').annotate(has_sibling=Exists(siblings))
+        return get_object_or_404(rows.select_for_update(of=('self',)), pk=pk)
+    return get_object_or_404(rows.select_for_update(), pk=pk)
 
 def stale(row, expected):
     return row.version != expected
@@ -370,7 +377,7 @@ class EventAction(APIView):
     @transaction.atomic
     def post(self,request,pk):
         data=ActionInput(data=request.data);data.is_valid(raise_exception=True);v=data.validated_data
-        directory_lock(); row=locked(request.user,pk)
+        directory_lock(); row=locked(request.user,pk,for_action=True)
         action=v['action']; reason=v.get('reason',''); method=v.get('method',''); evidence=v.get('evidence','')
         reviewer=request.user.has_perm('events.review_occurrence')
         manage=request.user.has_perm('events.manage_all_occurrences')
@@ -413,7 +420,7 @@ class EventAction(APIView):
             row.event.promoter = refs.get('promoter_id')
             row.venue = refs['venue_id']
             row.poster = refs.get('poster_id')
-        return Response(output(row, request.user, price=price))
+        return Response(output(row, request.user, price=price, shared=row.has_sibling))
 
 class EventHistory(generics.GenericAPIView):
     permission_classes=[EventAccess]

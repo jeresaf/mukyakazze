@@ -576,6 +576,11 @@ def test_submission_and_verification_reuse_locked_inputs(full, with_media):
     else:
         full.pop('promoter_id')
     row = draft(collector, token, full)
+    if with_media:
+        # A sibling hidden from the verifier still makes the event shared.
+        sibling = Occurrence.objects.create(event_id=row['event_id'])
+        Price.objects.create(occurrence=sibling)
+        assert reviewer.get(URL + str(sibling.pk) + '/').status_code == 404
     reads = []
 
     def observe(execute, sql, params, many, context):
@@ -595,6 +600,10 @@ def test_submission_and_verification_reuse_locked_inputs(full, with_media):
             row = successful(action(client, csrf, row, step, **fields))
         assert row == successful(client.get(URL + row['id'] + '/'))
         assert row['status'] == ('SUBMITTED' if step == 'submit' else 'VERIFIED')
+        assert row['shared_event'] is with_media
+        assert not any('FROM "events_event"' in sql for sql in reads)
+        assert not any('COUNT(' in sql and 'FROM "events_occurrence"' in sql for sql in reads)
+        assert any('FOR UPDATE OF "events_occurrence"' in sql for sql in reads)
         catalog_reads = [sql for sql in reads if 'FROM "catalog_' in sql]
         counts.append((sum('FROM "events_price"' in sql for sql in reads), len(catalog_reads)))
         assert all("FOR UPDATE" in sql for sql in catalog_reads)
