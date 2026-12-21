@@ -82,3 +82,69 @@ def test_safe_row_writes_literals_without_dimension_scan(monkeypatch):
         assert row[7].value is None
     restored.close()
     book.close()
+
+
+def test_reversed_export_dates_rejected_without_success_audit():
+    client, _, _ = staff('Editor', 'invalid-period')
+    response = client.get(URL + 'export/', {'from': '2026-12-12', 'to': '2026-12-11'})
+    assert response.status_code == 400
+    assert 'end date' in str(response.json()['fields']['to']).lower()
+    assert not AuditEvent.objects.filter(action='event_workbook_exported').exists()
+
+
+def test_overnight_import_reconciles_ticket_prices_and_private_fees(catalog):
+    client, token, _ = staff('Editor', 'ticket-reconciliation')
+    source = load_workbook(BytesIO(workbook()))
+    sheet = source['Events']
+    template = list(next(sheet.iter_rows(min_row=2, values_only=True)))
+    sheet.delete_rows(2)
+    expected = [
+        ('Paid', 25000, None, 'PAID', 25000),
+        ('Free', 0, None, 'FREE', 0),
+        ('Conditional', 0, 'Before midnight', 'CONDITIONAL_FREE', None),
+        ('Unconfirmed', None, None, 'UNKNOWN', None),
+    ]
+    for title, amount, note, _, _ in expected:
+        row = template.copy()
+        row[1], row[8], row[9] = title, amount, note
+        row[19], row[20] = 'Yes', 987654
+        sheet.append(row)
+    buf = BytesIO()
+    source.save(buf)
+    source.close()
+    data = buf.getvalue()
+    preview = submit(client, token, data).json()
+    assert preview['can_commit'] and preview['ready'] == len(expected)
+    assert [(r['title'], r['price_type'], r['amount_ugx']) for r in preview['rows']] == [
+        (title, kind, ugx) for title, _, _, kind, ugx in expected]
+    result = submit(client, token, data, 'commit', token=preview['token'], confirm='yes')
+    assert result.status_code == 201, result.content
+    ids = result.json()['ids']
+    assert len(set(ids)) == len(expected)
+    for pk in ids:
+        entry = AuditEvent.objects.get(action='event_workbook_imported', target_id=pk)
+        assert entry.details['legacy']['Feature Fee (UGX)'] == '987654'
+    day = '2026-12-11'
+    for bounds, count in [
+        ({'from': day, 'to': day}, 4),
+        ({'from': '2026-12-12', 'to': '2026-12-12'}, 0),
+        ({'from': day}, 4), ({'to': day}, 4),
+        ({'from': '2026-12-12'}, 0), ({'to': '2026-12-10'}, 0),
+    ]:
+        response = client.get(URL + 'export/', bounds)
+        assert response.status_code == 200
+        book = load_workbook(BytesIO(response.content), data_only=False)
+        try:
+            events = list(book['Event report'].values)[1:]
+            prices = list(book['Ticket prices'].values)[1:]
+            assert len(events) == len(prices) == count
+            assert '987654' not in str((events, prices))
+            if count:
+                assert {r[0]: r[2] for r in events} == dict(zip(ids, [e[0] for e in expected], strict=True))
+                assert all(r[7:10] == (day, '2026-12-12T00:30:00+03:00',
+                                       '2026-12-12T02:00:00+03:00') for r in events)
+                assert {r[0]: r[1:5] for r in prices} == {
+                    pk: ('General', kind, ugx, note)
+                    for pk, (_, _, note, kind, ugx) in zip(ids, expected, strict=True)}
+        finally:
+            book.close()

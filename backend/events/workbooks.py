@@ -197,8 +197,13 @@ class WorkbookExport(APIView):
     permission_classes=[WorkbookAccess]
     def get(self,request):
         qs=scope(request.user).order_by('editorial_date','starts_at','pk')
-        for field,lookup in [('from','editorial_date__gte'),('to','editorial_date__lte')]:
-            if field in request.query_params: qs=qs.filter(**{lookup:serializers.DateField().run_validation(request.query_params[field])})
+        dates = {field: serializers.DateField().run_validation(request.query_params[field])
+                 for field in ('from', 'to') if field in request.query_params}
+        if len(dates) == 2 and dates['from'] > dates['to']:
+            raise serializers.ValidationError({'to': 'The end date must be on or after the start date.'})
+        for field, lookup in [('from', 'editorial_date__gte'), ('to', 'editorial_date__lte')]:
+            if field in dates:
+                qs = qs.filter(**{lookup: dates[field]})
         records=list(qs.prefetch_related('prices')[:5001])
         if len(records)>5000: fail('Export limit is 5000 occurrences; select a narrower date range.')
         book=Workbook(); sheet=book.active; sheet.title='Event report'
