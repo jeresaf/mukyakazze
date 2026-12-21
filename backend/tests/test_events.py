@@ -601,3 +601,32 @@ def test_submission_and_verification_reuse_locked_inputs(full, with_media):
         assert all('"catalog_mediaasset"."content"' not in sql for sql in reads)
     expected = (1, 4 if with_media else 2)
     assert counts == [expected, expected]
+
+
+def test_page_labels_match_detail_without_loading_catalog_or_price_models(full, django_assert_max_num_queries):
+    from django.db.models.signals import post_init
+    from catalog.models import MediaAsset
+
+    client, token, _ = staff('Administrator', 'labelreader')
+    poster = make_event_image(client, token, 'poster')
+    row = draft(client, token, {**full, 'poster_id': poster, 'price_type': 'PAID',
+                                  'amount_ugx': 35000, 'price_note': 'At entrance'})
+    expected = successful(client.get(URL + row['id'] + '/'))
+    assert expected['poster_name'] == 'Synthetic poster'
+    loaded = []
+
+    def record(sender, **kwargs):
+        if sender in (Category, Promoter, Venue, Area, MediaAsset, Price):
+            loaded.append(sender.__name__)
+
+    post_init.connect(record)
+    try:
+        for query in ({}, {'from': full['editorial_date'], 'to': full['editorial_date']}):
+            with django_assert_max_num_queries(12) as queries:
+                assert successful(client.get(URL, query))['results'] == [expected]
+            counts = [q['sql'] for q in queries if 'COUNT(*)' in q['sql'] and 'events_occurrence' in q['sql']]
+            assert len(counts) == 1
+            assert 'JOIN' not in counts[0]
+    finally:
+        post_init.disconnect(record)
+    assert loaded == []

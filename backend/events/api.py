@@ -1,10 +1,12 @@
 from datetime import timedelta, time
 from zoneinfo import ZoneInfo
+from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.generics import get_object_or_404
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from accounts.serializers import StrictSerializer
@@ -101,21 +103,37 @@ def validate_attachments(row, poster_id):
     if len(list(MediaAsset.objects.select_for_update().filter(pk__in=ids, is_active=True, kind__in=['poster','photo']).values_list('pk', flat=True))) != len(ids):
         raise serializers.ValidationError({'attachments':'Additional images must be active event posters or photos.'})
 
-def output(row, user, *, price=None, shared=None, historical=None):
+def output(row, user, *, price=None, shared=None, historical=None, labels=None):
     event = row.event
     if price is None:
         price = row.prices.get(tier='General')
     if shared is None:
         shared = event.occurrences.count() > 1
-    return {'id':str(row.pk),'event_id':str(event.pk),'title':event.title,'category_id':event.category_id,'category_name':event.category.label if event.category else '',
-            'promoter_id':event.promoter_id,'promoter_name':event.promoter.name if event.promoter else '', 'description':event.description,
-            'venue_id':row.venue_id,'venue_name':row.venue.name if row.venue else '', 'area_name':row.venue.area.name if row.venue else '',
-            'poster_id':row.poster_id,'poster_name':row.poster.name if row.poster else '',
+    if labels is None:
+        labels = {
+            'category_name': event.category.label if event.category else '',
+            'promoter_name': event.promoter.name if event.promoter else '',
+            'venue_name': row.venue.name if row.venue else '',
+            'area_name': row.venue.area.name if row.venue else '',
+            'poster_name': row.poster.name if row.poster else '',
+        }
+    return {'id':str(row.pk),'event_id':str(event.pk),'title':event.title,'category_id':event.category_id,
+            'promoter_id':event.promoter_id,'description':event.description,
+            'venue_id':row.venue_id,'poster_id':row.poster_id, **labels,
             'editorial_date':row.editorial_date,'starts_at':row.starts_at.astimezone(KAMPALA).isoformat() if row.starts_at else None,'ends_at':row.ends_at.astimezone(KAMPALA).isoformat() if row.ends_at else None,
             'source':row.source,'notes':row.notes,'price_type':price.kind,'amount_ugx':price.amount_ugx,'price_note':price.note,'ticket_url':price.ticket_url,
             'can_repeat':user.pk == event.created_by_id and user.has_perm('events.add_occurrence') and can_edit(user,row),
             'shared_event':shared, 'status':row.status,'is_cancelled':row.is_cancelled,'version':row.version,'can_edit':can_edit(user,row),
             'can_review':can_review(user,row,historical=historical), 'created_at':row.created_at,'updated_at':row.updated_at}
+
+PAGE_LABELS = {
+    'category_name': F('event__category__label'),
+    'promoter_name': F('event__promoter__name'),
+    'venue_name': F('venue__name'),
+    'area_name': F('venue__area__name'),
+    'poster_name': F('poster__name'),
+}
+
 
 def page_output(rows, user):
     """Batch only the selected page; preserve series-wide contribution checks.
@@ -128,7 +146,8 @@ def page_output(rows, user):
         return []
     event_ids = {row.event_id for row in rows}
     prices = {price.occurrence_id: price for price in Price.objects.filter(
-        occurrence_id__in=[row.pk for row in rows], tier='General')}
+        occurrence_id__in=[row.pk for row in rows], tier='General',
+    ).values_list('occurrence_id', 'kind', 'amount_ugx', 'note', 'ticket_url', named=True)}
     # Count siblings and check historical participation in one round trip.
     # Keep the audit predicate inside the aggregate so it never filters the
     # sibling count or multiplies occurrences with several audit entries.
@@ -144,7 +163,8 @@ def page_output(rows, user):
         if group.get('contributions'):
             contributed.add(group['event_id'])
     return [output(row, user, price=prices[row.pk], shared=counts[row.event_id] > 1,
-                   historical=row.event_id in contributed) for row in rows]
+                   historical=row.event_id in contributed,
+                   labels={key: getattr(row, key) or '' for key in PAGE_LABELS}) for row in rows]
 
 
 def validate_refs(values):
@@ -234,7 +254,27 @@ def filter_search(qs, term):
         Q(event__title__icontains=term) | Q(venue__name__icontains=term))
 
 
+class EventPagePaginator(Paginator):
+    def page(self, number):
+        # Count the scoped queryset before label joins. Django returns a lazy
+        # slice, so the projection still runs in the page's single SQL query.
+        page = super().page(number)
+        page.object_list = page.object_list.select_related(None).defer(None).select_related('event').only(
+            'event__title', 'event__description', 'event__created_by_id',
+            'event__category_id', 'event__promoter_id', 'venue_id', 'poster_id',
+            'editorial_date', 'starts_at', 'ends_at', 'source', 'notes',
+            'assigned_collector_id', 'assigned_reviewer_id', 'submitted_by_id',
+            'status', 'is_cancelled', 'version', 'created_at', 'updated_at',
+        ).annotate(**PAGE_LABELS)
+        return page
+
+
+class EventPagination(PageNumberPagination):
+    django_paginator_class = EventPagePaginator
+
+
 class Events(generics.GenericAPIView):
+    pagination_class = EventPagination
     permission_classes = [EventAccess]
     def get(self, request):
         qs = scope(request.user)
@@ -270,18 +310,6 @@ class Events(generics.GenericAPIView):
             if value not in ('true','false'):
                 raise serializers.ValidationError({'cancelled':'Use true or false.'})
             qs=qs.filter(is_cancelled=value=='true')
-        # Listing needs display labels only. Keep scope and ordering intact,
-        # without materializing city, contact, media or audit metadata.
-        qs = qs.select_related(None).defer(None).select_related(
-            'event__category', 'event__promoter', 'venue__area', 'poster',
-        ).only(
-            'event__title', 'event__description', 'event__created_by_id',
-            'event__category__label', 'event__promoter__name',
-            'venue__name', 'venue__area__name', 'poster__name',
-            'editorial_date', 'starts_at', 'ends_at', 'source', 'notes',
-            'assigned_collector_id', 'assigned_reviewer_id', 'submitted_by_id',
-            'status', 'is_cancelled', 'version', 'created_at', 'updated_at',
-        )
         page = self.paginate_queryset(qs)
         return self.get_paginated_response(page_output(page, request.user))
 
