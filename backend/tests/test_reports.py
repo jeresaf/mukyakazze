@@ -336,3 +336,36 @@ def test_staff_export_separates_same_name_assignments_and_excludes_inactive_rows
                 assert all(cell.data_type == 'n' for cell in row[2:])
         finally:
             book.close()
+
+
+def test_issue_report_reuses_readiness_rows_and_omits_review_history(occurrences):
+    from accounts.models import AuditEvent
+    from editorial.models import Issue, IssueEvent
+    from editorial.readiness import review_state
+
+    editor, token, author = staff('Editor')
+    edition = issue(editor, token)
+    assert roster(editor, token, edition, [
+        entry(occurrences[0], rank=1, why_go='Live set'), entry(occurrences[1], paid_feature=True),
+    ]).status_code == 200
+    first = Issue.objects.get()
+    week = first.week_start + timedelta(days=7)
+    second = Issue.objects.create(number=2, week_start=week, grid_day=week, created_by=author)
+    AuditEvent.objects.create(actor=author, action='issue_review_approved', target_id=first.pk,
+                              details={'fingerprint': 'outdated'})
+    client, _, reader = staff('Administrator')
+    expected = [review_state(row, reader) for row in (first, second)]
+    with CaptureQueriesContext(connection) as queries:
+        rows = client.get(URL + '?from=2026-12-10&to=2026-12-23').json()['issues']
+    assert [(r['selected'], r['picks'], r['paid_disclosures']) for r in rows] == [(2, 1, 1), (0, 0, 0)]
+    assert rows[0]['state'] == 'STALE'
+    for row, full in zip(rows, expected, strict=True):
+        assert row['state'] == full['state'] and row['ready'] == full['ready']
+        assert row['checks_passed'] == sum(check['passed'] for check in full['checks'])
+        assert row['checks_total'] == len(full['checks'])
+        assert not {'history', 'actions', 'fingerprint'} & row.keys()
+    # Each issue has a full readiness roster, a separate grid-day query and one latest decision.
+    for model, per_issue in ((IssueEvent, 2), (AuditEvent, 1)):
+        reads = [q for q in queries if f'FROM "{model._meta.db_table}"' in q['sql']]
+        assert len(reads) == per_issue * len(rows), model.__name__
+        assert all('COUNT(' not in q['sql'] for q in reads)

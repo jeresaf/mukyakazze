@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from io import BytesIO
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -12,7 +12,7 @@ from rest_framework.views import APIView
 from accounts.models import User
 from catalog.directory import directory_lock, report_issue_lock
 from editorial.models import Issue
-from editorial.readiness import review_state
+from editorial.readiness import issue_report_row
 from .api import scope, KAMPALA
 from .models import STATES, Verification
 from .xlsx import safe_row
@@ -95,12 +95,7 @@ def report_snapshot(user, start, end):
             issues = list(cohort.select_for_update().order_by('week_start','pk'))
         else:
             issues = []
-        issue_rows = []
-        for i in issues:
-            state=review_state(i,user)
-            counts = i.entries.aggregate(selected=Count('pk'), picks=Count('pk', filter=Q(rank__isnull=False)),
-                                         paid_disclosures=Count('pk', filter=Q(paid_feature=True)))
-            issue_rows.append({'number':i.number,'week_start':i.week_start.isoformat(),'state':state['state'],'ready':state['ready'], 'checks_passed':sum(c['passed'] for c in state['checks']),'checks_total':len(state['checks']), **counts})
+        issue_rows = [issue_report_row(i) for i in issues]
     return total, active, decisions, users, issue_rows
 
 

@@ -32,6 +32,11 @@ def fingerprint_ref(row):
 
 
 def readiness(issue):
+    checks, fingerprint, _ = _readiness_snapshot(issue)
+    return checks, fingerprint
+
+
+def _readiness_snapshot(issue):
     checks = []
     def check(code, label, passed, detail, warning=False):
         checks.append(dict(code=code, label=label, passed=bool(passed), detail=detail, severity='warning' if warning else 'blocker'))
@@ -103,11 +108,10 @@ def readiness(issue):
     fingerprint = digest({'issue':str(issue.pk),'version':issue.version,'entries':records,'cover':cover,'grid':grid,'feature':feature,'teasers':upcoming,
                           'sponsor':fingerprint_ref(issue.sponsor),'category_refs':[fingerprint_ref(x) for x in categories.values()],
                           'media_refs':[fingerprint_ref(x) for x in media.values()]})
-    return checks, fingerprint
+    return checks, fingerprint, entries
 
 
-def review_state(issue, user):
-    checks, fingerprint = readiness(issue)
+def _decision(issue, checks, fingerprint):
     latest = AuditEvent.objects.filter(target_id=issue.pk,action__in=ACTIONS).order_by('-created_at','-id').first()
     ready = all(x['passed'] for x in checks if x['severity']=='blocker')
     state = 'DRAFT'
@@ -115,6 +119,25 @@ def review_state(issue, user):
         state = {'issue_review_submitted':'SUBMITTED','issue_review_approved':'APPROVED','issue_review_returned':'RETURNED'}[latest.action]
         if state in ('SUBMITTED','APPROVED') and (latest.details.get('fingerprint') != fingerprint or not ready):
             state = 'STALE'
+    return latest, state, ready
+
+
+def issue_report_row(issue):
+    """Use the locked readiness roster without fetching interactive review history."""
+    checks, fingerprint, entries = _readiness_snapshot(issue)
+    _, state, ready = _decision(issue, checks, fingerprint)
+    return {
+        'number': issue.number, 'week_start': issue.week_start.isoformat(),
+        'state': state, 'ready': ready, 'checks_total': len(checks),
+        'checks_passed': sum(check['passed'] for check in checks),
+        'selected': len(entries), 'picks': sum(row.rank is not None for row in entries),
+        'paid_disclosures': sum(bool(row.paid_feature) for row in entries),
+    }
+
+
+def review_state(issue, user):
+    checks, fingerprint = readiness(issue)
+    latest, state, ready = _decision(issue, checks, fingerprint)
     contributor = issue.created_by_id == user.pk or AuditEvent.objects.filter(target_id=issue.pk,actor=user,action__in=CONTRIBUTIONS).exists()
     can_approve = user.has_perm('accounts.manage_accounts') and not contributor and latest is not None and latest.actor_id != user.pk
     actions = []
