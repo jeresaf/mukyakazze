@@ -8,7 +8,6 @@ from django.core import signing
 from django.db import transaction
 from django.http import HttpResponse
 from openpyxl import Workbook, load_workbook
-from openpyxl.cell import Cell
 from rest_framework import permissions, serializers
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
@@ -20,6 +19,7 @@ from catalog.models import Category, Venue, Promoter
 from .api import CreateInput, validate_values, scope, EVENT_FIELDS, OCC_FIELDS, PRICE_FIELDS, KAMPALA
 from .models import Event, Occurrence, Price
 from .workbook_archive import validate_archive
+from .xlsx import safe_row
 
 HEADERS = ('Event ID','Event Name *','Category *','Date *','Start Time *','End Time','Venue *','Area *','Price (UGX)','Price Note','Ticket Link','Promoter','Contact Phone','Contact Email','Status *','Verified By','Bugy Pick Rank','Why Go','Bugy Playing?','Paid Feature?','Feature Fee (UGX)','Grid Span','Notes','Day','In This Issue?','Grid Slot')
 MAX_FILE = 5*1024*1024
@@ -182,16 +182,6 @@ class WorkbookImport(APIView):
             ids.append(str(row.pk))
         return Response({'created':len(ids),'ids':ids},status=201)
 
-def safe_row(sheet, values):
-    # Set explicit string types before append. Looking up max_row after each
-    # append scans every stored cell and makes large exports quadratic.
-    cells = []
-    for value in values:
-        cell = Cell(sheet, value=value)
-        if isinstance(value, str):
-            cell.data_type = 's'
-        cells.append(cell)
-    sheet.append(cells)
 
 class WorkbookExport(APIView):
     permission_classes=[WorkbookAccess]

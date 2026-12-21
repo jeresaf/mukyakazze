@@ -6,7 +6,6 @@ from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
-from openpyxl.cell.cell import Cell, ILLEGAL_CHARACTERS_RE
 from rest_framework import permissions, serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -16,6 +15,7 @@ from editorial.models import Issue
 from editorial.readiness import review_state
 from .api import scope, KAMPALA
 from .models import STATES, Verification
+from .xlsx import safe_row
 
 REPORT_DIMENSIONS = ('status', 'is_cancelled', 'editorial_date', 'event__category_id', 'event__category__label',
                      'venue_id', 'venue__name', 'venue__area_id', 'venue__area__name', 'venue__area__city__name')
@@ -142,28 +142,16 @@ def build_report(user, params):
 
 def report_workbook(report):
     wb=Workbook(); summary=wb.active; summary.title='Summary'
-    def write(sheet, values):
-        # Type untrusted labels before append. Looking up sheet.max_row and
-        # indexing the last row on every append scans all previous cells.
-        cells = []
-        for value in values:
-            if isinstance(value, str):
-                cell = Cell(sheet, value=ILLEGAL_CHARACTERS_RE.sub('', value))
-                cell.data_type = 's'
-                cells.append(cell)
-            else:
-                cells.append(value)
-        sheet.append(cells)
-    for row in [('Metric','Value'),('From editorial date',report['from']),('To editorial date',report['to']),('Active occurrences',report['active']),('Cancelled occurrences',report['cancelled']),('Verified cycles',report['verification']['completed_cycles']),('Mean hours, submit to verify',report['verification']['mean_hours']),('Definition','Active occurrences by editorial date; historical review actions in that cohort; issue reports by week start. Paid disclosures are not revenue.')]: write(summary,row)
+    for row in [('Metric','Value'),('From editorial date',report['from']),('To editorial date',report['to']),('Active occurrences',report['active']),('Cancelled occurrences',report['cancelled']),('Verified cycles',report['verification']['completed_cycles']),('Mean hours, submit to verify',report['verification']['mean_hours']),('Definition','Active occurrences by editorial date; historical review actions in that cohort; issue reports by week start. Paid disclosures are not revenue.')]: safe_row(summary,row)
     for key,title in [('by_status','Statuses'),('categories','Categories'),('venues','Venues'),('areas','Areas'),('by_date','Dates')]:
-        sheet=wb.create_sheet(title); write(sheet,['Label','Count'])
-        for row in report[key]: write(sheet,[row['label'],row['count']])
-    sheet=wb.create_sheet('Review actions'); write(sheet,['Action','Count'])
-    for row in report['verification']['actions']: write(sheet,[row['label'],row['count']])
+        sheet=wb.create_sheet(title); safe_row(sheet,['Label','Count'])
+        for row in report[key]: safe_row(sheet,[row['label'],row['count']])
+    sheet=wb.create_sheet('Review actions'); safe_row(sheet,['Action','Count'])
+    for row in report['verification']['actions']: safe_row(sheet,[row['label'],row['count']])
     for key,title,cols in [('staff','Staff',['id','label','creator_occurrences','current_submissions','collection_assignments','review_assignments','verify_actions']),('issues','Issues',['number','week_start','state','ready','checks_passed','checks_total','selected','picks','paid_disclosures'])]:
         if report[key] is not None:
-            sheet=wb.create_sheet(title); write(sheet,cols)
-            for row in report[key]: write(sheet,[row[c] for c in cols])
+            sheet=wb.create_sheet(title); safe_row(sheet,cols)
+            for row in report[key]: safe_row(sheet,[row[c] for c in cols])
     for sheet in wb:
         sheet.freeze_panes='A2'; sheet.auto_filter.ref=sheet.dimensions
         for col in sheet.columns:

@@ -148,3 +148,22 @@ def test_overnight_import_reconciles_ticket_prices_and_private_fees(catalog):
                     for pk, (_, _, note, kind, ugx) in zip(ids, expected, strict=True)}
         finally:
             book.close()
+
+
+def test_export_xml_safe_literal_text_on_both_sheets(full):
+    client, token, _ = staff('Administrator', 'admin')
+    description = 'Music\tlive\nKampala\x01 🎶'
+    draft(client, token, {**full, 'description': description})
+    occurrence = Occurrence.objects.get()
+    occurrence.prices.update(note='\ufffe=1+1\uffff')
+    response = client.get(URL + 'export/')
+    assert response.status_code == 200
+    book = load_workbook(BytesIO(response.content), data_only=False)
+    try:
+        assert book['Event report']['M2'].value == 'Music\tlive\nKampala 🎶'
+        note = book['Ticket prices']['E2']
+        assert (note.data_type, note.value) == ('s', '=1+1')
+    finally:
+        book.close()
+    assert occurrence.event.description == description
+    assert occurrence.prices.get().note == '\ufffe=1+1\uffff'

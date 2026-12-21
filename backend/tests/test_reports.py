@@ -182,7 +182,7 @@ def test_export_reconciles_editorial_dates_and_disclosures(occurrences, role):
 def test_large_venue_export_preserves_all_groups_and_literal_labels():
     from events.reports import report_workbook
 
-    labels = ['=1+1', '#REF!', 'Kampala\x01 Central'] + [f'Location {i}' for i in range(4997)]
+    labels = ['=1+1', '#REF!', 'Kampala\x01 Central', '\ufffe=2+2\uffff'] + [f'Location {i}' for i in range(4996)]
     report = {
         'from': '2026-12-10', 'to': '2026-12-16', 'active': 5000, 'cancelled': 0,
         'verification': {'completed_cycles': 0, 'mean_hours': None, 'actions': []},
@@ -196,7 +196,7 @@ def test_large_venue_export_preserves_all_groups_and_literal_labels():
     assert sheet.auto_filter.ref == 'A1:B5001'
     assert 'Staff' not in book.sheetnames and 'Issues' not in book.sheetnames
     for (name, count), label in zip(sheet.iter_rows(min_row=2), labels, strict=True):
-        assert name.data_type == 's' and name.value == label.replace('\x01', '')
+        assert name.data_type == 's' and name.value == label.replace('\x01', '').replace('\ufffe', '').replace('\uffff', '')
         assert count.data_type == 'n' and count.value == 1
     book.close()
 
