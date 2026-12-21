@@ -630,3 +630,41 @@ def test_page_labels_match_detail_without_loading_catalog_or_price_models(full, 
     finally:
         post_init.disconnect(record)
     assert loaded == []
+
+
+def test_statistics_covering_index_and_scoped_counts(full):
+    from django.db import connection
+    from events.models import STATES
+
+    owner, token, _ = staff('Collector', 'stats-owner')
+    other, other_token, _ = staff('Collector', 'stats-other')
+    editor, _, _ = staff('Editor', 'stats-editor')
+    row = draft(owner, token, full)
+    successful(action(owner, token, row, 'submit'))
+    draft(other, other_token, {'title': 'Private outside this scope'})
+    grouped = []
+
+    def observe(execute, sql, params, many, context):
+        if 'FROM "events_occurrence"' in sql:
+            grouped.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observe):
+        report = successful(editor.get(URL + 'statistics/'))
+    counts = {state: int(state in ('DRAFT', 'SUBMITTED')) for state, _ in STATES}
+    assert report == {'active': 2, 'cancelled': 0, 'by_status': counts}
+    counts['DRAFT'] = 0
+    assert successful(owner.get(URL + 'statistics/')) == {
+        'active': 1, 'cancelled': 0, 'by_status': counts,
+    }
+    assert len(grouped) == 1 and 'COUNT(*)' in grouped[0]
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT indisvalid, indisready, pg_get_indexdef(indexrelid)
+            FROM pg_index
+            WHERE indrelid = 'events_occurrence'::regclass
+              AND indexrelid = to_regclass('events_status_cancel_idx')
+        """)
+        result = cursor.fetchone()
+    assert result and result[:2] == (True, True)
+    assert 'USING btree (status, is_cancelled)' in result[2]

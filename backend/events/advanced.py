@@ -136,7 +136,9 @@ class EventStatistics(APIView):
     def get(self, request):
         # Scope first: never reveal another collector's private drafts through counts.
         qs = scope(request.user)
-        grouped = qs.order_by().values('is_cancelled', 'status').annotate(n=Count('pk'))
+        # Count scoped rows without reading UUIDs so PostgreSQL can use
+        # the status/cancellation index on all-visible pages.
+        grouped = qs.order_by().values('status', 'is_cancelled').annotate(n=Count('*'))
         counts = {}; cancelled = 0
         for row in grouped:
             if row['is_cancelled']:

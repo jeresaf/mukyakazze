@@ -44,6 +44,7 @@ class Occurrence(models.Model):
         ordering = ['-created_at','id']
         indexes = [
             models.Index(fields=['-created_at', 'id'], name='events_occ_created_id_idx'),
+            models.Index(fields=['status', 'is_cancelled'], name='events_status_cancel_idx'),
             models.Index(fields=['editorial_date'], name='events_occ_editorial_idx'),
             models.Index(fields=['editorial_date', '-created_at', 'id'], name='events_day_page_idx'),
         ]
