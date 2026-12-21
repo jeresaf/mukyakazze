@@ -45,6 +45,7 @@ class Occurrence(models.Model):
         indexes = [
             models.Index(fields=['-created_at', 'id'], name='events_occ_created_id_idx'),
             models.Index(fields=['editorial_date'], name='events_occ_editorial_idx'),
+            models.Index(fields=['editorial_date', '-created_at', 'id'], name='events_day_page_idx'),
         ]
         permissions = [('review_occurrence','Review entertainment submissions'), ('manage_all_occurrences','Manage all event records')]
         constraints = [

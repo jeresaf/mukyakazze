@@ -511,3 +511,53 @@ def test_draft_rejects_inactive_venue_ancestors(full, catalog):
         parent.is_active = True
         parent.save(update_fields=['is_active'])
     assert draft(client, token, full)['area_name'] == venue.area.name
+
+
+def test_editorial_day_pages_preserve_scope_and_tie_order():
+    from datetime import date
+    from django.db import connection
+    from events.models import Event
+
+    client, _, owner = staff('Collector', 'dayowner')
+    _, _, other = staff('Collector', 'dayother')
+    event = Event.objects.create(title='Visible', created_by=owner)
+    hidden = Event.objects.create(title='Other draft', created_by=other)
+    day = date(2026, 12, 11)
+    rows = Occurrence.objects.bulk_create([Occurrence(event=event, editorial_date=day) for _ in range(27)])
+    Occurrence.objects.filter(event=event).update(created_at=rows[0].created_at)
+    following = Occurrence.objects.create(event=event, editorial_date=date(2026, 12, 12))
+    Occurrence.objects.create(event=hidden, editorial_date=day)
+    Occurrence.objects.create(event=event)
+    Price.objects.bulk_create([Price(occurrence=row) for row in [*rows, following]])
+    endpoint = URL + '?from=2026-12-11&to=2026-12-11'
+    queries = []
+
+    def observe(execute, sql, params, many, context):
+        queries.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observe):
+        first = successful(client.get(endpoint))
+        second = successful(client.get(endpoint + '&page=2'))
+    assert first['count'] == second['count'] == 27
+    assert [r['id'] for r in first['results'] + second['results']] == sorted(str(row.pk) for row in rows)
+    assert successful(client.get(URL + '?from=2026-12-11&to=2026-12-12'))['count'] == 28
+    assert successful(client.get(URL + '?from=2026-12-12'))['count'] == 1
+    assert successful(client.get(URL + '?to=2026-12-11'))['count'] == 27
+    assert successful(client.get(URL + '?from=2026-12-12&to=2026-12-11'))['count'] == 0
+    assert client.get(URL + '?from=invalid&to=invalid').status_code == 400
+    assert any('"editorial_date" = %s' in sql and 'ORDER BY' in sql for sql in queries)
+
+
+def test_editorial_day_page_index_is_ready():
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT indisvalid, indisready, pg_get_indexdef(indexrelid)
+            FROM pg_index
+            WHERE indrelid = 'events_occurrence'::regclass
+              AND indexrelid = to_regclass('events_day_page_idx')
+        """)
+        result = cursor.fetchone()
+    assert result and result[:2] == (True, True)
+    assert 'USING btree (editorial_date, created_at DESC, id)' in result[2]

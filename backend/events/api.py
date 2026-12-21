@@ -245,9 +245,16 @@ class Events(generics.GenericAPIView):
         term = request.query_params.get('search','').strip()[:200]
         if term:
             qs = filter_search(qs, term)
-        for key,lookup in [('from','editorial_date__gte'),('to','editorial_date__lte')]:
-            if key in request.query_params:
-                qs=qs.filter(**{lookup:serializers.DateField().run_validation(request.query_params[key])})
+        dates = {key: serializers.DateField().run_validation(request.query_params[key])
+                 for key in ('from', 'to') if key in request.query_params}
+        # Equality lets PostgreSQL use the day index in pagination order.
+        if len(dates) == 2 and dates['from'] == dates['to']:
+            qs = qs.filter(editorial_date=dates['from'])
+        else:
+            if 'from' in dates:
+                qs = qs.filter(editorial_date__gte=dates['from'])
+            if 'to' in dates:
+                qs = qs.filter(editorial_date__lte=dates['to'])
         for key, lookup in [('category','event__category_id'),('venue','venue_id'),('area','venue__area_id'),('promoter','event__promoter_id'),('event','event_id')]:
             if key in request.query_params:
                 qs=qs.filter(**{lookup:serializers.UUIDField().run_validation(request.query_params[key])})
