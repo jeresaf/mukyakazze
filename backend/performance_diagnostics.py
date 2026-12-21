@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
+from math import ceil
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic_ns, perf_counter, thread_time
@@ -194,22 +195,46 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
         observations[label]['proxy-admission-ms'].append(float(response.getheader('X-Fixture-Proxy-Admission-Ms')))
 
 
+def _read_sample(groups, index):
+    """Locate a pooled wall-time rank in its original client observations."""
+    fields = ('wall-ms', 'outside-wsgi-ms', 'worker-queue-ms', 'thread-before-wsgi-ms',
+              'wsgi-ms', 'sql-ms', 'orm-fetch-sql-ms', 'directory-lock-acquire-ms',
+              'directory-lock-hold-ms', 'issue-lock-acquire-ms', 'issue-lock-hold-ms',
+              'queued-at-enqueue', 'active-at-enqueue', 'threads')
+    for group in groups:
+        count = len(group.get('wall-ms', ()))
+        if index < count:
+            # Sparse optional headers cannot be matched safely by position.
+            return {key: round(group[key][index], 2) for key in fields
+                    if len(group.get(key, ())) == count}
+        index -= count
+    raise IndexError('No observation at requested index')
+
+
 def request_evidence(clients):
     from performance_qualification import summarize
 
     values = defaultdict(lambda: defaultdict(list))
+    reads = {'date_filter': [], 'report': []}
     for client in clients:
         for label, metrics in client.diagnostics.items():
+            if label in reads:
+                reads[label].append(metrics)
             for name, data in metrics.items():
                 values[label][name].extend(data)
     evidence = {}
     for label, metrics in values.items():
-        tail = sorted(range(len(metrics['wall-ms'])), key=metrics['wall-ms'].__getitem__, reverse=True)[:5]
+        ranked = sorted(range(len(metrics['wall-ms'])), key=metrics['wall-ms'].__getitem__, reverse=True)
+        tail = ranked[:5]
         evidence[label] = {name: summarize([(200, sample) for sample in samples])['p95_ms']
                            for name, samples in metrics.items()}
         evidence[label].update(new_connections=sum(metrics['opened']), requests_observed=len(metrics['wall-ms']),
                                slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()
                                                   if len(samples) == len(metrics['wall-ms'])} for i in tail])
+        if label in reads and ranked:
+            # Same nearest rank as summarize(), in descending order.
+            index = ranked[len(ranked) - ceil(.95 * len(ranked))]
+            evidence[label]['p95_request'] = _read_sample(reads[label], index)
     return evidence
 
 

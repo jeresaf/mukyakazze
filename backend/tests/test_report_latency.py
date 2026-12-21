@@ -66,3 +66,38 @@ def test_partial_occupancy_or_queue_headers_cannot_shift_samples():
     slow = report_latency_breakdown(clients, 500)['at_or_above_budget']
     assert slow['requests'] == 4
     assert slow['worker_load'] == {'at_capacity': {'requests': 2, 'queue_observed': 0}}
+
+
+def test_p95_read_correlates_one_request_outside_the_five_slowest():
+    from performance_diagnostics import request_evidence
+
+    clients = [
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': list(range(1, 91)), 'opened': [0] * 90,
+            'worker-queue-ms': [999] * 89,
+        }}),
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': [700, 800, 900, 600, 550, 516.34, 490, 450, 400, 350],
+            'opened': [0] * 10, 'worker-queue-ms': list(range(10)),
+            'directory-lock-acquire-ms': list(range(20, 30)),
+            'directory-lock-hold-ms': [999],
+        }}),
+    ]
+    report = request_evidence(iter(clients))['report']
+    assert report['wall-ms'] == 516.34
+    assert len(report['slowest_requests']) == 5
+    assert report['p95_request'] == {
+        'wall-ms': 516.34, 'worker-queue-ms': 5, 'directory-lock-acquire-ms': 25,
+    }
+
+
+def test_date_filter_p95_uses_nearest_rank_before_rounding():
+    from performance_diagnostics import request_evidence
+
+    data = {'wall-ms': [499.994, 499.991] + [10] * 19,
+            'opened': [0] * 21, 'wsgi-ms': [30, 20] + [1] * 19}
+    result = request_evidence([SimpleNamespace(diagnostics={
+        'date_filter': data, 'writes': data,
+    })])
+    assert result['date_filter']['p95_request'] == {'wall-ms': 499.99, 'wsgi-ms': 20}
+    assert 'p95_request' not in result['writes']
