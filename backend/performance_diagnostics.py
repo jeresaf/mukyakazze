@@ -215,7 +215,7 @@ def request_evidence(clients):
     from performance_qualification import summarize
 
     values = defaultdict(lambda: defaultdict(list))
-    reads = {'date_filter': [], 'report': []}
+    reads = {'listing': [], 'date_filter': [], 'report': []}
     for client in clients:
         for label, metrics in client.diagnostics.items():
             if label in reads:
@@ -392,3 +392,23 @@ def report_latency_breakdown(clients, budget_ms):
                     load[band]['median_queue_ms'] = round(median(waits[band]), 3)
             result[group]['worker_load'] = load
     return result
+
+
+def publication_read_evidence(clients, measurements, report_budget_ms):
+    """Expose matched read samples in paired logs only for reconciled populations."""
+    clients = list(clients)
+    evidence = request_evidence(clients)
+    latency = report_latency_breakdown(clients, report_budget_ms)
+    matched = {}
+    for route in ('listing', 'date_filter', 'report'):
+        measured = measurements[route]
+        observed = evidence.get(route, {})
+        sample = observed.get('p95_request')
+        # A missing fixture header can change the observed population even
+        # when the rounded percentile happens to match the workload result.
+        matched[route] = sample if (
+            sample and observed['requests_observed'] == measured['requests']
+            and sample['wall-ms'] == measured['p95_ms']
+        ) else None
+    latency['matched_reads'] = matched
+    return {'request_p95': evidence, 'report_latency': latency}

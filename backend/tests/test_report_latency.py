@@ -101,3 +101,29 @@ def test_date_filter_p95_uses_nearest_rank_before_rounding():
     })])
     assert result['date_filter']['p95_request'] == {'wall-ms': 499.99, 'wsgi-ms': 20}
     assert 'p95_request' not in result['writes']
+
+
+def test_publication_diagnostics_match_only_complete_read_populations():
+    from performance_diagnostics import publication_read_evidence
+
+    client = SimpleNamespace(diagnostics={
+        label: {'wall-ms': [elapsed], 'worker-queue-ms': [420], 'opened': [0], 'private': [123]}
+        for label, elapsed in [('listing', 503.38), ('date_filter', 486.83), ('report', 558.64), ('writes', 500)]
+    })
+    measurements = {
+        label: {'requests': 1, 'p95_ms': values['wall-ms'][0]}
+        for label, values in client.diagnostics.items()
+    }
+    result = publication_read_evidence([client], measurements, 500)
+    reads = result['report_latency']['matched_reads']
+    assert set(reads) == {'listing', 'date_filter', 'report'}
+    for label, sample in reads.items():
+        assert sample == {'wall-ms': measurements[label]['p95_ms'], 'worker-queue-ms': 420}
+    assert result['report_latency']['at_or_above_budget']['requests'] == 1
+    assert result['request_p95']['report']['wall-ms'] == 558.64
+
+    measurements['listing']['requests'] = 2
+    measurements['report']['p95_ms'] = 558.65
+    del client.diagnostics['date_filter']
+    incomplete = publication_read_evidence([client], measurements, 500)
+    assert incomplete['report_latency']['matched_reads'] == dict.fromkeys(reads)
