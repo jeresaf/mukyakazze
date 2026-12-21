@@ -49,12 +49,16 @@ def protected(path, *, directory=False):
     return path
 
 
-def read(path):
+def read_record_bytes(path):
     protected(path)
     with path.open('rb') as stream:
         raw = stream.read(MAX_RECORD+1)
     require(len(raw) <= MAX_RECORD, 'Oversized catalogue record')
-    return json.loads(raw)
+    return raw
+
+
+def read(path):
+    return json.loads(read_record_bytes(path))
 
 
 def durable(path, data):
@@ -203,10 +207,11 @@ def signed_proof(path, key):
         require(key == Path('/etc/mukyakazze/trust/retention.pem') and key.stat().st_uid == key.parent.stat().st_uid == 0
                 and not key.parent.stat().st_mode & 0o022, 'Expected independently provisioned retention trust key')
     signature = protected(path.with_suffix(path.suffix+'.sig'))
-    protected(path)
-    transport.run(['openssl','dgst','-sha256','-verify',str(key),'-signature',str(signature),str(path)],
-                  stdout=subprocess.DEVNULL)
-    return read(path)
+    # Verify and parse one bounded snapshot, even if the proof path changes.
+    raw = read_record_bytes(path)
+    transport.run(['openssl','dgst','-sha256','-verify',str(key),'-signature',str(signature)],
+                  input=raw, stdout=subprocess.DEVNULL)
+    return json.loads(raw)
 
 
 def recovery_digest(record):
