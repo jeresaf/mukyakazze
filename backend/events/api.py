@@ -1,8 +1,9 @@
 from datetime import timedelta, time
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Q
+from django.db.models import Count, Exists, F, FilteredRelation, OuterRef, Q
 from django.utils import timezone
 from rest_framework import generics, permissions, serializers
 from rest_framework.generics import get_object_or_404
@@ -135,6 +136,13 @@ PAGE_LABELS = {
 }
 
 
+def page_price(row):
+    if row.general_kind is None:
+        raise Price.DoesNotExist('Occurrence has no General price')
+    return SimpleNamespace(kind=row.general_kind, amount_ugx=row.general_amount,
+                           note=row.general_note, ticket_url=row.general_url)
+
+
 def page_output(rows, user):
     """Batch only the selected page; preserve series-wide contribution checks.
 
@@ -145,9 +153,6 @@ def page_output(rows, user):
     if not rows:
         return []
     event_ids = {row.event_id for row in rows}
-    prices = {price.occurrence_id: price for price in Price.objects.filter(
-        occurrence_id__in=[row.pk for row in rows], tier='General',
-    ).values_list('occurrence_id', 'kind', 'amount_ugx', 'note', 'ticket_url', named=True)}
     # Count siblings and check historical participation in one round trip.
     # Keep the audit predicate inside the aggregate so it never filters the
     # sibling count or multiplies occurrences with several audit entries.
@@ -162,7 +167,7 @@ def page_output(rows, user):
         counts[group['event_id']] = group['n']
         if group.get('contributions'):
             contributed.add(group['event_id'])
-    return [output(row, user, price=prices[row.pk], shared=counts[row.event_id] > 1,
+    return [output(row, user, price=page_price(row), shared=counts[row.event_id] > 1,
                    historical=row.event_id in contributed,
                    labels={key: getattr(row, key) or '' for key in PAGE_LABELS}) for row in rows]
 
@@ -272,7 +277,15 @@ class EventPagePaginator(Paginator):
             'editorial_date', 'starts_at', 'ends_at', 'source', 'notes',
             'assigned_collector_id', 'assigned_reviewer_id', 'submitted_by_id',
             'status', 'is_cancelled', 'version', 'created_at', 'updated_at',
-        ).annotate(**PAGE_LABELS)
+        ).annotate(
+            # Unique (occurrence, tier) keeps the page one row per occurrence.
+            # Filter in the join so extra tiers cannot displace page entries.
+            general_price=FilteredRelation('prices', condition=Q(prices__tier='General')),
+        ).annotate(
+            **PAGE_LABELS, general_kind=F('general_price__kind'),
+            general_amount=F('general_price__amount_ugx'), general_note=F('general_price__note'),
+            general_url=F('general_price__ticket_url'),
+        )
         return page
 
 

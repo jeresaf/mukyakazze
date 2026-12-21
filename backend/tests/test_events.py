@@ -677,3 +677,33 @@ def test_statistics_covering_index_and_scoped_counts(full):
         result = cursor.fetchone()
     assert result and result[:2] == (True, True)
     assert 'USING btree (status, is_cancelled)' in result[2]
+
+
+def test_paginated_general_prices_use_page_query_without_tier_fanout(full):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    client, token, _ = staff('Editor', 'price-reader')
+    first = draft(client, token, full)
+    source = Occurrence.objects.get(pk=first['id'])
+    rows = [source] + Occurrence.objects.bulk_create([
+        Occurrence(event=source.event, editorial_date=source.editorial_date) for _ in range(26)
+    ])
+    Price.objects.bulk_create([
+        Price(occurrence=row, tier='General', kind='PAID', amount_ugx=1000 + index,
+              note=f'Gate {index}', ticket_url=f'https://example.test/{index}')
+        for index, row in enumerate(rows[1:], 1)
+    ] + [Price(occurrence=row, tier='Balcony', kind='FREE', amount_ugx=0) for row in rows])
+    expected = {str(price.occurrence_id): (price.kind, price.amount_ugx, price.note, price.ticket_url)
+                for price in Price.objects.filter(tier='General')}
+    for filters in ({}, {'from': full['editorial_date'], 'to': full['editorial_date']}):
+        seen = {}
+        for page, size in [(1, 25), (2, 2)]:
+            with CaptureQueriesContext(connection) as queries:
+                data = successful(client.get(URL, {**filters, 'page': page}))
+            assert data['count'] == 27 and len(data['results']) == size
+            for item in data['results']:
+                seen[item['id']] = tuple(item[k] for k in ('price_type', 'amount_ugx', 'price_note', 'ticket_url'))
+            prices = [q['sql'] for q in queries if '"events_price"' in q['sql']]
+            assert len(prices) == 1 and 'JOIN "events_price"' in prices[0] and 'LIMIT' in prices[0]
+        assert seen == expected
