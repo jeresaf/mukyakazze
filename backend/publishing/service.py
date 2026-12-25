@@ -80,9 +80,14 @@ def current_actor(request, permission):
     if (not has(actor, permission) or actor.session_version != request.user.session_version or not session
             or not step_up_valid(request)):
         raise PermissionDenied('Current publication permission and fresh multi-factor verification are required.')
+    # Authentication may have cached the session before the publication lock.
+    # Recheck the locked MFA state, including types (1 == True == 1.0).
     persisted = session.get_decoded()
     if (persisted.get('_auth_user_id') != str(actor.pk)
+            or persisted.get('security_level') != 'mfa'
+            or type(persisted.get('account_version')) is not int
             or persisted.get('account_version') != actor.session_version
+            or type(persisted.get('security_step_up')) is not int
             or persisted.get('security_step_up') != request.session.get('security_step_up')):
         raise PermissionDenied('Publication session changed.')
     return actor

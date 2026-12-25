@@ -195,7 +195,10 @@ def test_authenticated_approval_during_source_change(granted_actor, publication_
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize('change', ['revoked', 'replaced', 'expired_step_up'])
+@pytest.mark.parametrize('change', [
+    'revoked', 'replaced', 'expired_step_up', 'downgraded', 'missing_level',
+    'noninteger_step_up', 'noninteger_version',
+])
 def test_approval_rechecks_session_after_request_authentication(granted_actor, publication_client, change):
     actor, _, _ = granted_actor
     client, _, issue_id = publication_client
@@ -208,7 +211,15 @@ def test_approval_rechecks_session_after_request_authentication(granted_actor, p
         Session.objects.get(session_key=cached.session_key).delete()
     else:
         persisted = client.session
-        if change == 'replaced':
+        if change == 'downgraded':
+            persisted['security_level'] = 'password'
+        elif change == 'missing_level':
+            del persisted['security_level']
+        elif change == 'noninteger_step_up':
+            persisted['security_step_up'] = float(cached['security_step_up'])
+        elif change == 'noninteger_version':
+            persisted['account_version'] = float(cached['account_version'])
+        elif change == 'replaced':
             persisted['security_step_up'] -= 1
         else:
             stale = int(timezone.now().timestamp()) - STEP_UP_SECONDS - 1
@@ -219,7 +230,7 @@ def test_approval_rechecks_session_after_request_authentication(granted_actor, p
             command(request, subject, {'action': 'approve', 'request_id': uuid4(),
                                        'revision': uuid4(), 'reason': 'Expired authority',
                                        'snapshot_digest': 'a' * 64})
-        expected = 'session changed' if change == 'replaced' else 'fresh multi-factor'
+        expected = 'fresh multi-factor' if change in ('revoked', 'expired_step_up') else 'session changed'
         assert expected in str(denied.value)
     for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
         assert not model.objects.exists()
