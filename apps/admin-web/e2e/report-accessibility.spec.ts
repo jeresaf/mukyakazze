@@ -20,7 +20,10 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
     if (attempt === 3) return route.fulfill({status: 400, json: {message: 'Narrow the report dates.'}});
     return route.fulfill({json: {
       from: query.get('from'), to: query.get('to'), active: 2, cancelled: 1,
-      by_status: [{label: 'VERIFIED', count: 2}], categories: [], areas: [], by_date: [], venues: [],
+      by_status: [{label: 'VERIFIED', count: 1}, {label: 'UNDER_REVIEW', count: 1}],
+      categories: [{id: 'music', label: 'Live_music', count: 2}],
+      areas: [{id: 'central', label: 'Kampala / Area_1', count: 2}], by_date: [],
+      venues: [{id: 'a', label: 'Room_7 / Area_1', count: 1}, {id: 'b', label: 'Room 7 / Area_1', count: 1}],
       verification: {completed_cycles: 0, mean_hours: null, actions: []}, staff: role === 'Editor' ? null : [{id: 'synthetic', label: 'Sample staff', creator_occurrences: 2,
         current_submissions: 1, collection_assignments: 1, review_assignments: 0, verify_actions: 0}],
       issues: [{number: 1, week_start: query.get('from'), state: 'DRAFT', ready: false,
@@ -68,6 +71,11 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   await expect(run).toBeFocused();
   await expect(download).toBeEnabled();
   expect(requests).toBe(2);
+  // Keep distinct catalogue labels identical to the workbook, even when
+  // replacing an underscore with a space would collapse two venue names.
+  for (const label of ['Live_music', 'Kampala / Area_1', 'Room_7 / Area_1', 'Room 7 / Area_1', 'UNDER REVIEW']) {
+    await expect(page.getByText(label, {exact: true})).toHaveCount(1);
+  }
   const table = page.getByRole('region', {name: 'Weekly editorial reports'});
   await expect(table).toBeVisible();
   await expect(table).toHaveAttribute('tabindex', '0');

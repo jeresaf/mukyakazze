@@ -481,3 +481,32 @@ def test_report_omits_issue_probe_without_permission(occurrences):
             total, _, _, _, issues = report_snapshot(user, day, day)
     assert total > 0 and issues is None
     assert not any('editorial_issue' in q['sql'] or '726202603' in q['sql'] for q in queries)
+
+
+def test_literal_catalogue_labels_match_report_workbook(occurrences):
+    from catalog.models import Venue
+
+    editor, _, _ = staff('Editor')
+    area = occurrences[0].venue.area
+    area.name = 'Area_1'
+    area.save(update_fields=['name'])
+    category = occurrences[0].event.category
+    category.label = 'Live_music'
+    category.save(update_fields=['label'])
+    for row, name in zip(occurrences[:2], ['Room_7', 'Room 7'], strict=True):
+        row.venue = Venue.objects.create(name=name, area=area)
+        row.save(update_fields=['venue'])
+    report = editor.get(URL + PERIOD).json()
+    export = editor.get(URL + 'export/' + PERIOD)
+    assert export.status_code == 200
+    book = load_workbook(BytesIO(export.content), read_only=True)
+    try:
+        for sheet, expected in [
+            ('Venues', [('Room 7 / Area_1', 1), ('Room_7 / Area_1', 1), ('Synthetic venue / Area_1', 1)]),
+            ('Categories', [('Live_music', 3)]),
+            ('Areas', [('Kampala / Area_1', 3)]),
+        ]:
+            assert [(r['label'], r['count']) for r in report[sheet.lower()]] == expected
+            assert list(book[sheet].values)[1:] == expected
+    finally:
+        book.close()
