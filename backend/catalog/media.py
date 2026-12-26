@@ -52,7 +52,7 @@ def clean_image(upload):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)
-            with Image.open(upload) as source:
+            with Image.open(upload, formats=('JPEG', 'PNG')) as source:
                 fmt = source.format
                 if fmt not in ('JPEG','PNG') or getattr(source, 'n_frames', 1) != 1 or source.width * source.height > PIXELS:
                     raise ValueError('Unsupported format or dimensions')

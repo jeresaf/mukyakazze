@@ -75,8 +75,9 @@ def read_bundle(stream, expected_sha256):
             for item in expected:
                 data = archive.read(item['path']); key = item['id']; asset = by_id[key]
                 require(sha256(data).hexdigest() == item['sha256'], 'Media digest mismatch.')
-                with Image.open(BytesIO(data)) as image:
-                    require(image.format == ('PNG' if asset['mime_type']=='image/png' else 'JPEG')
+                expected_format = 'PNG' if asset['mime_type'] == 'image/png' else 'JPEG'
+                with Image.open(BytesIO(data), formats=(expected_format,)) as image:
+                    require(image.format == expected_format
                             and image.size == (asset['width'],asset['height'])
                             and 0 < image.width*image.height <= 12_000_000
                             and getattr(image,'n_frames',1)==1, 'Invalid image format or dimensions.')

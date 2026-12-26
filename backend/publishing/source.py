@@ -100,9 +100,12 @@ def verify_image(asset):
     data = bytes(asset.content)
     if len(data) != asset.size_bytes or len(data) > 5 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != asset.sha256:
         raise Conflict('Source image integrity check failed.')
+    expected_format = {'image/png': 'PNG', 'image/jpeg': 'JPEG'}.get(asset.mime_type)
+    if not expected_format:
+        raise Conflict('Source image type or dimensions are invalid.')
     try:
-        with Image.open(io.BytesIO(data)) as source:
-            if (source.format != {'image/png': 'PNG', 'image/jpeg': 'JPEG'}.get(asset.mime_type)
+        with Image.open(io.BytesIO(data), formats=(expected_format,)) as source:
+            if (source.format != expected_format
                     or source.size != (asset.width, asset.height) or source.width * source.height > 12_000_000
                     or getattr(source, 'n_frames', 1) != 1):
                 raise Conflict('Source image type or dimensions are invalid.')

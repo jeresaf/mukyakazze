@@ -59,7 +59,7 @@ def check_outputs(stage):
     require(5 <= count <= 60 and geometry['requests']==geometry['errors']==0, 'Invalid renderer evidence.')
     for i, page in enumerate(pages, 1):
         require(page == dict(page=i,width=1080,height=1350,scrollWidth=1080,scrollHeight=1350,overflow=False), 'Invalid page geometry.')
-        with Image.open(stage/f'page-{i:02}.png') as image:
+        with Image.open(stage/f'page-{i:02}.png', formats=('PNG',)) as image:
             require(image.format=='PNG' and image.size==(1080,1350), 'Invalid PNG dimensions.')
             image.verify()
     pdf = stage/'magazine.pdf'
