@@ -431,3 +431,21 @@ def test_editor_review_history_boundary_and_projection(occurrences):
             assert rejected.status_code == 400
             assert '20000 review actions' in str(rejected.json())
         workbook.assert_not_called()
+
+
+@pytest.mark.parametrize('end,active,cancelled', [('2026-12-10', 1, 0), ('2026-12-11', 1, 1)])
+def test_report_day_predicate_and_group_counts(occurrences, end, active, cancelled):
+    editor, _, _ = staff('Editor')
+    start = '2026-12-10'
+    with CaptureQueriesContext(connection) as queries:
+        response = editor.get(URL, {'from': start, 'to': end})
+    assert response.status_code == 200, response.content
+    report = response.json()
+    assert (report['active'], report['cancelled']) == (active, cancelled)
+    assert report['by_date'] == [{'label': start, 'count': 1}]
+    reads = [q['sql'] for q in queries if 'FROM "events_occurrence"' in q['sql']]
+    assert any('LIMIT 5001' in sql for sql in reads)
+    assert any('GROUP BY' in sql and 'COUNT(*)' in sql for sql in reads)
+    assert any('events_verification' in sql for sql in reads)
+    predicate = '"editorial_date" =' if start == end else '"editorial_date" BETWEEN'
+    assert all(predicate in sql for sql in reads)

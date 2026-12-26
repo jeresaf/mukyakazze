@@ -55,7 +55,9 @@ def breakdown(rows, id_key, label_keys):
 def report_snapshot(user, start, end):
     """Materialize report inputs while occurrence and issue updates are fenced."""
     directory_lock(shared=True)
-    qs = scope(user).filter(editorial_date__range=(start,end))
+    # Use equality for a single day across the size probe, grouping and history.
+    scoped = scope(user)
+    qs = scoped.filter(editorial_date=start) if start == end else scoped.filter(editorial_date__range=(start, end))
     # Aggregate identical report dimensions in PostgreSQL; do not transmit
     # one dictionary (or UUID in a large IN list) per occurrence.
     include_staff = user.has_perm('accounts.manage_accounts')
@@ -69,7 +71,7 @@ def report_snapshot(user, start, end):
     size = cohort.values('pk')[:5001].count()
     if size > 5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
-    rows = list(cohort.values(*dimensions).annotate(occurrence_count=Count('pk'))) if size else []
+    rows = list(cohort.values(*dimensions).annotate(occurrence_count=Count('*'))) if size else []
     total = sum(r['occurrence_count'] for r in rows)
     if total != size:
         raise serializers.ValidationError('Report cohort changed; request the report again.')
