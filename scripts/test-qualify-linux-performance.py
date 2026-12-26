@@ -293,7 +293,12 @@ class EvidenceTests(unittest.TestCase):
             arms = evidence.plan(COMMIT, 'suite')
             results = []
             for index, arm in enumerate(arms, 1):
-                runner.write_json(root / f'run-{index}.json', fixture(arm))
+                report = fixture(arm)
+                # Independent runs have distinct latency observations.
+                report['mixed']['measurements']['listing']['p95_ms'] += index
+                if arm['duration_seconds']:
+                    report['publication_endurance']['measurements']['create']['p95_ms'] += index
+                runner.write_json(root / f'run-{index}.json', report)
                 (root / f'run-{index}.log').write_text('unit test fixture\n')
                 results.append({'workload': arm, 'replicate': index, 'status': 'pass', 'exit_code': 0,
                                 'oom_killed': False, 'before': {'app': snapshot(), 'db': snapshot(2)},
@@ -319,6 +324,34 @@ class EvidenceTests(unittest.TestCase):
                                         'version': 'postgres (PostgreSQL) 17.9 (Debian 17.9)'}}}
             runner.write_json(root / 'summary.json', summary)
             runner.hash_evidence(root)
+            self.assertTrue(evidence.verify_bundle(root, COMMIT, source))
+            lanes = {arm['lane']: root / f'run-{index}' for index, arm in enumerate(arms, 1)}
+            for first, second in (('scale-1', 'scale-3'), ('endurance-60m-1', 'endurance-60m-2')):
+                with self.subTest(replay=second):
+                    target = lanes[second].with_suffix('.json')
+                    original = target.read_bytes()
+                    copied = evidence.read_json(lanes[first].with_suffix('.json'))
+                    if first.startswith('endurance'):
+                        # Replay only the hour inside a different standalone run.
+                        changed = evidence.read_json(target)
+                        changed['publication_endurance'] = copied['publication_endurance']
+                        copied = changed
+                    copied['note'] = 'reformatted'
+                    runner.write_json(target, copied)
+                    runner.hash_evidence(root)
+                    rejected = not evidence.verify_bundle(root, COMMIT, source)
+                    target.write_bytes(original)
+                    runner.hash_evidence(root)
+                    self.assertTrue(rejected)
+            with self.subTest(shared_log=True):
+                log = lanes['endurance-60m-2'].with_suffix('.log')
+                original = log.read_bytes()
+                log.unlink()
+                log.hardlink_to(lanes['endurance-60m-1'].with_suffix('.log'))
+                rejected = not evidence.verify_bundle(root, COMMIT, source)
+                log.unlink()
+                log.write_bytes(original)
+                self.assertTrue(rejected)
             self.assertTrue(evidence.verify_bundle(root, COMMIT, source))
             self.assertFalse(evidence.verify_bundle(root, 'c' * 40, source))
             self.assertFalse(evidence.verify_bundle(root, COMMIT, {**source, 'git_tree': 'e' * 40}))

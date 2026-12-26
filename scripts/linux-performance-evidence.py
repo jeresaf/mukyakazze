@@ -284,10 +284,16 @@ def verify_bundle(root, commit, source=None):
             checksums[name] = value
         if {item.name for item in root.iterdir()} != {*checksums, 'SHA256SUMS'}:
             return False
+        identities = set()
         for name, value in checksums.items():
             path = root / name
             if path.is_symlink() or not path.is_file() or digest(path) != value:
                 return False
+            info = path.stat()
+            identity = (info.st_dev, info.st_ino)
+            if identity in identities:
+                return False
+            identities.add(identity)
         summary = read_json(root / 'summary.json')
         expected = plan(commit, 'suite')
         if (summary['schema'] != 2 or summary['mode'] != 'suite' or summary['source_commit'] != commit
@@ -301,6 +307,7 @@ def verify_bundle(root, commit, source=None):
                 or not IMAGE.fullmatch(summary['renderer_images'][commit])
                 or not runtime_matches(summary, source if source is not None else source_inputs(commit))):
             return False
+        scale_runs, hours = [], []
         for index, (workload, result) in enumerate(zip(expected, summary['results']), 1):
             if (result['workload'] != workload or result['status'] != 'pass' or result['replicate'] != index
                     or result['oom_killed'] is not False or result.get('cleanup_failed')
@@ -320,6 +327,18 @@ def verify_bundle(root, commit, source=None):
             transport = read_json(root / f'{prefix}-https.json') if workload['private_https'] else None
             if not report_passed(report, workload, result['exit_code'], transport):
                 return False
+            # Compare parsed measurements, independent of file names, formatting
+            # and metadata. An hour can be copied into a different scale run.
+            if workload['lane'] in SCALE_LANES:
+                readings = (report['measurements'], report['mixed']['measurements'])
+                if readings in scale_runs:
+                    return False
+                scale_runs.append(readings)
+            elif workload['duration_seconds'] == 3600:
+                readings = report['publication_endurance']['measurements']
+                if readings in hours:
+                    return False
+                hours.append(readings)
         return True
     except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return False
