@@ -143,6 +143,17 @@ def page_price(row):
                            note=row.general_note, ticket_url=row.general_url)
 
 
+PAGE_EVENT_FIELDS = ('title', 'description', 'created_by_id', 'category_id', 'promoter_id')
+
+
+def page_occurrence(values):
+    """Adapt the page projection for the shared detail and permission functions."""
+    event = SimpleNamespace(pk=values['event_id'], **{
+        field: values.pop('event__' + field) for field in PAGE_EVENT_FIELDS
+    })
+    return SimpleNamespace(event=event, **values)
+
+
 def page_output(rows, user):
     """Batch only the selected page; preserve series-wide contribution checks.
 
@@ -152,6 +163,7 @@ def page_output(rows, user):
     """
     if not rows:
         return []
+    rows = [page_occurrence(values) for values in rows]
     event_ids = {row.event_id for row in rows}
     # Count siblings and check historical participation in one round trip.
     # Keep the audit predicate inside the aggregate so it never filters the
@@ -271,9 +283,9 @@ class EventPagePaginator(Paginator):
         # Count the scoped queryset before label joins. Django returns a lazy
         # slice, so the projection still runs in the page's single SQL query.
         page = super().page(number)
-        page.object_list = page.object_list.select_related(None).defer(None).select_related('event').only(
-            'event__title', 'event__description', 'event__created_by_id',
-            'event__category_id', 'event__promoter_id', 'venue_id', 'poster_id',
+        page.object_list = page.object_list.select_related(None).defer(None).values(
+            'pk', 'event_id', *('event__' + field for field in PAGE_EVENT_FIELDS),
+            'venue_id', 'poster_id',
             'editorial_date', 'starts_at', 'ends_at', 'source', 'notes',
             'assigned_collector_id', 'assigned_reviewer_id', 'submitted_by_id',
             'status', 'is_cancelled', 'version', 'created_at', 'updated_at',

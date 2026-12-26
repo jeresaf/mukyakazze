@@ -613,6 +613,7 @@ def test_submission_and_verification_reuse_locked_inputs(full, with_media):
 
 
 def test_page_labels_match_detail_without_loading_catalog_or_price_models(full, django_assert_max_num_queries):
+    from events.models import Event
     from django.db.models.signals import post_init
     from catalog.models import MediaAsset
 
@@ -625,7 +626,7 @@ def test_page_labels_match_detail_without_loading_catalog_or_price_models(full, 
     loaded = []
 
     def record(sender, **kwargs):
-        if sender in (Category, Promoter, Venue, Area, MediaAsset, Price):
+        if sender in (Category, Promoter, Venue, Area, MediaAsset, Price, Event, Occurrence):
             loaded.append(sender.__name__)
 
     post_init.connect(record)
