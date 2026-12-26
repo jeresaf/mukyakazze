@@ -64,12 +64,17 @@ def compare(record, remote, stage, *, versions=None, destination=None):
                 require(ends >= signed_until, 'Object retention shorter than signed minimum')
             header = api('head-object', *version_args)
             expected = record['ciphertext']['ciphertext_bytes'] if index == 0 else 4096
-            require(0 < header['ContentLength'] <= expected and (index or header['ContentLength'] == expected),
+            length = header['ContentLength']
+            require(type(length) is int and 0 < length <= expected and (index or length == expected),
                     'Object version size differs')
             api('get-object', *version_args, str(path))
+            require(path.stat().st_size == length, 'Downloaded object size differs')
             outcome.append((version, ends))
         transport.verify_manifest(record['backup_id'], record['ciphertext'], files[0])
-        require(transport.read_receipt(files[1]) == record['ciphertext'], 'Conflicting completion marker')
+        # Python equality alone accepts true and 1.0 for the integer format.
+        marker_data = transport.read_receipt(files[1])
+        transport.validate_manifest(record['backup_id'], marker_data)
+        require(marker_data == record['ciphertext'], 'Conflicting completion marker')
         retained_until = min(row[1] for row in outcome)
         # Downloads and hashing may outlast either lock. An extension at the
         # provider does not extend the independent authority's signed deadline.

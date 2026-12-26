@@ -64,6 +64,35 @@ class RetentionWindowTests(TestCase):
         return object_store.compare(record, self.remote, self.stage,
                                     versions=self.versions, destination=self.output)
 
+    def test_marker_requires_integer_format_and_byte_count(self):
+        manifest = self.record['ciphertext']
+        for field, value in [('format', True), ('format', 1.0),
+                             ('ciphertext_bytes', float(len(self.objects[0])))]:
+            self.objects[1] = json.dumps({**manifest, field: value}).encode()
+            for action in ('prove', 'restore'):
+                self.output = self.stage / f'{field}-{value}-{action}.age'
+                with self.subTest(field=field, value=value, action=action):
+                    with self.assertRaises(ValueError):
+                        if action == 'prove':
+                            object_store.compare(self.record, self.remote, self.stage)
+                        else:
+                            self.fetch()
+                    self.assertEqual(list(self.stage.iterdir()), [])
+
+    def test_marker_length_must_match_provider_metadata(self):
+        for length in (True, float(len(self.objects[1])), len(self.objects[1]) - 1):
+            self.output = self.stage / f'{length}.age'
+            def inconsistent(operation, *args):
+                result = self.provider(operation, *args)
+                if operation == 'head-object' and self.versions[1] in args:
+                    result['ContentLength'] = length
+                return result
+
+            with self.subTest(length=length), patch.object(object_store, 'api', side_effect=inconsistent):
+                with self.assertRaises(ValueError):
+                    self.fetch()
+                self.assertEqual(list(self.stage.iterdir()), [])
+
     def test_null_version_cannot_promote_catalogue(self):
         path = self.stage / 'record.json'
         catalogue.durable(path, self.record)

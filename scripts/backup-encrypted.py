@@ -66,13 +66,17 @@ def manifest_for(backup_id, path):
             'sha256': file_digest(path)}
 
 
-def verify_manifest(backup_id, manifest, path):
+def validate_manifest(backup_id, manifest):
     require(isinstance(manifest, dict) and set(manifest) == {'format','backup_id','ciphertext_bytes','sha256'},
             'Invalid backup manifest')
     require(type(manifest['format']) is int and manifest['format'] == 1
             and manifest['backup_id'] == backup_id and type(manifest['ciphertext_bytes']) is int
-            and manifest['ciphertext_bytes'] > 0
-            and manifest == manifest_for(backup_id, path), 'Encrypted backup integrity mismatch')
+            and manifest['ciphertext_bytes'] > 0, 'Encrypted backup integrity mismatch')
+
+
+def verify_manifest(backup_id, manifest, path):
+    validate_manifest(backup_id, manifest)
+    require(manifest == manifest_for(backup_id, path), 'Encrypted backup integrity mismatch')
 
 
 def run(args, **kwargs):
