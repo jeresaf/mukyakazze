@@ -394,6 +394,34 @@ def report_latency_breakdown(clients, budget_ms):
     return result
 
 
+def _queue_pressure(clients, route, measured):
+    """Compare raw slow requests with worker waits, keeping the original p95 verdict."""
+    budget = measured['budget_p95_ms']
+    observed = slow = known = queue_over = remainder_over = 0
+    for client in clients:
+        readings = client.diagnostics.get(route, {})
+        walls = readings.get('wall-ms', ())
+        queues = readings.get('worker-queue-ms', ())
+        observed += len(walls)
+        for index, wall in enumerate(walls):
+            if wall < budget:
+                continue
+            slow += 1
+            # Optional headers are collected per client without placeholders.
+            if len(queues) != len(walls) or not 0 <= queues[index] <= wall:
+                continue
+            known += 1
+            queue_over += queues[index] >= budget
+            remainder_over += wall - queues[index] >= budget
+    return {
+        'requests': measured['requests'], 'budget_ms': budget,
+        'p95_ms': measured['p95_ms'], 'budget_met': measured['budget_met'],
+        'observed': observed, 'wall_at_or_over': slow, 'queue_known_for_slow': known,
+        'queue_alone_at_or_over': queue_over if known else None,
+        'remainder_at_or_over': remainder_over if known else None,
+    }
+
+
 def publication_read_evidence(clients, measurements, report_budget_ms):
     """Expose matched read samples in paired logs only for reconciled populations."""
     clients = list(clients)
@@ -411,4 +439,7 @@ def publication_read_evidence(clients, measurements, report_budget_ms):
             and sample['wall-ms'] == measured['p95_ms']
         ) else None
     latency['matched_reads'] = matched
+    latency['queue_pressure'] = {
+        route: _queue_pressure(clients, route, measurements[route]) for route in matched
+    }
     return {'request_p95': evidence, 'report_latency': latency}

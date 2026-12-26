@@ -111,7 +111,8 @@ def test_publication_diagnostics_match_only_complete_read_populations():
         for label, elapsed in [('listing', 503.38), ('date_filter', 486.83), ('report', 558.64), ('writes', 500)]
     })
     measurements = {
-        label: {'requests': 1, 'p95_ms': values['wall-ms'][0]}
+        label: {'requests': 1, 'p95_ms': values['wall-ms'][0],
+                'budget_p95_ms': 500, 'budget_met': values['wall-ms'][0] < 500}
         for label, values in client.diagnostics.items()
     }
     result = publication_read_evidence([client], measurements, 500)
@@ -127,3 +128,45 @@ def test_publication_diagnostics_match_only_complete_read_populations():
     del client.diagnostics['date_filter']
     incomplete = publication_read_evidence([client], measurements, 500)
     assert incomplete['report_latency']['matched_reads'] == dict.fromkeys(reads)
+
+
+def test_paired_queue_pressure_preserves_gate_and_partial_coverage():
+    from performance_diagnostics import publication_read_evidence
+    from performance_qualification import summarize
+
+    wall = [550, 500, 620, 650, 499.999, 510, 530]
+    clients = [
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': wall[:5], 'opened': [0] * 5,
+            'worker-queue-ms': [500, 499, 120, 651, 0],
+        }}),
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': wall[5:], 'opened': [0, 0], 'worker-queue-ms': [505],
+        }}),
+    ]
+    measured = {route: summarize([(200, ms) for ms in wall], BUDGET_MS[route])
+                for route in ('listing', 'date_filter', 'report')}
+    pressure = publication_read_evidence(iter(clients), measured, 500)['report_latency']['queue_pressure']
+    assert pressure['report'] == {
+        'requests': 7, 'budget_ms': 500, 'p95_ms': 650, 'budget_met': False,
+        'observed': 7, 'wall_at_or_over': 6, 'queue_known_for_slow': 3,
+        'queue_alone_at_or_over': 1, 'remainder_at_or_over': 1,
+    }
+    assert pressure['date_filter']['budget_met'] is False
+    assert pressure['date_filter']['observed'] == 0
+    assert pressure['date_filter']['queue_alone_at_or_over'] is None
+
+
+def test_queue_counts_do_not_replace_rounded_p95_verdict():
+    from performance_diagnostics import publication_read_evidence
+    from performance_qualification import summarize
+
+    routes = ('listing', 'date_filter', 'report')
+    readings = {'wall-ms': [499.999], 'opened': [0], 'worker-queue-ms': [420]}
+    client = SimpleNamespace(diagnostics={route: readings for route in routes})
+    measured = {route: summarize([(200, 499.999)], BUDGET_MS[route]) for route in routes}
+    result = publication_read_evidence([client], measured, 500)
+    for route in routes:
+        pressure = result['report_latency']['queue_pressure'][route]
+        assert pressure['wall_at_or_over'] == 0
+        assert pressure['p95_ms'] == 500 and pressure['budget_met'] is False
