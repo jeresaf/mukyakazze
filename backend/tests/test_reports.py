@@ -387,3 +387,47 @@ def test_no_history_read_without_active_occurrences(occurrences, day, cancelled)
         'actions': [{'label': action, 'count': 0} for action in actions],
     }
     assert not any(Verification._meta.db_table in q['sql'] for q in queries)
+
+
+def test_editor_review_history_boundary_and_projection(occurrences):
+    editor, _, reviewer = staff('Editor')
+    first, second, outside, cancelled, _ = occurrences
+
+    def decision(row, version, action):
+        return Verification(occurrence=row, actor_id=row.event.created_by_id if action == 'submit' else reviewer.pk,
+                            action=action, version=version, reason='Synthetic private reason')
+
+    # Both active rows share a single cap. Excluded history cannot consume it.
+    Verification.objects.bulk_create([
+        decision(row, version, ('submit', 'review', 'verify', 'reopen')[version % 4])
+        for row in (first, second) for version in range(4, 10004)
+    ], batch_size=500)
+    Verification.objects.bulk_create([decision(row, 2, 'verify') for row in (outside, cancelled)])
+    urls = [URL + PERIOD, URL + 'export/' + PERIOD]
+    with CaptureQueriesContext(connection) as queries:
+        response, download = [editor.get(url) for url in urls]
+    assert response.status_code == download.status_code == 200
+    report = response.json()
+    assert report['staff'] is None
+    assert report['verification']['completed_cycles'] == 5000
+    expected = {'submit': 5000, 'verify': 5000, 'reopen': 5000, 'review': 5000, 'reject': 0, 'return': 0}
+    assert {r['label']: r['count'] for r in report['verification']['actions']} == expected
+    book = load_workbook(BytesIO(download.content))
+    assert 'Staff' not in book.sheetnames
+    assert dict(list(book['Review actions'].values)[1:]) == expected
+    assert dict(book['Summary'].values)['Verified cycles'] == 5000
+    book.close()
+
+    history = [q['sql'] for q in queries if Verification._meta.db_table in q['sql']]
+    assert len(history) == 2
+    for query in history:
+        assert 'LIMIT 20001' in query
+        assert all(f'"{field}"' not in query for field in ('actor_id', 'reason', 'method', 'evidence'))
+
+    decision(second, 10004, 'submit').save()
+    with patch('events.reports.report_workbook') as workbook:
+        for url in urls:
+            rejected = editor.get(url)
+            assert rejected.status_code == 400
+            assert '20000 review actions' in str(rejected.json())
+        workbook.assert_not_called()

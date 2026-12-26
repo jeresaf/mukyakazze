@@ -79,12 +79,15 @@ def report_snapshot(user, start, end):
     decisions = []
     if active:
         active_ids = cohort.filter(is_cancelled=False).values('pk')
+        history_fields = ['occurrence_id', 'action', 'created_at']
+        if include_staff:
+            history_fields.append('actor_id')
         decisions = list(
             Verification.objects.filter(
                 occurrence_id__in=active_ids,
                 action__in=['submit', 'review', 'verify', 'return', 'reject', 'reopen'],
             ).order_by('occurrence_id', 'version')
-            .values('occurrence_id', 'actor_id', 'action', 'created_at')[:20001]
+            .values(*history_fields)[:20001]
         )
     if len(decisions)>20000:
         raise serializers.ValidationError('More than 20000 review actions; narrow the report dates.')
