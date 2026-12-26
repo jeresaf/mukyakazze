@@ -510,3 +510,33 @@ def test_literal_catalogue_labels_match_report_workbook(occurrences):
             assert list(book[sheet].values)[1:] == expected
     finally:
         book.close()
+
+
+@pytest.mark.parametrize('size, use_lookup', [(1000, True), (1001, False)])
+def test_editor_category_lookup_boundary_matches_joined_report(occurrences, size, use_lookup):
+    from events.models import Event, Occurrence
+
+    editor, _, _ = staff('Editor')
+    admin, _, _ = staff('Administrator')
+    source = occurrences[0]
+    uncategorized = Event.objects.create(title='No category', created_by=source.event.created_by)
+    Occurrence.objects.bulk_create([
+        Occurrence(event=uncategorized if i == 0 else source.event,
+                   editorial_date=source.editorial_date, venue=source.venue)
+        for i in range(size - 1)
+    ])
+    day = {'from': '2026-12-10', 'to': '2026-12-10'}
+    with CaptureQueriesContext(connection) as queries:
+        report = editor.get(URL, day).json()
+    grouped = [q["sql"] for q in queries if "GROUP BY" in q["sql"] and "events_occurrence" in q["sql"]]
+    reference = admin.get(URL, day).json()
+    assert report['staff'] is None and reference['staff'] is not None
+    assert report == {**reference, 'staff': None}
+    assert report['active'] == size
+    assert report['categories'] == [
+        {'id': str(source.event.category_id), 'label': source.event.category.label, 'count': size - 1},
+        {'id': None, 'label': 'Not specified', 'count': 1},
+    ]
+    assert len(grouped) == 1
+    assert ('FROM "events_event"' in grouped[0]) is use_lookup
+    assert ('JOIN "events_event"' in grouped[0]) is not use_lookup

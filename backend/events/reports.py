@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from io import BytesIO
 from django.db import transaction
-from django.db.models import Count, Exists
+from django.db.models import Count, Exists, OuterRef, Subquery
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -14,7 +14,7 @@ from catalog.directory import directory_lock, report_issue_lock
 from editorial.models import Issue
 from editorial.readiness import issue_report_row
 from .api import scope, KAMPALA
-from .models import STATES, Verification
+from .models import Event, STATES, Verification
 from .xlsx import safe_row
 
 REPORT_DIMENSIONS = ('status', 'is_cancelled', 'editorial_date', 'event__category_id', 'event__category__label',
@@ -78,7 +78,17 @@ def report_snapshot(user, start, end):
         # An uncorrelated EXISTS gives every group the same flag without
         # joining issues into occurrence counts or requiring a separate trip.
         annotations['has_issues'] = Exists(issue_cohort)
-    rows = list(cohort.values(*dimensions).annotate(**annotations)) if size else []
+    grouping = cohort
+    # Small groups can otherwise scan the entire event catalogue for two
+    # category fields. Keep the join for larger cohorts and staff attribution,
+    # which already needs the event creator. Both lookups stay in one SELECT.
+    if 0 < size <= 1000 and not include_staff:
+        event = Event.objects.filter(pk=OuterRef('event_id'))
+        grouping = cohort.annotate(
+            event__category_id=Subquery(event.values('category_id')),
+            event__category__label=Subquery(event.values('category__label')),
+        )
+    rows = list(grouping.values(*dimensions).annotate(**annotations)) if size else []
     total = sum(r['occurrence_count'] for r in rows)
     if total != size:
         raise serializers.ValidationError('Report cohort changed; request the report again.')
