@@ -109,7 +109,7 @@ def section_passed(section):
 
 def measurement(value, count, status):
     return (type(count) is int and count > 0 and value['requests'] == count
-            and value['statuses'] == {status: count}
+            and value['statuses'] == {status: count} and type(value['statuses'][status]) is int
             and type(value['p95_ms']) in (int, float) and 0 <= value['p95_ms'] < float('inf'))
 
 
@@ -126,6 +126,39 @@ def measured_routes(section):
             if item['budget_p95_ms'] != limit or item['budget_met'] is not True or item['p95_ms'] >= limit:
                 return False
     return True
+
+
+def backup_overlap_passed(endurance):
+    captures, restores = endurance['backup_captures'], endurance['backup_restores']
+    if not isinstance(captures, list) or not isinstance(restores, list) or len(captures) != 2 or len(restores) != 2:
+        return False
+    for trial in captures + restores:
+        seconds = trial['seconds']
+        if type(seconds) not in (int, float) or not 0 <= seconds < float('inf'):
+            return False
+    for capture, restore, interrupted, versions in zip(captures, restores, (False, True), (3, 0)):
+        if (capture['interrupted'] is not interrupted or restore['rejected'] is not interrupted
+                or type(restore['restored_versions']) is not int or restore['restored_versions'] != versions):
+            return False
+
+    # The producer assigns each complete wave to exactly one window.
+    windows = endurance['backup_overlap']
+    if set(windows) != {'capture', 'restore', 'ordinary'}:
+        return False
+    remaining = {route: item['requests'] for route, item in endurance['measurements'].items()}
+    for window in windows.values():
+        if not window or window.keys() - remaining.keys():
+            return False
+        requests = 0
+        for route, item in window.items():
+            count = item['requests']
+            if not measurement(item, count, '201' if route == 'create' else '200'):
+                return False
+            requests += count
+            remaining[route] -= count
+        if requests % endurance['concurrent_http_sessions']:
+            return False
+    return not any(remaining.values())
 
 
 def https_passed(report, transport):
@@ -206,12 +239,7 @@ def report_passed(report, workload, exit_code, transport=None):
             if duration == 3600 and (endurance['write_count'], endurance['download_count'], count) != (3600, 1436, 119):
                 return False
         if workload['backup_overlap']:
-            captures, restores = endurance['backup_captures'], endurance['backup_restores']
-            if ([value['interrupted'] for value in captures] != [False, True]
-                    or [value['rejected'] for value in restores] != [False, True]
-                    or [value['restored_versions'] for value in restores] != [3, 0]
-                    or set(endurance['backup_overlap']) != {'capture', 'restore', 'ordinary'}
-                    or not all(endurance['backup_overlap'].values())):
+            if not backup_overlap_passed(endurance):
                 return False
         elif 'backup_overlap' in endurance:
             return False

@@ -90,10 +90,20 @@ def fixture(arm):
         count = 119 if duration == 3600 else 29
         endurance['maximum_transfer'] = {**measure(count), 'verified_bytes': count * 64 * 1024**2}
     if arm['backup_overlap']:
-        endurance.update(backup_captures=[{'interrupted': False}, {'interrupted': True}],
-                         backup_restores=[{'rejected': False, 'restored_versions': 3},
-                                          {'rejected': True, 'restored_versions': 0}],
-                         backup_overlap=dict.fromkeys(('capture', 'restore', 'ordinary'), {'report': {}}))
+        # Two waves each during capture and restore, with the rest outside both.
+        counts = dict(listing=20, date_filter=20, report=44, create=10, publication_download=4, custody=2)
+        windows = {}
+        for label in ('capture', 'restore', 'ordinary'):
+            windows[label] = {
+                route: measure(item['requests'] - 2 * counts[route] if label == 'ordinary' else counts[route],
+                               '201' if route == 'create' else '200')
+                for route, item in endurance['measurements'].items()
+            }
+        endurance.update(backup_captures=[{'interrupted': False, 'seconds': 1.2},
+                                          {'interrupted': True, 'seconds': 0.5}],
+                         backup_restores=[{'rejected': False, 'restored_versions': 3, 'seconds': 1},
+                                          {'rejected': True, 'restored_versions': 0, 'seconds': 0.1}],
+                         backup_overlap=windows)
     if arm['private_https']:
         result['executor_distribution'] = {'workers': [{'http_reused_dispatches': 300}] * 4}
         result['legacy_diagnostics'] = {'request_p95': {
@@ -195,6 +205,41 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual('TRUST_HTTPS_PROXY' in env, arm['private_https'])
             if arm['duration_seconds']:
                 self.assertEqual(int(env['PERF_OPS_DURATION']), arm['duration_seconds'])
+
+    def test_backup_overlap_reconciles_each_route_and_trial(self):
+        arm = evidence.definition('backup-overlap', COMMIT)
+        for case in ('empty', 'shift', 'partial_wave', 'status', 'latency', 'seconds',
+                     'interrupted', 'rejected', 'versions', 'boolean_count'):
+            with self.subTest(case=case):
+                report = fixture(arm)
+                self.assertTrue(evidence.report_passed(report, arm, 0))
+                data = report['publication_endurance']
+                windows = data['backup_overlap']
+                capture = windows['capture']
+                if case == 'empty':
+                    windows['ordinary'] = {'report': {}}
+                elif case == 'shift':
+                    capture.update(report=measure(43), listing=measure(21))
+                elif case == 'partial_wave':
+                    capture['report'] = measure(43)
+                    windows['restore']['report'] = measure(45)
+                elif case == 'status':
+                    capture['create']['statuses'] = {'200': 10}
+                elif case == 'latency':
+                    windows['restore']['report']['p95_ms'] = float('nan')
+                elif case == 'seconds':
+                    data['backup_captures'][1]['seconds'] = -1
+                elif case == 'interrupted':
+                    data['backup_captures'][0]['interrupted'] = 0
+                elif case == 'rejected':
+                    data['backup_restores'][1]['rejected'] = 1
+                elif case == 'versions':
+                    data['backup_restores'][1]['restored_versions'] = False
+                elif case == 'boolean_count':
+                    capture.update(custody=measure(1), listing=measure(21))
+                    capture['custody']['statuses']['200'] = True
+                    windows['restore'].update(custody=measure(3), listing=measure(19))
+                self.assertFalse(evidence.report_passed(report, arm, 0))
 
     def test_hour_exact_populations_and_latency(self):
         arm = evidence.definition('endurance-60m-1', COMMIT)
