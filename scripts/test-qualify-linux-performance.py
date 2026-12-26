@@ -84,8 +84,14 @@ def fixture(arm):
     })
     endurance.update(requested_duration_seconds=duration, duration_seconds=duration, interval_seconds=5,
                      waves_completed=waves, waves=waves, write_count=writes, download_count=downloads,
-                     diagnostics={'request_p95': {'report': dict.fromkeys(
-                         ('wall-ms', 'worker-queue-ms', 'sql-ms', 'directory-lock-acquire-ms', 'directory-lock-hold-ms'), 5)}})
+                     diagnostics={'request_p95': {}, 'report_latency': {'matched_reads': {}}})
+    for route in ('listing', 'date_filter', 'report'):
+        measurement = endurance['measurements'][route]
+        sample = {'wall-ms': measurement['p95_ms'], 'worker-queue-ms': 12, 'sql-ms': 5,
+                  'directory-lock-acquire-ms': 2, 'directory-lock-hold-ms': 1}
+        endurance['diagnostics']['request_p95'][route] = {
+            **sample, 'sql-ms': 9, 'requests_observed': measurement['requests'], 'p95_request': sample}
+        endurance['diagnostics']['report_latency']['matched_reads'][route] = sample.copy()
     if duration > 120:
         count = 119 if duration == 3600 else 29
         endurance['maximum_transfer'] = {**measure(count), 'verified_bytes': count * 64 * 1024**2}
@@ -240,6 +246,31 @@ class EvidenceTests(unittest.TestCase):
                     capture['custody']['statuses']['200'] = True
                     windows['restore'].update(custody=measure(3), listing=measure(19))
                 self.assertFalse(evidence.report_passed(report, arm, 0))
+
+    def test_endurance_diagnostics_match_measured_reads(self):
+        arm = evidence.definition('endurance-60m-2', COMMIT)
+        for route in ('listing', 'date_filter', 'report'):
+            for case in ('count', 'aggregate', 'sample', 'missing', 'different_queue', 'boolean'):
+                with self.subTest(route=route, case=case):
+                    report = fixture(arm)
+                    self.assertTrue(evidence.report_passed(report, arm, 0))
+                    diagnostics = report['publication_endurance']['diagnostics']
+                    observed = diagnostics['request_p95'][route]
+                    matched = diagnostics['report_latency']['matched_reads']
+                    if case == 'count':
+                        observed['requests_observed'] -= 1
+                    elif case == 'aggregate':
+                        observed['wall-ms'] += 1
+                    elif case == 'sample':
+                        observed['p95_request']['wall-ms'] += 1
+                        matched[route]['wall-ms'] += 1
+                    elif case == 'missing':
+                        matched[route] = None
+                    elif case == 'different_queue':
+                        matched[route]['worker-queue-ms'] += 1
+                    elif case == 'boolean':
+                        observed['sql-ms'] = True
+                    self.assertFalse(evidence.report_passed(report, arm, 0))
 
     def test_hour_exact_populations_and_latency(self):
         arm = evidence.definition('endurance-60m-1', COMMIT)

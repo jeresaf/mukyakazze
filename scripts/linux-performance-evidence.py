@@ -161,6 +161,30 @@ def backup_overlap_passed(endurance):
     return not any(remaining.values())
 
 
+def read_diagnostics_passed(endurance):
+    diagnostics = endurance['diagnostics']
+    matched = diagnostics['report_latency']['matched_reads']
+    for route in ('listing', 'date_filter', 'report'):
+        measured = endurance['measurements'][route]
+        observed = diagnostics['request_p95'][route]
+        sample = observed['p95_request']
+        if (type(observed['requests_observed']) is not int
+                or observed['requests_observed'] != measured['requests']
+                or observed['wall-ms'] != measured['p95_ms']
+                or sample['wall-ms'] != measured['p95_ms']
+                or matched[route] != sample):
+            return False
+        # Component percentiles may come from different requests. Only the
+        # selected wall-time observation must agree with the paired sample.
+        for record in (observed, sample, matched[route]):
+            for key in ('wall-ms', 'worker-queue-ms', 'sql-ms'):
+                if type(record[key]) not in (int, float) or not 0 <= record[key] < float('inf'):
+                    return False
+    report = diagnostics['request_p95']['report']
+    return all(type(report[key]) in (int, float) and 0 <= report[key] < float('inf')
+               for key in ('directory-lock-acquire-ms', 'directory-lock-hold-ms'))
+
+
 def https_passed(report, transport):
     counts = transport['counts']
     workers = report['executor_distribution']['workers']
@@ -231,10 +255,7 @@ def report_passed(report, workload, exit_code, transport=None):
                     or transfer['verified_bytes'] != count * COUNT_64_MIB):
                 return False
         if workload['lane'] != 'original-120s':
-            report_diagnostics = endurance['diagnostics']['request_p95']['report']
-            if not all(0 <= report_diagnostics[key] < float('inf') for key in (
-                'wall-ms', 'worker-queue-ms', 'sql-ms', 'directory-lock-acquire-ms', 'directory-lock-hold-ms',
-            )):
+            if not read_diagnostics_passed(endurance):
                 return False
             if duration == 3600 and (endurance['write_count'], endurance['download_count'], count) != (3600, 1436, 119):
                 return False
