@@ -1,6 +1,5 @@
 """Qualify immutable S3-compatible versions independently of the rclone writer."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -8,7 +7,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from catalogue import (chosen, durable, parse_time, protected, read, recovery_digest,
+from catalogue import (chosen, decode_record, durable, parse_time, protected, read, recovery_digest,
                        require, signed_proof, sync_directory, transport, utc, valid_version)
 
 
@@ -24,7 +23,7 @@ def endpoint_args():
 
 
 def api(operation, *args):
-    return json.loads(subprocess.run(['aws', *endpoint_args(), '--no-cli-pager', '--output', 'json', 's3api', operation, *args],
+    return decode_record(subprocess.run(['aws', *endpoint_args(), '--no-cli-pager', '--output', 'json', 's3api', operation, *args],
         check=True, timeout=3600, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
 
 

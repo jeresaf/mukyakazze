@@ -53,3 +53,31 @@ class SignedProofTests(TestCase):
     def test_fixture_key_rejected_outside_disposable_database(self):
         with patch.dict(os.environ, PGDATABASE='unrelated_fixture'), self.assertRaises(ValueError):
             catalogue.signed_proof(self.proof, self.public)
+
+    def test_signed_conflicting_retention_dates_rejected(self):
+        self.proof.write_bytes(
+            b'{"retained_until":"2000-01-01T00:00:00Z","retained_\\u0075ntil":"2099-01-01T00:00:00Z"}')
+        subprocess.run(['openssl', 'dgst', '-sha256', '-sign', self.proof.parent / 'test.key',
+                        '-out', self.proof.with_suffix('.json.sig'), self.proof], check=True)
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            catalogue.signed_proof(self.proof, self.public)
+
+    def test_invalid_catalogue_records_rejected(self):
+        for raw in (b'{"binding":{"kind":"admin","kind":"preview"}}', b'[]', b'null',
+                    b'{"bytes":NaN}', b'{"seconds":Infinity}', b'{"seconds":1e999}'):
+            with self.subTest(raw=raw[:40]), self.assertRaises(ValueError):
+                self.proof.write_bytes(raw)
+                catalogue.read(self.proof)
+
+    def test_decoder_recursion_error_is_a_validation_failure(self):
+        with patch.object(catalogue.json, 'loads', side_effect=RecursionError), self.assertRaises(ValueError):
+            catalogue.read(self.proof)
+
+    def test_provider_cannot_return_two_versions(self):
+        import object_store
+
+        with (patch.object(object_store, 'endpoint_args', return_value=[]),
+              patch.object(object_store.subprocess, 'run') as run):
+            run.return_value.stdout = b'{"VersionId":"first","VersionId":"second"}'
+            with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                object_store.api('head-object')

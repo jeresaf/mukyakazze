@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -57,8 +58,31 @@ def read_record_bytes(path):
     return raw
 
 
+def decode_record(raw):
+    """Require a single interpretation of recovery metadata at every object level."""
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            require(key not in fields, 'Duplicate recovery record field')
+            fields[key] = value
+        return fields
+
+    def finite_number(token):
+        value = float(token)
+        require(math.isfinite(value), 'Non-finite recovery record number')
+        return value
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=finite_number,
+                          parse_float=finite_number)
+    except RecursionError as exc:
+        raise ValueError('Excessive recovery record nesting') from exc
+    require(isinstance(data, dict), 'Expected recovery record object')
+    return data
+
+
 def read(path):
-    return json.loads(read_record_bytes(path))
+    return decode_record(read_record_bytes(path))
 
 
 def durable(path, data):
@@ -211,7 +235,7 @@ def signed_proof(path, key):
     raw = read_record_bytes(path)
     transport.run(['openssl','dgst','-sha256','-verify',str(key),'-signature',str(signature)],
                   input=raw, stdout=subprocess.DEVNULL)
-    return json.loads(raw)
+    return decode_record(raw)
 
 
 def recovery_digest(record):
