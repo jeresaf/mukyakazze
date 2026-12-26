@@ -1,11 +1,13 @@
 from uuid import uuid4
 
-from django.contrib.auth import get_user_model
+from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY, get_user_model
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 
 from accounts.strong_auth import step_up_valid
 from events.api import is_contributor
@@ -78,12 +80,19 @@ def current_actor(request, permission):
         session_key=request.session.session_key, expire_date__gt=timezone.now(),
     ).first()
     if (not has(actor, permission) or actor.session_version != request.user.session_version or not session
-            or not step_up_valid(request)):
+            # The SQL cutoff was captured before waiting for the session lock.
+            or session.expire_date <= timezone.now() or not step_up_valid(request)):
         raise PermissionDenied('Current publication permission and fresh multi-factor verification are required.')
     # Authentication may have cached the session before the publication lock.
     # Recheck the locked MFA state, including types (1 == True == 1.0).
     persisted = session.get_decoded()
-    if (persisted.get('_auth_user_id') != str(actor.pk)
+    auth_hash = persisted.get(HASH_SESSION_KEY)
+    backend = persisted.get(BACKEND_SESSION_KEY)
+    if (persisted.get(SESSION_KEY) != str(actor.pk)
+            or backend not in settings.AUTHENTICATION_BACKENDS
+            or backend != request.session.get(BACKEND_SESSION_KEY)
+            or not isinstance(auth_hash, str)
+            or not constant_time_compare(auth_hash, actor.get_session_auth_hash())
             or persisted.get('security_level') != 'mfa'
             or type(persisted.get('account_version')) is not int
             or persisted.get('account_version') != actor.session_version

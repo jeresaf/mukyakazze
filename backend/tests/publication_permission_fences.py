@@ -197,9 +197,10 @@ def test_authenticated_approval_during_source_change(granted_actor, publication_
 @pytest.mark.django_db
 @pytest.mark.parametrize('change', [
     'revoked', 'replaced', 'expired_step_up', 'downgraded', 'missing_level',
-    'noninteger_step_up', 'noninteger_version',
+    'noninteger_step_up', 'noninteger_version', 'invalid_hash', 'missing_hash', 'changed_backend',
+    'other_configured_backend', 'password_rotated',
 ])
-def test_approval_rechecks_session_after_request_authentication(granted_actor, publication_client, change):
+def test_approval_rechecks_session_after_request_authentication(granted_actor, publication_client, change, settings):
     actor, _, _ = granted_actor
     client, _, issue_id = publication_client
     cached = client.session
@@ -209,9 +210,22 @@ def test_approval_rechecks_session_after_request_authentication(granted_actor, p
     assert service.current_actor(request, magazine.AUTHORIZE) == actor
     if change == 'revoked':
         Session.objects.get(session_key=cached.session_key).delete()
+    elif change == 'password_rotated':
+        # Isolate the Django password binding from account-version changes.
+        User.objects.filter(pk=actor.pk).update(password='!rotated-synthetic-credential')
     else:
         persisted = client.session
-        if change == 'downgraded':
+        if change == 'invalid_hash':
+            persisted['_auth_user_hash'] = '0' * 64
+        elif change == 'missing_hash':
+            del persisted['_auth_user_hash']
+        elif change == 'other_configured_backend':
+            other = 'django.contrib.auth.backends.AllowAllUsersModelBackend'
+            settings.AUTHENTICATION_BACKENDS = [*settings.AUTHENTICATION_BACKENDS, other]
+            persisted['_auth_user_backend'] = other
+        elif change == 'changed_backend':
+            persisted['_auth_user_backend'] = 'unconfigured.backend'
+        elif change == 'downgraded':
             persisted['security_level'] = 'password'
         elif change == 'missing_level':
             del persisted['security_level']
@@ -290,3 +304,28 @@ def test_partial_revocation_after_permission_cache_fill(granted_actor, publicati
         assert service.current_actor(request, permission) == actor
     for model in (Decision, MagazineDecision, Outbox, MagazineOutbox):
         assert not model.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('permission', [service.AUTHORIZE, magazine.AUTHORIZE])
+def test_session_expires_while_acquiring_publication_lock(
+        granted_actor, publication_client, monkeypatch, permission):
+    actor, _, _ = granted_actor
+    client, _, _ = publication_client
+    request = SimpleNamespace(user=actor, session=client.session)
+    before = timezone.now()
+    expiry = before + timedelta(seconds=1)
+    Session.objects.filter(session_key=request.session.session_key).update(expire_date=expiry)
+    monkeypatch.setattr(timezone, 'now', lambda: before)
+    assert service.current_actor(request, permission) == actor
+
+    original = Session.from_db
+
+    def after_lock(*args, **kwargs):
+        session = original(*args, **kwargs)
+        monkeypatch.setattr(timezone, 'now', lambda: expiry)
+        return session
+
+    monkeypatch.setattr(Session, 'from_db', staticmethod(after_lock))
+    with pytest.raises(PermissionDenied, match='fresh multi-factor'):
+        service.current_actor(request, permission)
