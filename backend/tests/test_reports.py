@@ -449,3 +449,35 @@ def test_report_day_predicate_and_group_counts(occurrences, end, active, cancell
     assert any('events_verification' in sql for sql in reads)
     predicate = '"editorial_date" =' if start == end else '"editorial_date" BETWEEN'
     assert all(predicate in sql for sql in reads)
+
+
+@pytest.mark.parametrize('has_issue', [False, True])
+def test_report_probes_issues_with_groups_and_keeps_lock_order(occurrences, has_issue):
+    editor, token, _ = staff('Editor')
+    edition = issue(editor, token) if has_issue else None
+    with CaptureQueriesContext(connection) as queries:
+        response = editor.get(URL + PERIOD)
+    assert response.status_code == 200, response.content
+    assert [row['number'] for row in response.json()['issues']] == ([edition['number']] if edition else [])
+    sql = [q['sql'] for q in queries]
+    reads = [i for i, query in enumerate(sql) if 'FROM "editorial_issue"' in query]
+    assert 'GROUP BY' in sql[reads[0]] and 'EXISTS' in sql[reads[0]]
+    locks = [i for i, query in enumerate(sql) if '726202603' in query]
+    if has_issue:
+        assert len(locks) == 1 and reads[0] < locks[0] < reads[1]
+        assert 'FOR UPDATE' in sql[reads[1]]
+    else:
+        assert len(reads) == 1 and not locks
+
+
+def test_report_omits_issue_probe_without_permission(occurrences):
+    from events.reports import report_snapshot
+
+    _, _, user = staff('Editor')
+    original = user.has_perm
+    day = occurrences[0].editorial_date
+    with patch.object(user, 'has_perm', side_effect=lambda perm: perm != 'editorial.view_issue' and original(perm)):
+        with CaptureQueriesContext(connection) as queries:
+            total, _, _, _, issues = report_snapshot(user, day, day)
+    assert total > 0 and issues is None
+    assert not any('editorial_issue' in q['sql'] or '726202603' in q['sql'] for q in queries)

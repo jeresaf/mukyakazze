@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from io import BytesIO
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Exists
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -71,7 +71,14 @@ def report_snapshot(user, start, end):
     size = cohort.values('pk')[:5001].count()
     if size > 5000:
         raise serializers.ValidationError('More than 5000 occurrences; narrow the report dates.')
-    rows = list(cohort.values(*dimensions).annotate(occurrence_count=Count('*'))) if size else []
+    issue_cohort = None
+    annotations = {'occurrence_count': Count('*')}
+    if user.has_perm('editorial.view_issue'):
+        issue_cohort = Issue.objects.filter(week_start__range=(start, end))
+        # An uncorrelated EXISTS gives every group the same flag without
+        # joining issues into occurrence counts or requiring a separate trip.
+        annotations['has_issues'] = Exists(issue_cohort)
+    rows = list(cohort.values(*dimensions).annotate(**annotations)) if size else []
     total = sum(r['occurrence_count'] for r in rows)
     if total != size:
         raise serializers.ValidationError('Report cohort changed; request the report again.')
@@ -99,13 +106,13 @@ def report_snapshot(user, start, end):
         actor_ids.update(d['actor_id'] for d in decisions if d['action'] == 'verify')
         users = dict(User.objects.filter(pk__in=actor_ids).values_list('pk', 'display_name'))
     issue_rows = None
-    if user.has_perm('editorial.view_issue'):
-        cohort = Issue.objects.filter(week_start__range=(start,end))
-        # The shared directory lock prevents issue writers from changing this
-        # cohort between the existence check and the locked readiness scan.
-        if cohort.exists():
+    if issue_cohort is not None:
+        # An empty occurrence cohort has no group to carry the issue flag.
+        # Keep the shared directory lock through the locked readiness scan.
+        has_issues = rows[0]['has_issues'] if rows else issue_cohort.exists()
+        if has_issues:
             report_issue_lock()
-            issues = list(cohort.select_for_update().order_by('week_start','pk'))
+            issues = list(issue_cohort.select_for_update().order_by('week_start','pk'))
         else:
             issues = []
         issue_rows = [issue_report_row(i) for i in issues]
