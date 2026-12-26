@@ -1,12 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import {expect, test} from '@playwright/test';
 
-test('report runs retain keyboard focus and announce results without duplicate submissions', async ({page}) => {
+for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain keyboard focus and announce results without duplicate submissions', async ({page}) => {
   let requests = 0;
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
-    user: {display_name: 'Sample editor', roles: ['Editor']},
+    user: {display_name: 'Sample ' + role, roles: [role]},
     security: {mode: 'off', strong: false, stage: null},
     permissions: {view_events: true, manage_events: true},
   }}));
@@ -21,7 +21,8 @@ test('report runs retain keyboard focus and announce results without duplicate s
     return route.fulfill({json: {
       from: query.get('from'), to: query.get('to'), active: 2, cancelled: 1,
       by_status: [{label: 'VERIFIED', count: 2}], categories: [], areas: [], by_date: [], venues: [],
-      verification: {completed_cycles: 0, mean_hours: null, actions: []}, staff: null,
+      verification: {completed_cycles: 0, mean_hours: null, actions: []}, staff: role === 'Editor' ? null : [{id: 'synthetic', label: 'Sample staff', creator_occurrences: 2,
+        current_submissions: 1, collection_assignments: 1, review_assignments: 0, verify_actions: 0}],
       issues: [{number: 1, week_start: query.get('from'), state: 'DRAFT', ready: false,
         checks_passed: 2, checks_total: 4, selected: 2, picks: 1, paid_disclosures: 0}],
     }});
@@ -32,6 +33,18 @@ test('report runs retain keyboard focus and announce results without duplicate s
     return route.fulfill({status: 200, body: 'Synthetic download', contentType: 'application/octet-stream'});
   });
   await page.setViewportSize({width: 360, height: 800});
+  // Inspect the first DOM exposure, before a retrying locator can mask a focus gap.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      for (const table of document.querySelectorAll('.table-scroll > .report-table')) {
+        const region = table.parentElement!;
+        if (region.scrollWidth > region.clientWidth && !region.dataset.firstFocus) {
+          region.dataset.firstFocus = String(region.tabIndex);
+        }
+      }
+    });
+    observer.observe(document, {childList: true, subtree: true});
+  });
   await page.goto('/');
   await page.getByRole('button', {name: 'Menu', exact: true}).press('Enter');
   await page.getByRole('navigation', {name: 'Admin navigation'})
@@ -58,6 +71,15 @@ test('report runs retain keyboard focus and announce results without duplicate s
   const table = page.getByRole('region', {name: 'Weekly editorial reports'});
   await expect(table).toBeVisible();
   await expect(table).toHaveAttribute('tabindex', '0');
+  const staff = page.getByRole('region', {name: 'Staff activity'});
+  await expect(table).toHaveAttribute('data-first-focus', '0');
+  if (role === 'Administrator') {
+    await expect(staff).toHaveAttribute('data-first-focus', '0');
+    await staff.press('ArrowRight');
+    await expect.poll(() => staff.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  } else {
+    await expect(page.getByRole('table', {name: 'Staff activity'})).toHaveCount(0);
+  }
   await table.press('ArrowRight');
   await expect.poll(() => table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);

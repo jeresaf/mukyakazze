@@ -1,9 +1,10 @@
-import {createContext, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 
 export function TableScroll({label, children}: {label: string; children: ReactNode}) {
   const viewport = useRef<HTMLDivElement>(null);
   const [scrollable, setScrollable] = useState(false);
-  useEffect(() => {
+  // Measure before paint so newly mounted overflow is reachable immediately.
+  useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
     const measure = () => setScrollable(element.scrollWidth > element.clientWidth + 1);
