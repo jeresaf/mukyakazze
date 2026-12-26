@@ -369,3 +369,21 @@ def test_issue_report_reuses_readiness_rows_and_omits_review_history(occurrences
         reads = [q for q in queries if f'FROM "{model._meta.db_table}"' in q['sql']]
         assert len(reads) == per_issue * len(rows), model.__name__
         assert all('COUNT(' not in q['sql'] for q in reads)
+
+
+@pytest.mark.parametrize('day,cancelled', [(11, 1), (13, 0)])
+def test_no_history_read_without_active_occurrences(occurrences, day, cancelled):
+    editor, _, _ = staff('Editor')
+    date = f'2026-12-{day}'
+    with CaptureQueriesContext(connection) as queries:
+        response = editor.get(URL, {'from': date, 'to': date})
+    assert response.status_code == 200, response.content
+    report = response.json()
+    assert report['active'] == 0
+    assert report['cancelled'] == cancelled
+    actions = ['submit', 'review', 'verify', 'return', 'reject', 'reopen']
+    assert report['verification'] == {
+        'completed_cycles': 0, 'mean_hours': None,
+        'actions': [{'label': action, 'count': 0} for action in actions],
+    }
+    assert not any(Verification._meta.db_table in q['sql'] for q in queries)

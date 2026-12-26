@@ -76,8 +76,16 @@ def report_snapshot(user, start, end):
     active = [r for r in rows if not r['is_cancelled']]
     # Keep review history per occurrence, not per aggregate group. The shared
     # directory lock continues to fence occurrence writers across both reads.
-    active_ids = qs.filter(is_cancelled=False).order_by().values('pk')
-    decisions = list(Verification.objects.filter(occurrence_id__in=active_ids,action__in=['submit','review','verify','return','reject','reopen']).order_by('occurrence_id','version').values('occurrence_id','actor_id','action','created_at')[:20001])
+    decisions = []
+    if active:
+        active_ids = cohort.filter(is_cancelled=False).values('pk')
+        decisions = list(
+            Verification.objects.filter(
+                occurrence_id__in=active_ids,
+                action__in=['submit', 'review', 'verify', 'return', 'reject', 'reopen'],
+            ).order_by('occurrence_id', 'version')
+            .values('occurrence_id', 'actor_id', 'action', 'created_at')[:20001]
+        )
     if len(decisions)>20000:
         raise serializers.ValidationError('More than 20000 review actions; narrow the report dates.')
     users = None
