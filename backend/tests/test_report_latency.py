@@ -170,3 +170,46 @@ def test_queue_counts_do_not_replace_rounded_p95_verdict():
         pressure = result['report_latency']['queue_pressure'][route]
         assert pressure['wall_at_or_over'] == 0
         assert pressure['p95_ms'] == 500 and pressure['budget_met'] is False
+
+
+def test_queue_and_remainder_percentiles_use_each_requests_own_wait():
+    from performance_diagnostics import publication_read_evidence
+    from performance_qualification import summarize
+
+    routes = ('listing', 'date_filter', 'report')
+    clients = [SimpleNamespace(diagnostics={
+        route: {'wall-ms': walls, 'worker-queue-ms': queues, 'opened': [0] * len(walls)}
+        for route in routes
+    }) for walls, queues in [([600, 590], [550, 10]), ([500], [300])]]
+    measured = {route: summarize([(200, ms) for ms in (600, 590, 500)], 500) for route in routes}
+    result = publication_read_evidence(iter(clients), measured, 500)['report_latency']
+    for route in routes:
+        # Subtracting the two independent p95s would incorrectly yield 50 ms.
+        assert result['queue_components'][route] == {
+            'paired': 3, 'queue_p95_ms': 550, 'nonqueue_p95_ms': 580,
+        }
+        assert result['queue_pressure'][route]['budget_met'] is False
+        assert result['queue_pressure'][route]['p95_ms'] == 600
+
+
+def test_queue_components_require_full_valid_reconciled_coverage():
+    from performance_diagnostics import publication_read_evidence
+    from performance_qualification import summarize
+
+    routes = ('listing', 'date_filter', 'report')
+    measured = {route: summarize([(200, 10), (200, 510)], 500) for route in routes}
+    for waits, paired in [([1], 0), ([-1, 2], 1), ([11, 2], 1), ([1, float('nan')], 1),
+                          ([0, 510], 2)]:
+        client = SimpleNamespace(diagnostics={
+            route: {'wall-ms': [10, 510], 'worker-queue-ms': waits, 'opened': [0, 0]}
+            for route in routes
+        })
+        measured['date_filter']['requests'] = 3
+        measured['listing']['p95_ms'] = 511
+        latency = publication_read_evidence([client], measured, 500)['report_latency']
+        for route in routes:
+            component = latency['queue_components'][route]
+            assert component['paired'] == paired
+            complete = route == 'report' and paired == 2
+            assert component['queue_p95_ms'] == (510 if complete else None)
+            assert component['nonqueue_p95_ms'] == (10 if complete else None)
