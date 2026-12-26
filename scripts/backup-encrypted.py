@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,29 @@ DIGEST = re.compile(r'[0-9a-f]{64}')
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def decode_record(raw):
+    """Require a single interpretation of recovery metadata at every object level."""
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            require(key not in fields, 'Duplicate recovery record field')
+            fields[key] = value
+        return fields
+
+    def finite_number(token):
+        value = float(token)
+        require(math.isfinite(value), 'Non-finite recovery record number')
+        return value
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=finite_number,
+                          parse_float=finite_number)
+    except RecursionError as exc:
+        raise ValueError('Excessive recovery record nesting') from exc
+    require(isinstance(data, dict), 'Expected recovery record object')
+    return data
 
 
 def remote_prefix(value):
@@ -136,7 +160,7 @@ def fetch_backup(prefix, backup_id, destination, *, staging=None):
         target = f'{prefix}/{backup_id}'
         transfer(target+'.json', manifest)
         require(manifest.stat().st_size <= 4096, 'Invalid manifest size')
-        evidence = json.loads(manifest.read_text(encoding='utf-8'))
+        evidence = decode_record(manifest.read_text(encoding='utf-8'))
         transfer(target+'.dump.age', encrypted)
         verify_manifest(backup_id, evidence, encrypted)
         with destination.open('xb') as output:
@@ -171,7 +195,7 @@ def read_receipt(path):
     with path.open('rb') as stream:
         data = stream.read(4097)
     require(len(data) <= 4096, 'Oversized completion receipt')
-    return json.loads(data.decode('utf-8'))
+    return decode_record(data.decode('utf-8'))
 
 
 def write_custody_receipt(path, evidence, now):

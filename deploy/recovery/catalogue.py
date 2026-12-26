@@ -6,7 +6,6 @@ import fcntl
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -21,6 +20,7 @@ spec = spec_from_file_location('backup_transport', ROOT / 'scripts/backup-encryp
 transport = module_from_spec(spec)
 spec.loader.exec_module(transport)
 require = transport.require
+decode_record = transport.decode_record
 SHA = re.compile(r'[a-f0-9]{40}\Z')
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}\Z')
 KINDS = {'admin': 'postgres', 'preview': 'coordinated_custody'}
@@ -56,29 +56,6 @@ def read_record_bytes(path):
         raw = stream.read(MAX_RECORD+1)
     require(len(raw) <= MAX_RECORD, 'Oversized catalogue record')
     return raw
-
-
-def decode_record(raw):
-    """Require a single interpretation of recovery metadata at every object level."""
-    def unique_fields(pairs):
-        fields = {}
-        for key, value in pairs:
-            require(key not in fields, 'Duplicate recovery record field')
-            fields[key] = value
-        return fields
-
-    def finite_number(token):
-        value = float(token)
-        require(math.isfinite(value), 'Non-finite recovery record number')
-        return value
-
-    try:
-        data = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=finite_number,
-                          parse_float=finite_number)
-    except RecursionError as exc:
-        raise ValueError('Excessive recovery record nesting') from exc
-    require(isinstance(data, dict), 'Expected recovery record object')
-    return data
 
 
 def read(path):
