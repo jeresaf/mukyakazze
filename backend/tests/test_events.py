@@ -708,3 +708,38 @@ def test_paginated_general_prices_use_page_query_without_tier_fanout(full):
             prices = [q['sql'] for q in queries if '"events_price"' in q['sql']]
             assert len(prices) == 1 and 'JOIN "events_price"' in prices[0] and 'LIMIT' in prices[0]
         assert seen == expected
+
+
+def test_listing_permission_checks_are_page_local(monkeypatch):
+    from collections import Counter
+    from events.models import Event
+
+    client, _, editor = staff('Editor', 'page-editor')
+    _, _, owner = staff('Collector', 'page-owner')
+    for creator in (editor, owner, owner):
+        event = Event.objects.create(title='Synthetic page', created_by=creator)
+        Price.objects.create(occurrence=Occurrence.objects.create(event=event))
+    checks = Counter()
+    original = User.has_perm
+
+    def observe(self, permission, *args, **kwargs):
+        if self.pk == editor.pk:
+            checks[permission] += 1
+        return original(self, permission, *args, **kwargs)
+
+    monkeypatch.setattr(User, 'has_perm', observe)
+    page = successful(client.get(URL))
+    assert page['count'] == 3
+    assert all(row['can_edit'] for row in page['results'])
+    assert sum(row['can_review'] for row in page['results']) == 2
+    assert sum(row['can_repeat'] for row in page['results']) == 1
+    assert checks['events.change_occurrence'] == 1
+    assert checks['events.review_occurrence'] == 1
+
+    editor.groups.set([Group.objects.get(name='Collector')])
+    checks.clear()
+    restricted = successful(client.get(URL))
+    assert restricted['count'] == 1
+    assert restricted['results'][0]['can_repeat']
+    assert not restricted['results'][0]['can_review']
+    assert checks['events.review_occurrence'] >= 1

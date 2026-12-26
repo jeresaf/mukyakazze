@@ -1,4 +1,5 @@
 from datetime import timedelta, time
+from functools import cache
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from django.core.paginator import Paginator
@@ -170,7 +171,10 @@ def page_output(rows, user):
     # sibling count or multiplies occurrences with several audit entries.
     series = Occurrence.objects.filter(event_id__in=event_ids).order_by().values('event_id')
     aggregates = {'n': Count('pk')}
-    if user.has_perm('events.review_occurrence'):
+    # Only global permission flags are shared within this response. Keep
+    # ownership, assignment and contribution decisions specific to each row.
+    reader = SimpleNamespace(pk=user.pk, has_perm=cache(user.has_perm))
+    if reader.has_perm('events.review_occurrence'):
         audits = contribution_audits(user).values('target_id')
         aggregates['contributions'] = Count('pk', filter=Q(pk__in=audits))
     counts = {}
@@ -179,7 +183,7 @@ def page_output(rows, user):
         counts[group['event_id']] = group['n']
         if group.get('contributions'):
             contributed.add(group['event_id'])
-    return [output(row, user, price=page_price(row), shared=counts[row.event_id] > 1,
+    return [output(row, reader, price=page_price(row), shared=counts[row.event_id] > 1,
                    historical=row.event_id in contributed,
                    labels={key: getattr(row, key) or '' for key in PAGE_LABELS}) for row in rows]
 
