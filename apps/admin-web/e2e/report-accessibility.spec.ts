@@ -33,7 +33,12 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   let exports = 0;
   await page.route('**/api/v1/admin/reports/export/?*', route => {
     exports++;
-    return route.fulfill({status: 200, body: 'Synthetic download', contentType: 'application/octet-stream'});
+    const attemptNumber = exports;
+    const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if (attemptNumber === 1) return route.fulfill({contentType: 'text/html', body: '<h1>Sign in</h1>'});
+    if (attemptNumber === 2) return route.fulfill({contentType, body: ''});
+    if (attemptNumber === 3) return route.fulfill({contentType, body: 'Invalid workbook'});
+    return route.fulfill({contentType, body: Buffer.from([80, 75, 3, 4, 1])});
   });
   await page.setViewportSize({width: 360, height: 800});
   // Inspect the first DOM exposure, before a retrying locator can mask a focus gap.
@@ -112,6 +117,16 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   await expect(download).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect(requests).toBe(4);
+  const downloads: string[] = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await download.press('Enter');
+    await expect.poll(() => exports).toBe(attempt);
+    await expect(download).toBeEnabled();
+    await expect(page.getByRole('alert')).toContainText('No Excel file was downloaded.');
+    await expect(page.getByText(/download started/)).toHaveCount(0);
+    expect(downloads).toEqual([]);
+  }
   const started = page.waitForEvent('download');
   await download.press('Enter');
   expect((await started).suggestedFilename()).toBe('mukyakazze-operational-report.xlsx');
@@ -137,5 +152,5 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   await expect(feedback).toContainText('Run report to apply the changed dates.');
   await expect(to).toBeFocused();
   expect(requests).toBe(4);
-  expect(exports).toBe(1);
+  expect(exports).toBe(4);
 });

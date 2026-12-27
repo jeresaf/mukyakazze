@@ -11,7 +11,12 @@ test('correcting either date clears export feedback and keeps import errors sepa
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/workbook/export/')) {
       requests.push(url.search);
-      return route.fulfill({body: 'Synthetic download', contentType: 'application/octet-stream'});
+      const attemptNumber = requests.length;
+      const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      if (attemptNumber === 1) return route.fulfill({contentType: 'text/html', body: '<h1>Sign in</h1>'});
+      if (attemptNumber === 2) return route.fulfill({contentType, body: ''});
+      if (attemptNumber === 3) return route.fulfill({contentType, body: 'Invalid workbook'});
+      return route.fulfill({contentType, body: Buffer.from([80, 75, 3, 4, 1])});
     }
     if (url.pathname.endsWith('/workbook/import/')) {
       return route.fulfill({status: 400, json: {message: 'Invalid worksheet'}});
@@ -34,9 +39,19 @@ test('correcting either date clears export feedback and keeps import errors sepa
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(to).toHaveAccessibleDescription('');
   expect(requests).toEqual([]);
+  const downloads: string[] = [];
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await download.press('Enter');
+    await expect.poll(() => requests.length).toBe(attempt);
+    await expect(download).toBeEnabled();
+    await expect(page.getByRole('alert')).toContainText('No Excel file was downloaded.');
+    await expect(page.getByText(/download started/)).toHaveCount(0);
+    expect(downloads).toEqual([]);
+  }
   await download.press('Enter');
   await expect(page.getByRole('status')).toContainText('Excel report download started.');
-  expect(requests).toEqual(['?from=2026-12-20&to=2026-12-21']);
+  expect(requests).toEqual(Array(4).fill('?from=2026-12-20&to=2026-12-21'));
   await to.fill('2026-12-19');
   await expect(page.getByText('Excel report download started.')).toHaveCount(0);
   await page.getByLabel('Workbook', {exact: true}).setInputFiles({
