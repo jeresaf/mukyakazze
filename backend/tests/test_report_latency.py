@@ -213,3 +213,32 @@ def test_queue_components_require_full_valid_reconciled_coverage():
             complete = route == 'report' and paired == 2
             assert component['queue_p95_ms'] == (510 if complete else None)
             assert component['nonqueue_p95_ms'] == (10 if complete else None)
+
+
+def test_worker_queue_distribution_keeps_slots_across_routes_and_omits_identifiers():
+    from io import BytesIO
+    import json
+    from performance_diagnostics import occupancy_evidence
+
+    def record(worker, route, wait):
+        return (json.dumps(dict(muk='fixture_occupancy', worker=worker, request_type=route,
+                                queue_ms=wait, status=200, occupancy_ms=20,
+                                private='secret'), separators=(',', ':')) + '\n').encode()
+
+    log = BytesIO(b'noise\n' + record(98231, 'report', 490) + record(98231, 'report', 420)
+                  + record(87123, 'report', 10) + record(98231, 'listing', 60))
+    result = occupancy_evidence(log)
+    assert result['report']['p95_ms'] == 20
+    assert result['report']['requests'] == 3
+    assert result['report']['worker_queues'] == [
+        {'slot': 1, 'requests': 1, 'queue_p95_ms': 10},
+        {'slot': 2, 'requests': 2, 'queue_p95_ms': 490},
+    ]
+    assert result['listing']['worker_queues'] == [{'slot': 2, 'requests': 1, 'queue_p95_ms': 60}]
+    assert all(value not in str(result) for value in ('secret', '98231', '87123'))
+
+    for invalid in (None, True, -1, float('nan'), float('inf')):
+        partial = BytesIO(record(98231, 'report', 490) + record(87123, 'report', invalid))
+        report = occupancy_evidence(partial)['report']
+        assert report['requests'] == 2
+        assert 'worker_queues' not in report

@@ -53,7 +53,8 @@ class ObservedWorker(ThreadWorker):
             queued = conn.muk_queued_at
             dispatches = conn.muk_dispatches
             reused = getattr(conn, 'muk_http_handled', False)
-        token = worker_wait.set((admitted - conn.muk_queued_at) / 1e6)
+        queue_ms = (admitted - conn.muk_queued_at) / 1e6
+        token = worker_wait.set(queue_ms)
         with self._guard:
             self._waiting -= 1
             self._active += 1
@@ -76,7 +77,8 @@ class ObservedWorker(ThreadWorker):
                      redispatched=dispatches > 1, reused=reused and served,
                      post_http_unparsed=reused and not served, route=observation.get('request_type', 'unparsed'))
             if observation is not None and 'request_type' in observation:
-                emit('fixture_occupancy', request_type=observation['request_type'], status=observation.get('status', 0),
+                emit('fixture_occupancy', worker=self.pid, queue_ms=round(queue_ms, 3),
+                     request_type=observation['request_type'], status=observation.get('status', 0),
                      occupancy_ms=milliseconds(started), **{key: observation[key] for key in ('active_at_enqueue', 'queued_at_enqueue')})
             with self._guard:
                 self._active -= 1

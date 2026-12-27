@@ -243,12 +243,32 @@ def occupancy_evidence(log):
     from performance_qualification import summarize
 
     samples = defaultdict(list)
+    queues = defaultdict(lambda: defaultdict(list))
+    workers = set()
     log.seek(0)
     for raw in log:
         if raw.startswith(b'{"muk":"fixture_occupancy",'):
             item = json.loads(raw)
-            samples[item['request_type']].append((item['status'], item['occupancy_ms']))
-    return {label: summarize(rows) for label, rows in samples.items()}
+            label = item['request_type']
+            samples[label].append((item['status'], item['occupancy_ms']))
+            worker, wait = item.get('worker'), item.get('queue_ms')
+            if (type(worker) is int and worker > 0 and type(wait) in (int, float)
+                    and 0 <= wait < float('inf')):
+                workers.add(worker)
+                queues[label][worker].append((item['status'], wait))
+
+    # Slots identify the same worker across route classes within one run only.
+    # Never publish a partial distribution or fabricate zeros for older traces.
+    slots = {worker: slot for slot, worker in enumerate(sorted(workers), 1)}
+    result = {label: summarize(rows) for label, rows in samples.items()}
+    for label, by_worker in queues.items():
+        if sum(map(len, by_worker.values())) == len(samples[label]):
+            result[label]['worker_queues'] = [
+                {'slot': slots[worker], 'requests': len(rows),
+                 'queue_p95_ms': summarize(rows)['p95_ms']}
+                for worker, rows in sorted(by_worker.items())
+            ]
+    return result
 
 
 def system_counters():
