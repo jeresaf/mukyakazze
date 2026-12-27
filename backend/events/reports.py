@@ -118,14 +118,16 @@ def report_snapshot(user, start, end):
                 occurrence_id__in=active_ids,
                 action__in=['submit', 'review', 'verify', 'return', 'reject', 'reopen'],
             ).order_by('occurrence_id', 'version')
-            .values(*history_fields)[:20001]
+            # Materialize compact named rows under the lock. Editors never
+            # receive the actor column, even in the internal snapshot.
+            .values_list(*history_fields, named=True)[:20001]
         )
     if len(decisions)>20000:
         raise serializers.ValidationError('More than 20000 review actions; narrow the report dates.')
     users = None
     if include_staff:
         actor_ids = {r[key] for r in active for key, _ in STAFF_DIMENSIONS if r[key]}
-        actor_ids.update(d['actor_id'] for d in decisions if d['action'] == 'verify')
+        actor_ids.update(d.actor_id for d in decisions if d.action == 'verify')
         users = dict(User.objects.filter(pk__in=actor_ids).values_list('pk', 'display_name'))
     issue_rows = None
     if issue_cohort is not None:
@@ -151,12 +153,12 @@ def build_report(user, params):
         dates[r['editorial_date']] += r['occurrence_count']
     last_submit = {}; durations = []; actions = Counter()
     for d in decisions:
-        key,action = d['occurrence_id'],d['action']; actions[action]+=1
-        if action=='submit': last_submit[key]=d['created_at']
+        key,action = d.occurrence_id,d.action; actions[action]+=1
+        if action=='submit': last_submit[key]=d.created_at
         elif action in ('verify','return','reject','reopen'):
             submitted = last_submit.pop(key,None)
-            if action=='verify' and submitted is not None and submitted<=d['created_at']:
-                durations.append((d['created_at']-submitted).total_seconds()/3600)
+            if action=='verify' and submitted is not None and submitted<=d.created_at:
+                durations.append((d.created_at-submitted).total_seconds()/3600)
     report = {'from':start.isoformat(),'to':end.isoformat(),'active':active_count,'cancelled':total-active_count,
               'by_status':[{'label':s,'count':statuses[s]} for s,_ in STATES],
               'categories':breakdown(active,'event__category_id',['event__category__label']),
@@ -171,7 +173,7 @@ def build_report(user, params):
             for key,label in STAFF_DIMENSIONS:
                 if r[key]: staff[r[key]][label]+=r['occurrence_count']
         for d in decisions:
-            if d['action']=='verify': staff[d['actor_id']]['verify_actions']+=1
+            if d.action=='verify': staff[d.actor_id]['verify_actions']+=1
         fields = ('creator_occurrences','current_submissions','collection_assignments','review_assignments','verify_actions')
         report['staff']=[{'id':str(k),'label':users[k] or str(k),**{f:v[f] for f in fields}} for k,v in sorted(staff.items(),key=lambda x:str(x[0])) if k in users]
     return report

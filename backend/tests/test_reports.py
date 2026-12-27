@@ -545,3 +545,23 @@ def test_editor_category_lookup_boundary_matches_joined_report(occurrences, size
     assert ('JOIN "events_event"' in grouped[0]) is not use_lookup
     if use_lookup:
         assert grouped[0].count('FROM "events_event"') == 1
+
+
+@pytest.mark.parametrize('role', ['Editor', 'Administrator'])
+def test_compact_review_snapshot_preserves_role_and_version_order(occurrences, role):
+    from events.reports import report_snapshot
+
+    _, _, user = staff(role)
+    row = occurrences[0]
+    verified = Verification.objects.create(occurrence=row, actor=user, action='verify',
+                                           reason='Private verification detail', version=3)
+    submitted = Verification.objects.create(occurrence=row, actor=row.event.created_by,
+                                            action='submit', reason='Private source', version=2)
+    _, _, history, _, _ = report_snapshot(user, row.editorial_date, row.editorial_date)
+    assert all(isinstance(item, tuple) for item in history)
+    fields = ('occurrence_id', 'action', 'created_at')
+    if role == 'Administrator':
+        fields += ('actor_id',)
+    assert [item for item in history if item.occurrence_id == row.pk] == [
+        tuple(getattr(decision, name) for name in fields) for decision in (submitted, verified)
+    ]
