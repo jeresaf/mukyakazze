@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { TableScroll } from './WorkspaceControls';
 
@@ -25,6 +25,11 @@ export function EditorialWorkbook({ onImported }: { onImported: (issue: string) 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const previewButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (error && !busy && document.activeElement === document.body) previewButton.current?.focus();
+  }, [error, busy]);
+
   async function run(mode: 'preview' | 'commit') {
     if (!file || (mode === 'commit' && (!preview?.token || !confirmed))) return;
     const body = new FormData();
@@ -48,7 +53,13 @@ export function EditorialWorkbook({ onImported }: { onImported: (issue: string) 
         onImported(result.issue);
       }
     } catch (reason) {
-      setError(String(reason));
+      if (mode === 'commit') {
+        setPreview(undefined);
+        setConfirmed(false);
+        setError(String(reason) + ' Check the issue directory, then preview again before retrying.');
+      } else {
+        setError(String(reason));
+      }
     } finally {
       setBusy(false);
     }
@@ -59,16 +70,17 @@ export function EditorialWorkbook({ onImported }: { onImported: (issue: string) 
     <p id="editorial-workbook-help">Use the version 1 template or export an existing issue. Match verified occurrences by ID and revision.
       An import creates or replaces draft selections and requires independent editorial approval afterward.</p>
     <a href={download}>Download editorial template</a>
-    <label>Editorial workbook <input type="file" accept=".xlsx" disabled={busy} aria-describedby="editorial-workbook-help"
+    <label>Editorial workbook <input type="file" accept=".xlsx" disabled={busy} aria-describedby={error ? 'editorial-workbook-help editorial-import-error' : 'editorial-workbook-help'}
       onChange={event => {
         setFile(event.target.files?.[0]);
         setPreview(undefined);
         setConfirmed(false);
         setError('');
       }}/></label>
-    <button type="button" disabled={!file || busy} onClick={() => void run('preview')}>Preview editorial workbook</button>
+    <button ref={previewButton} type="button" aria-describedby={error ? 'editorial-import-error' : undefined}
+      disabled={!file || busy} onClick={() => void run('preview')}>Preview editorial workbook</button>
     {busy && <p role="status">Processing editorial workbook…</p>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p id="editorial-import-error" role="alert">{error}</p>}
     {preview && <>
       <p role="status">Issue {preview.issue_number ?? 'unresolved'} · {preview.week_start} · {preview.roster} roster entries · {preview.teasers} teasers</p>
       <p>{preview.previous_version === null ? 'Create a new issue' : `Replace draft selections in revision ${preview.previous_version}`}.
