@@ -261,6 +261,10 @@ def locked(user, pk, *, action=None):
             # here and still lock and validate the assets after authorization.
             attachments = EventAttachment.objects.filter(occurrence_id=OuterRef('pk')).order_by()
             rows = rows.annotate(action_asset_ids=ArraySubquery(attachments.values('asset_id')))
+        else:
+            # The directory lock fences catalog edits. Read only display labels
+            # for transitions that do not require locked reference validation.
+            rows = rows.annotate(**PAGE_LABELS)
         return get_object_or_404(rows.select_for_update(of=('self',)), pk=pk)
     return get_object_or_404(rows.select_for_update(), pk=pk)
 
@@ -456,7 +460,8 @@ class EventAction(APIView):
             row.event.promoter = refs.get('promoter_id')
             row.venue = refs['venue_id']
             row.poster = refs.get('poster_id')
-        return Response(output(row, request.user, price=price, shared=row.has_sibling))
+        labels = None if refs is not None else {key: getattr(row, key) or '' for key in PAGE_LABELS}
+        return Response(output(row, request.user, price=price, shared=row.has_sibling, labels=labels))
 
 class EventHistory(generics.GenericAPIView):
     permission_classes=[EventAccess]

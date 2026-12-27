@@ -767,3 +767,36 @@ def test_listing_permission_checks_are_page_local(monkeypatch):
     assert restricted['results'][0]['can_repeat']
     assert not restricted['results'][0]['can_review']
     assert checks['events.review_occurrence'] >= 1
+
+
+@pytest.mark.parametrize('with_media', [False, True])
+def test_review_and_cancel_project_labels_inside_occurrence_lock(full, with_media):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    collector, token, _ = staff('Collector', 'label-owner')
+    reviewer, csrf, _ = staff('Verifier', 'label-reviewer')
+    if with_media:
+        admin, admin_token, _ = staff('Administrator', 'label-admin')
+        full['poster_id'] = make_event_image(admin, admin_token, 'poster')
+    else:
+        full.pop('promoter_id')
+    row = successful(action(collector, token, draft(collector, token, full), 'submit'))
+    for step in ('review', 'cancel', 'restore'):
+        with CaptureQueriesContext(connection) as queries:
+            row = successful(action(reviewer, csrf, row, step, reason='Synthetic transition'))
+        reads = [q['sql'] for q in queries if q['sql'].startswith('SELECT')]
+        assert not any('FROM "catalog_' in sql for sql in reads)
+        assert not any('"catalog_mediaasset"."content"' in sql for sql in reads)
+        assert any('FOR UPDATE OF "events_occurrence"' in sql and 'AS "poster_name"' in sql
+                   for sql in reads)
+        detail = reviewer.get(URL + row['id'] + '/')
+        if step == 'restore':
+            # Restoration returns the occurrence to the collector's private drafts.
+            assert row['status'] == 'DRAFT'
+            assert detail.status_code == 404
+            owner_view = successful(collector.get(URL + row['id'] + '/'))
+            for key in ('category_name', 'promoter_name', 'venue_name', 'area_name', 'poster_name'):
+                assert row[key] == owner_view[key]
+        else:
+            assert row == successful(detail)
