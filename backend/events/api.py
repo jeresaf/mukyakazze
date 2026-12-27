@@ -2,6 +2,7 @@ from datetime import timedelta, time
 from functools import cache
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+from django.contrib.postgres.expressions import ArraySubquery
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Count, Exists, F, FilteredRelation, OuterRef, Q
@@ -16,7 +17,7 @@ from accounts.services import audit
 from accounts.models import AuditEvent
 from catalog.directory import directory_lock
 from catalog.models import Category, Venue, Promoter, MediaAsset
-from .models import Event, Occurrence, Price, Verification, STATES, PRICE_TYPES
+from .models import Event, EventAttachment, Occurrence, Price, Verification, STATES, PRICE_TYPES
 
 KAMPALA = ZoneInfo('Africa/Kampala')
 EVENT_FIELDS = ('title','category_id','promoter_id','description')
@@ -98,8 +99,9 @@ def can_review(user, row, *, historical=None):
     return (user.has_perm('events.review_occurrence') and not is_contributor(user, row, historical=historical)
             and row.assigned_reviewer_id in (None, user.pk))
 
-def validate_attachments(row, poster_id):
-    ids = list(row.attachments.values_list('asset_id', flat=True))
+def validate_attachments(row, poster_id, *, ids=None):
+    if ids is None:
+        ids = list(row.attachments.values_list('asset_id', flat=True))
     if poster_id in ids:
         raise serializers.ValidationError({'poster_id':'The main poster cannot also be an additional image.'})
     if len(list(MediaAsset.objects.select_for_update().filter(pk__in=ids, is_active=True, kind__in=['poster','photo']).values_list('pk', flat=True))) != len(ids):
@@ -245,15 +247,20 @@ def current(row, *, price=None):
         price = row.prices.get(tier='General')
     return {**{k:getattr(row.event,k) for k in EVENT_FIELDS}, **{k:getattr(row,k) for k in OCC_FIELDS}, **{k:getattr(price,v) for k,v in PRICE_FIELDS.items()}}
 
-def locked(user, pk, *, for_action=False):
+def locked(user, pk, *, action=None):
     # Lock only the occurrence first; joined nullable references cannot be FOR UPDATE locked.
     permitted = scope(user).filter(pk=pk).values('pk')
     rows = Occurrence.objects.filter(pk__in=permitted)
-    if for_action:
+    if action is not None:
         # The directory lock fences series edits. Actions never change event
         # membership. Include hidden siblings just as detail output does.
         siblings = Occurrence.objects.filter(event_id=OuterRef('event_id')).exclude(pk=OuterRef('pk'))
         rows = rows.select_related('event').annotate(has_sibling=Exists(siblings))
+        if action in ('submit', 'verify'):
+            # Attachment writers also take the directory lock. Read only IDs
+            # here and still lock and validate the assets after authorization.
+            attachments = EventAttachment.objects.filter(occurrence_id=OuterRef('pk')).order_by()
+            rows = rows.annotate(action_asset_ids=ArraySubquery(attachments.values('asset_id')))
         return get_object_or_404(rows.select_for_update(of=('self',)), pk=pk)
     return get_object_or_404(rows.select_for_update(), pk=pk)
 
@@ -406,7 +413,7 @@ class EventAction(APIView):
     @transaction.atomic
     def post(self,request,pk):
         data=ActionInput(data=request.data);data.is_valid(raise_exception=True);v=data.validated_data
-        directory_lock(); row=locked(request.user,pk,for_action=True)
+        directory_lock(); row=locked(request.user,pk,action=v['action'])
         action=v['action']; reason=v.get('reason',''); method=v.get('method',''); evidence=v.get('evidence','')
         reviewer=request.user.has_perm('events.review_occurrence')
         manage=request.user.has_perm('events.manage_all_occurrences')
@@ -435,7 +442,7 @@ class EventAction(APIView):
             if action in ('submit','verify'):
                 price = row.prices.get(tier='General')
                 refs = validate_values(current(row, price=price), exclude=row.pk, complete=True)
-                validate_attachments(row, row.poster_id)
+                validate_attachments(row, row.poster_id, ids=row.action_asset_ids)
             if action=='submit':row.submitted_by=request.user
             row.status=new
         row.version+=1;row.save()

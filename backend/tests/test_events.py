@@ -339,6 +339,27 @@ def test_attachment_validation_and_archived_asset(full):
     assert attachments(c,t,row,[]).status_code==409
 
 
+@pytest.mark.parametrize('image_count', [1, 12])
+def test_verify_rechecks_additional_image_after_review(full, image_count):
+    admin, admin_token, _ = staff('Administrator', 'image-manager')
+    owner, token, _ = staff('Collector', 'owner')
+    reviewer, review_token, _ = staff('Verifier', 'reviewer')
+    photos = [make_event_image(admin, admin_token) for _ in range(image_count)]
+    row = successful(attachments(owner, token, draft(owner, token, full), photos))
+    row = successful(action(owner, token, row, 'submit'))
+    row = successful(action(reviewer, review_token, row, 'review', reason='Independent'))
+    result = write(admin, admin_token, 'patch', BASE + 'media/' + photos[-1] + '/',
+                   {'expected_version': 1, 'is_active': False})
+    assert result.status_code == 200
+    rejected = action(reviewer, review_token, row, 'verify', reason='Confirmed',
+                      method='Call', evidence='Synthetic')
+    assert rejected.status_code == 400 and 'attachments' in rejected.json()['fields']
+    saved = Occurrence.objects.get(pk=row['id'])
+    assert (saved.status, saved.version) == ('UNDER_REVIEW', row['version'])
+    assert not Verification.objects.filter(occurrence=saved, action='verify').exists()
+    assert not AuditEvent.objects.filter(target_id=saved.pk, action='event_verify').exists()
+
+
 def test_media_editor_cannot_verify_after_reassignment(full):
     c,t,_=staff('Collector','owner'); a,at,_=staff('Administrator','admin'); v,vt,verifier=staff('Verifier','contributor'); other,ot,_=staff('Verifier','other')
     photo=make_event_image(a,at); row=draft(c,t,full)
@@ -604,6 +625,9 @@ def test_submission_and_verification_reuse_locked_inputs(full, with_media):
         assert not any('FROM "events_event"' in sql for sql in reads)
         assert not any('COUNT(' in sql and 'FROM "events_occurrence"' in sql for sql in reads)
         assert any('FOR UPDATE OF "events_occurrence"' in sql for sql in reads)
+        attachment_reads = [sql for sql in reads if 'FROM "events_eventattachment"' in sql]
+        assert len(attachment_reads) == 1
+        assert 'FOR UPDATE OF "events_occurrence"' in attachment_reads[0]
         catalog_reads = [sql for sql in reads if 'FROM "catalog_' in sql]
         counts.append((sum('FROM "events_price"' in sql for sql in reads), len(catalog_reads)))
         assert all("FOR UPDATE" in sql for sql in catalog_reads)
