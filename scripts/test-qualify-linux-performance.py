@@ -82,6 +82,14 @@ def fixture(arm):
         'report': measure(waves * 24 - downloads, budget=500), 'create': measure(writes, '201', 1000),
         'publication_download': measure(downloads), 'custody': measure(waves),
     })
+    if duration > 120:
+        # Synthetic edition becomes available at wave 1.
+        endurance['measurements'].update(
+            listing=measure(waves * 12 - downloads // 4, budget=500),
+            date_filter=measure(waves * 16 - downloads // 2, budget=500),
+            report=measure(waves * 16 - downloads // 4 - (waves - 1), budget=500),
+            compile=measure(waves - 1), workbook_export=measure(waves // 12),
+            custody=measure(waves - waves // 12))
     endurance.update(requested_duration_seconds=duration, duration_seconds=duration, interval_seconds=5,
                      waves_completed=waves, waves=waves, write_count=writes, download_count=downloads,
                      diagnostics={'request_p95': {}, 'report_latency': {'matched_reads': {}}})
@@ -270,6 +278,51 @@ class EvidenceTests(unittest.TestCase):
                         matched[route]['worker-queue-ms'] += 1
                     elif case == 'boolean':
                         observed['sql-ms'] = True
+                    self.assertFalse(evidence.report_passed(report, arm, 0))
+
+    def test_extended_routes_allow_variable_edition_readiness(self):
+        # Simulate client choices rather than copying the validator's equations.
+        from collections import Counter
+
+        for waves in (180, 720):
+            for ready in (0, 1, 2, 5, 6, 7, waves // 2):
+                counts = Counter()
+                transfers = 0
+                for wave in range(waves):
+                    for client in range(50):
+                        if client == 49:
+                            route = 'workbook_export' if wave % 12 == 0 else 'custody'
+                        elif client == 47 and wave >= ready:
+                            route = 'compile'
+                        elif client in (4, 5, 6, 7) and wave >= ready and wave % 2 == 0:
+                            route = 'publication_download'
+                            transfers += int(client == 4 and wave % 6 == 0)
+                        elif client % 12 == 0:
+                            route = 'create'
+                        else:
+                            route = ('listing', 'date_filter', 'report')[client % 3]
+                        counts[route] += 1
+                section = {'measurements': {k: measure(v) for k, v in counts.items()},
+                           'maximum_transfer': measure(transfers)}
+                self.assertTrue(evidence.extended_routes_passed(section, waves))
+                section['maximum_transfer']['requests'] -= 1
+                self.assertFalse(evidence.extended_routes_passed(section, waves))
+
+    def test_extended_routes_cannot_substitute_for_each_other(self):
+        for lane in ('endurance-15m', 'endurance-60m-1', 'endurance-60m-2'):
+            arm = evidence.definition(lane, COMMIT)
+            for source, target in [('workbook_export', 'custody'), ('compile', 'custody'),
+                                   ('date_filter', 'report'), ('listing', 'date_filter')]:
+                with self.subTest(lane=lane, source=source):
+                    report = fixture(arm)
+                    self.assertTrue(evidence.report_passed(report, arm, 0))
+                    section = report['publication_endurance']
+                    routes = section['measurements']
+                    for key, delta in ((source, -1), (target, 1)):
+                        routes[key]['requests'] += delta
+                        routes[key]['statuses']['200'] += delta
+                        if key in section['diagnostics']['request_p95']:
+                            section['diagnostics']['request_p95'][key]['requests_observed'] += delta
                     self.assertFalse(evidence.report_passed(report, arm, 0))
 
     def test_hour_exact_populations_and_latency(self):

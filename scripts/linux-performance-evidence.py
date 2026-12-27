@@ -161,6 +161,32 @@ def backup_overlap_passed(endurance):
     return not any(remaining.values())
 
 
+def extended_routes_passed(endurance, waves):
+    """Reconcile the 50-client schedule independently of the reported totals."""
+    routes = endurance['measurements']
+    # Client 47 switches from reporting to compiling when the edition is
+    # ready, no later than halfway. The final wave is odd. Four recipients
+    # replace one listing, two date filters and one report on each even wave.
+    compiled = routes['compile']['requests']
+    if not waves // 2 <= compiled <= waves:
+        return False
+    delivery_waves = compiled // 2
+    exports = waves // 12  # Client 49 replaces custody every twelfth wave.
+    expected = {
+        'listing': 12 * waves - delivery_waves,
+        'date_filter': 16 * waves - 2 * delivery_waves,
+        'report': 16 * waves - compiled - delivery_waves,
+        'create': 5 * waves,
+        'compile': compiled,
+        'publication_download': 4 * delivery_waves,
+        'workbook_export': exports,
+        'custody': waves - exports,
+    }
+    return (routes.keys() == expected.keys()
+            and all(routes[key]['requests'] == count for key, count in expected.items())
+            and endurance['maximum_transfer']['requests'] == compiled // 6)
+
+
 def read_diagnostics_passed(endurance):
     diagnostics = endurance['diagnostics']
     matched = diagnostics['report_latency']['matched_reads']
@@ -249,6 +275,8 @@ def report_passed(report, workload, exit_code, transport=None):
                 or endurance['measurements']['publication_download']['requests'] != endurance['download_count']):
             return False
         if duration > 120:
+            if not extended_routes_passed(endurance, waves):
+                return False
             transfer = endurance['maximum_transfer']
             count = transfer['requests']
             if (not measurement(transfer, count, '200') or count < duration // 60
