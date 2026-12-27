@@ -329,3 +329,37 @@ def test_session_expires_while_acquiring_publication_lock(
     monkeypatch.setattr(Session, 'from_db', staticmethod(after_lock))
     with pytest.raises(PermissionDenied, match='fresh multi-factor'):
         service.current_actor(request, permission)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('deadline', ['session', 'step_up'])
+def test_expiry_after_outbox_write_rolls_back_publication(
+        granted_actor, publication_client, monkeypatch, deadline):
+    actor, grants, _ = granted_actor
+    grants.add(Permission.objects.get(content_type__app_label='publishing',
+                                      codename='suspend_public_magazine'))
+    client, _, issue_id = publication_client
+    request = SimpleNamespace(user=actor, session=client.session)
+    before = timezone.now()
+    if deadline == 'session':
+        Session.objects.filter(session_key=request.session.session_key).update(
+            expire_date=before + timedelta(seconds=1))
+    elapsed = 1 if deadline == 'session' else STEP_UP_SECONDS + 1
+    monkeypatch.setattr(timezone, 'now', lambda: before)
+    initial = MagazineStream.objects.values().get(pk=1)
+    original = magazine.append
+    written = []
+
+    def delayed_append(stream, operation):
+        original(stream, operation)
+        written.append(stream.sequence)
+        monkeypatch.setattr(timezone, 'now', lambda: before + timedelta(seconds=elapsed))
+
+    monkeypatch.setattr(magazine, 'append', delayed_append)
+    values = {'action': 'suspend', 'reason': 'Synthetic suspension', 'request_id': uuid4()}
+    with pytest.raises(PermissionDenied, match='fresh multi-factor'):
+        magazine.command(request, issue_id, values)
+    assert written == [initial['sequence'] + 1]
+    assert MagazineStream.objects.values().get(pk=1) == initial
+    assert not MagazineOutbox.objects.filter(sequence=written[0]).exists()
+    assert not MagazineDecision.objects.filter(request_id=values['request_id']).exists()

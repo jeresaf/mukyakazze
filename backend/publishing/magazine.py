@@ -13,7 +13,7 @@ from editorial.readiness import CONTRIBUTIONS
 
 from .magazine_source import binding, require_rights, stage, verified_cover, verified_pdf
 from .models import MagazineDecision, MagazineOutbox, MagazineRevision, MagazineStream, MagazineSubject, Stream
-from .service import current_actor, has, state
+from .service import check_freshness, has, locked_authority, state
 from .source import Conflict, lock_sources
 from .wire import MAX_SEQUENCE, digest, magazine_environment
 
@@ -109,7 +109,7 @@ def command(request, issue_id, values):
     stream = lock_stream()
     epoch = Stream.objects.values_list('permission_epoch', flat=True).get(pk=1)
     action = values['action']
-    actor = current_actor(request, PERMISSIONS[action])
+    actor, expires_at = locked_authority(request, PERMISSIONS[action])
     identity = {key: str(value) if key in {'request_id', 'custody', 'revision', 'rights_until'} else value
                 for key, value in values.items()}
     checksum = digest({'issue': str(issue_id), 'command': identity})
@@ -176,7 +176,9 @@ def command(request, issue_id, values):
             stream.save(update_fields=['active', 'active_ordinal'])
         else:
             withdraw(stream, revision)
-    return MagazineDecision.objects.create(
+    decision = MagazineDecision.objects.create(
         request_id=values['request_id'], revision=revision, actor=actor, generation=actor.session_version,
         permission_epoch=epoch, action=action, reason=values['reason'], command_digest=checksum,
     )
+    check_freshness(request, expires_at)
+    return decision

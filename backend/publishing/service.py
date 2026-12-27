@@ -75,14 +75,24 @@ def reconcile(stream):
 
 
 def current_actor(request, permission):
+    return locked_authority(request, permission)[0]
+
+
+def check_freshness(request, expires_at):
+    # The row lock protects persisted state but cannot stop either clock.
+    if expires_at <= timezone.now() or not step_up_valid(request):
+        raise PermissionDenied('Current publication permission and fresh multi-factor verification are required.')
+
+
+def locked_authority(request, permission):
     actor = User.objects.get(pk=request.user.pk)
     session = Session.objects.select_for_update().filter(
         session_key=request.session.session_key, expire_date__gt=timezone.now(),
     ).first()
-    if (not has(actor, permission) or actor.session_version != request.user.session_version or not session
-            # The SQL cutoff was captured before waiting for the session lock.
-            or session.expire_date <= timezone.now() or not step_up_valid(request)):
+    if not has(actor, permission) or actor.session_version != request.user.session_version or not session:
         raise PermissionDenied('Current publication permission and fresh multi-factor verification are required.')
+    # The SQL cutoff was captured before waiting for the session lock.
+    check_freshness(request, session.expire_date)
     # Authentication may have cached the session before the publication lock.
     # Recheck the locked MFA state, including types (1 == True == 1.0).
     persisted = session.get_decoded()
@@ -99,7 +109,7 @@ def current_actor(request, permission):
             or type(persisted.get('security_step_up')) is not int
             or persisted.get('security_step_up') != request.session.get('security_step_up')):
         raise PermissionDenied('Publication session changed.')
-    return actor
+    return actor, session.expire_date
 
 
 def independent(actor, row, verification, revision):
@@ -112,7 +122,7 @@ def command(request, occurrence_id, values):
     lock_sources()
     stream = Stream.objects.select_for_update().get(pk=1)
     action = values['action']
-    actor = current_actor(request, PERMISSIONS[action])
+    actor, expires_at = locked_authority(request, PERMISSIONS[action])
     request_id = values['request_id']
     binding = digest({'occurrence': str(occurrence_id), 'command': {
         name: str(value) if name in ('request_id', 'revision') else value for name, value in values.items()
@@ -192,4 +202,5 @@ def command(request, occurrence_id, values):
     Decision.objects.create(request_id=request_id, revision=revision, actor=actor, generation=actor.session_version,
                             permission_epoch=stream.permission_epoch, action=action,
                             reason=values['reason'], command_digest=binding)
+    check_freshness(request, expires_at)
     return revision
