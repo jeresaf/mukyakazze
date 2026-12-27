@@ -35,6 +35,7 @@ test('correcting either date clears export feedback and keeps import errors sepa
   await to.fill('2026-12-21');
   await download.press('Enter');
   await expect(to).toHaveAccessibleDescription('The end date must be on or after the start date.');
+  await expect(to).toBeFocused();
   await from.fill('2026-12-20');
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(to).toHaveAccessibleDescription('');
@@ -45,12 +46,15 @@ test('correcting either date clears export feedback and keeps import errors sepa
     await download.press('Enter');
     await expect.poll(() => requests.length).toBe(attempt);
     await expect(download).toBeEnabled();
+    await expect(download).toBeFocused();
+    await expect(download).toHaveAccessibleDescription(/No Excel file was downloaded/);
     await expect(page.getByRole('alert')).toContainText('No Excel file was downloaded.');
     await expect(page.getByText(/download started/)).toHaveCount(0);
     expect(downloads).toEqual([]);
   }
   await download.press('Enter');
   await expect(page.getByRole('status')).toContainText('Excel report download started.');
+  await expect(download).toHaveAccessibleDescription('');
   expect(requests).toEqual(Array(4).fill('?from=2026-12-20&to=2026-12-21'));
   await to.fill('2026-12-19');
   await expect(page.getByText('Excel report download started.')).toHaveCount(0);
@@ -59,7 +63,38 @@ test('correcting either date clears export feedback and keeps import errors sepa
   });
   await page.getByRole('button', {name: 'Preview workbook'}).press('Enter');
   await expect(page.getByRole('alert')).toBeVisible();
+  const preview = page.getByRole('button', {name: 'Preview workbook'});
+  const file = page.getByLabel('Workbook', {exact: true});
+  await expect(preview).toBeFocused();
+  await expect(preview).toHaveAccessibleDescription(/Invalid worksheet/);
+  await expect(file).toHaveAccessibleDescription(/XLSX only.*Invalid worksheet/);
   await expect(to).toHaveAccessibleDescription('');
   await to.fill('2026-12-21');
   await expect(page.getByRole('alert')).toBeVisible();
+  await file.setInputFiles([]);
+  await expect(preview).toHaveAccessibleDescription('');
+  await expect(file).not.toHaveAccessibleDescription(/Invalid worksheet/);
+});
+
+test('delayed export failure respects keyboard navigation away from the form', async ({page}) => {
+  await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
+    user: {display_name: 'Sample editor', roles: ['Editor']},
+    security: {mode: 'off', strong: false, stage: null},
+    permissions: {view_events: true, manage_events: true, create_events: true},
+  }}));
+  await page.route('**/api/v1/admin/events/**', route => route.fulfill({json: {
+    count: 0, results: [], active: 0, cancelled: 0, by_status: {},
+  }}));
+  const navigation = page.getByRole('navigation', {name: 'Admin navigation'})
+    .getByRole('button', {name: 'Excel import & export'});
+  await page.route('**/api/v1/admin/events/workbook/export/**', async route => {
+    await navigation.focus();
+    await route.fulfill({status: 403});
+  });
+  await page.goto('/');
+  await navigation.press('Enter');
+  const download = page.getByRole('button', {name: 'Download Excel report'});
+  await download.press('Enter');
+  await expect(download).toHaveAccessibleDescription(/Export failed/);
+  await expect(navigation).toBeFocused();
 });
