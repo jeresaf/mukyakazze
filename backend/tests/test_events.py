@@ -800,3 +800,30 @@ def test_review_and_cancel_project_labels_inside_occurrence_lock(full, with_medi
                 assert row[key] == owner_view[key]
         else:
             assert row == successful(detail)
+
+
+def test_review_history_read_once_per_action_and_rechecked_for_hidden_siblings(full):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    owner, token, _ = staff('Collector', 'history-owner')
+    reviewer, csrf, user = staff('Verifier', 'history-reviewer')
+    row = successful(action(owner, token, draft(owner, token, full), 'submit'))
+    sibling = Occurrence.objects.create(event_id=row['event_id'])
+    Price.objects.create(occurrence=sibling)
+    assert reviewer.get(URL + str(sibling.pk) + '/').status_code == 404
+    with CaptureQueriesContext(connection) as queries:
+        row = successful(action(reviewer, csrf, row, 'review', reason='Independent'))
+    reads = [q['sql'] for q in queries if 'FROM "accounts_auditevent"' in q['sql']
+             and 'event_updated' in q['sql']]
+    assert len(reads) == 1
+    assert row['can_review'] is True
+    assert row == successful(reviewer.get(URL + row['id'] + '/'))
+
+    AuditEvent.objects.create(actor=user, action='event_updated', target_id=sibling.pk)
+    denied = action(reviewer, csrf, row, 'verify', reason='Checked', method='Call', evidence='Synthetic')
+    assert denied.status_code == 403
+    saved = Occurrence.objects.get(pk=row['id'])
+    assert (saved.status, saved.version) == ('UNDER_REVIEW', row['version'])
+    assert not Verification.objects.filter(occurrence=saved, action='verify').exists()
+    assert not AuditEvent.objects.filter(target_id=saved.pk, action='event_verify').exists()

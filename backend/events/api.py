@@ -421,10 +421,16 @@ class EventAction(APIView):
         action=v['action']; reason=v.get('reason',''); method=v.get('method',''); evidence=v.get('evidence','')
         reviewer=request.user.has_perm('events.review_occurrence')
         manage=request.user.has_perm('events.manage_all_occurrences')
+        historical = None
         if action=='submit':allowed=can_edit(request.user,row)
         elif action=='reopen':allowed=manage
         elif action in ('cancel','restore'):allowed=reviewer
-        else:allowed=can_review(request.user,row)
+        else:
+            # Only reuse within this locked review transition. Its audit entry
+            # is not a contribution. Submission must read its own new history.
+            if reviewer:
+                historical = is_contributor(request.user, row)
+            allowed = can_review(request.user, row, historical=historical)
         if not allowed:return Response({'code':'forbidden','message':'This action is not permitted. Self-review is not allowed.'},status=403)
         if stale(row,v['expected_version']):return conflict()
         transitions={'submit':(('DRAFT','RETURNED'),'SUBMITTED'),'review':(('SUBMITTED',),'UNDER_REVIEW'),'verify':(('UNDER_REVIEW',),'VERIFIED'),'return':(('SUBMITTED','UNDER_REVIEW'),'RETURNED'),'reject':(('UNDER_REVIEW',),'REJECTED'),'reopen':(('VERIFIED','REJECTED','SUBMITTED','UNDER_REVIEW'),'DRAFT')}
@@ -461,7 +467,8 @@ class EventAction(APIView):
             row.venue = refs['venue_id']
             row.poster = refs.get('poster_id')
         labels = None if refs is not None else {key: getattr(row, key) or '' for key in PAGE_LABELS}
-        return Response(output(row, request.user, price=price, shared=row.has_sibling, labels=labels))
+        return Response(output(row, request.user, price=price, shared=row.has_sibling,
+                               historical=historical, labels=labels))
 
 class EventHistory(generics.GenericAPIView):
     permission_classes=[EventAccess]
