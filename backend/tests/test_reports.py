@@ -519,6 +519,9 @@ def test_editor_category_lookup_boundary_matches_joined_report(occurrences, size
     editor, _, _ = staff('Editor')
     admin, _, _ = staff('Administrator')
     source = occurrences[0]
+    category = source.event.category
+    category.label = 'Live, "Jazz" {Kampala} / 🎶'
+    category.save(update_fields=['label'])
     uncategorized = Event.objects.create(title='No category', created_by=source.event.created_by)
     Occurrence.objects.bulk_create([
         Occurrence(event=uncategorized if i == 0 else source.event,
@@ -540,3 +543,5 @@ def test_editor_category_lookup_boundary_matches_joined_report(occurrences, size
     assert len(grouped) == 1
     assert ('FROM "events_event"' in grouped[0]) is use_lookup
     assert ('JOIN "events_event"' in grouped[0]) is not use_lookup
+    if use_lookup:
+        assert grouped[0].count('FROM "events_event"') == 1

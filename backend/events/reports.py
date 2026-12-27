@@ -1,8 +1,11 @@
 """Bounded operational reports; editorial dates select the occurrence cohort."""
 from collections import Counter, defaultdict
 from io import BytesIO
+from uuid import UUID
+from django.contrib.postgres.fields import ArrayField
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Subquery
+from django.db.models import Count, Exists, Func, OuterRef, Subquery, TextField
+from django.db.models.functions import Cast
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -79,16 +82,25 @@ def report_snapshot(user, start, end):
         # joining issues into occurrence counts or requiring a separate trip.
         annotations['has_issues'] = Exists(issue_cohort)
     grouping = cohort
-    # Small groups can otherwise scan the entire event catalogue for two
-    # category fields. Keep the join for larger cohorts and staff attribution,
-    # which already needs the event creator. Both lookups stay in one SELECT.
-    if 0 < size <= 1000 and not include_staff:
-        event = Event.objects.filter(pk=OuterRef('event_id'))
-        grouping = cohort.annotate(
-            event__category_id=Subquery(event.values('category_id')),
-            event__category__label=Subquery(event.values('category__label')),
+    # Keep the ID and label in one indexed lookup per occurrence. A text
+    # array preserves nulls and arbitrary label punctuation without delimiters.
+    # Large cohorts and staff attribution still use the joined event.
+    project_category = 0 < size <= 1000 and not include_staff
+    if project_category:
+        category = Event.objects.filter(pk=OuterRef('event_id')).annotate(
+            pair=Func(Cast('category_id', TextField()), 'category__label',
+                      template='ARRAY[%(expressions)s]', output_field=ArrayField(TextField())),
         )
+        grouping = cohort.annotate(category_pair=Subquery(category.values('pair')))
+        dimensions.remove('event__category_id')
+        dimensions.remove('event__category__label')
+        dimensions.append('category_pair')
     rows = list(grouping.values(*dimensions).annotate(**annotations)) if size else []
+    if project_category:
+        for row in rows:
+            category_id, label = row.pop('category_pair')
+            row['event__category_id'] = UUID(category_id) if category_id else None
+            row['event__category__label'] = label
     total = sum(r['occurrence_count'] for r in rows)
     if total != size:
         raise serializers.ValidationError('Report cohort changed; request the report again.')
