@@ -280,6 +280,31 @@ class EvidenceTests(unittest.TestCase):
                         observed['sql-ms'] = True
                     self.assertFalse(evidence.report_passed(report, arm, 0))
 
+    def test_paired_read_timings_reject_impossible_or_missing_components(self):
+        arm = evidence.definition('endurance-60m-1', COMMIT)
+        for route in ('listing', 'date_filter', 'report'):
+            for field in ('worker-queue-ms', 'sql-ms'):
+                with self.subTest(route=route, field=field):
+                    report = fixture(arm)
+                    diagnostics = report['publication_endurance']['diagnostics']
+                    sample = diagnostics['request_p95'][route]['p95_request']
+                    sample[field] = sample['wall-ms'] + 1
+                    diagnostics['report_latency']['matched_reads'][route] = sample.copy()
+                    self.assertFalse(evidence.report_passed(report, arm, 0))
+
+        for field in ('directory-lock-acquire-ms', 'directory-lock-hold-ms'):
+            for value in (None, True, -1, float('nan'), 101):
+                with self.subTest(field=field, value=value):
+                    report = fixture(arm)
+                    diagnostics = report['publication_endurance']['diagnostics']
+                    sample = diagnostics['request_p95']['report']['p95_request']
+                    if value is None:
+                        del sample[field]
+                    else:
+                        sample[field] = value
+                    diagnostics['report_latency']['matched_reads']['report'] = sample.copy()
+                    self.assertFalse(evidence.report_passed(report, arm, 0))
+
     def test_extended_routes_allow_variable_edition_readiness(self):
         # Simulate client choices rather than copying the validator's equations.
         from collections import Counter

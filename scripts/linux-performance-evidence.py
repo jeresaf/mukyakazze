@@ -202,13 +202,19 @@ def read_diagnostics_passed(endurance):
             return False
         # Component percentiles may come from different requests. Only the
         # selected wall-time observation must agree with the paired sample.
+        fields = ('wall-ms', 'worker-queue-ms', 'sql-ms')
+        if route == 'report':
+            fields += ('directory-lock-acquire-ms', 'directory-lock-hold-ms')
         for record in (observed, sample, matched[route]):
-            for key in ('wall-ms', 'worker-queue-ms', 'sql-ms'):
-                if type(record[key]) not in (int, float) or not 0 <= record[key] < float('inf'):
+            for key in fields:
+                value = record.get(key)
+                if type(value) not in (int, float) or not 0 <= value < float('inf'):
                     return False
-    report = diagnostics['request_p95']['report']
-    return all(type(report[key]) in (int, float) and 0 <= report[key] < float('inf')
-               for key in ('directory-lock-acquire-ms', 'directory-lock-hold-ms'))
+                # Lock and SQL timings can overlap. Bound each individually
+                # only for the same request, never sum independent percentiles.
+                if record is not observed and value > record['wall-ms']:
+                    return False
+    return True
 
 
 def https_passed(report, transport):
