@@ -84,6 +84,12 @@ for label, source in zip(labels, sources):
     }}
     assert all(section["correctness_passed"] for section in sections.values())
     assert report["publication_endurance"]["requested_duration_seconds"] == 120
+    if label.startswith("candidate-"):
+        for group, section in sections.items():
+            for metric in ("date_filter", "report"):
+                reading = section["measurements"].get(metric)
+                if not reading or reading["budget_p95_ms"] != 500:
+                    raise ValueError(f"{label} {group}: missing {metric} evidence at the 500 ms budget")
     # Print only post-run aggregate diagnostics. Historical baselines may lack them.
     if label.startswith("candidate-"):
         for name in ("publication_mixed", "publication_endurance"):
