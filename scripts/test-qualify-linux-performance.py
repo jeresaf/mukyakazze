@@ -159,8 +159,10 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
             "BASELINE_TREE", "BASELINE_SECURITY_PATCH", "CANDIDATE_TREE",
             "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256",
         )})
-        for candidate_passed in (False, True):
-            with self.subTest(candidate_passed=candidate_passed), tempfile.TemporaryDirectory() as directory:
+        cases = ((False, None), (True, None), (True, "missing"), (True, "wrong_budget"))
+        for candidate_passed, invalid_evidence in cases:
+            with self.subTest(candidate_passed=candidate_passed, invalid_evidence=invalid_evidence), \
+                    tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 for label in labels:
                     is_candidate = label.startswith("candidate-")
@@ -178,10 +180,18 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
                             "measurements": {"report": {
                                 "p95_ms": 481.46 if passed else 516.93,
                                 "budget_p95_ms": 500, "budget_met": passed,
+                            }, "date_filter": {
+                                "p95_ms": 300.0, "budget_p95_ms": 500, "budget_met": True,
                             }},
                             "diagnostics": {"report_latency": {}},
                             "requested_duration_seconds": 120,
                         }
+                    if label == "candidate-second":
+                        measurements = sections["mixed"]["measurements"]
+                        if invalid_evidence == "missing":
+                            del measurements["date_filter"]
+                        elif invalid_evidence == "wrong_budget":
+                            measurements["date_filter"]["budget_p95_ms"] = 501
                     report = sections.pop("standalone") | sections | {
                         "source_commit": "candidate" if is_candidate else "baseline",
                         "seed_occurrences": 50_000, "concurrent_sessions": 50,
@@ -191,8 +201,14 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
                     (root / f"{label}.exit").write_text("0\n")
                 result = subprocess.run(
                     [sys.executable, "-", directory, "baseline", "candidate"],
-                    input=formatter, text=True, capture_output=True, env=environment, check=True,
+                    input=formatter, text=True, capture_output=True, env=environment,
                 )
+                if invalid_evidence:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("candidate-second mixed: missing date_filter evidence", result.stderr)
+                    self.assertFalse((root / "summary.json").exists())
+                    continue
+                result.check_returncode()
                 summary = json.loads((root / "summary.json").read_text())
                 self.assertIs(summary["candidate_latency_targets_met"], candidate_passed)
                 self.assertFalse(summary["latency_gates"]["baseline-first"]["publication_mixed"][
