@@ -159,7 +159,8 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
             "BASELINE_TREE", "BASELINE_SECURITY_PATCH", "CANDIDATE_TREE",
             "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256",
         )})
-        cases = ((False, None), (True, None), (True, "missing"), (True, "wrong_budget"))
+        cases = ((False, None), (True, None), (True, "missing"), (True, "wrong_budget"),
+                 (True, "wrong_pass"), (True, "nonfinite"), (True, "nonboolean"))
         for candidate_passed, invalid_evidence in cases:
             with self.subTest(candidate_passed=candidate_passed, invalid_evidence=invalid_evidence), \
                     tempfile.TemporaryDirectory() as directory:
@@ -192,6 +193,15 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
                             del measurements["date_filter"]
                         elif invalid_evidence == "wrong_budget":
                             measurements["date_filter"]["budget_p95_ms"] = 501
+                        elif invalid_evidence == "wrong_pass":
+                            measurements["date_filter"]["p95_ms"] = 516.93
+                        elif invalid_evidence == "nonfinite":
+                            measurements["date_filter"]["p95_ms"] = float("nan")
+                        elif invalid_evidence == "nonboolean":
+                            measurements["date_filter"]["budget_met"] = "true"
+                        else:
+                            # A passing raw observation can round up to exactly 500.
+                            measurements["date_filter"]["p95_ms"] = 500
                     report = sections.pop("standalone") | sections | {
                         "source_commit": "candidate" if is_candidate else "baseline",
                         "seed_occurrences": 50_000, "concurrent_sessions": 50,
@@ -205,7 +215,9 @@ class PairedLatencyOutcomeTests(unittest.TestCase):
                 )
                 if invalid_evidence:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("candidate-second mixed: missing date_filter evidence", result.stderr)
+                    detail = ("missing date_filter evidence" if invalid_evidence in ("missing", "wrong_budget")
+                              else "inconsistent date_filter latency evidence")
+                    self.assertIn(f"candidate-second mixed: {detail}", result.stderr)
                     self.assertFalse((root / "summary.json").exists())
                     continue
                 result.check_returncode()
