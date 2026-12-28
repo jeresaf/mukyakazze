@@ -211,8 +211,34 @@ def _read_sample(groups, index):
     raise IndexError('No observation at requested index')
 
 
+def _slow_read_breakdown(groups, budget):
+    """Count majority time shares, without inferring queueing or lock causes."""
+    counts = dict(budget_ms=budget, at_or_over=0, outside_wsgi_majority=0,
+                  sql_majority=0, wsgi_non_sql_majority=0, no_majority=0, unknown=0)
+    for group in groups:
+        walls = group.get('wall-ms', ())
+        wsgi = group.get('wsgi-ms', ())
+        sql = group.get('sql-ms', ())
+        paired = len(walls) == len(wsgi) == len(sql)
+        for index, wall in enumerate(walls):
+            if wall < budget:
+                continue
+            counts['at_or_over'] += 1
+            if not paired or not isfinite(wall) or not 0 <= sql[index] <= wsgi[index] <= wall:
+                counts['unknown'] += 1
+            elif wall - wsgi[index] > wall / 2:
+                counts['outside_wsgi_majority'] += 1
+            elif sql[index] > wall / 2:
+                counts['sql_majority'] += 1
+            elif wsgi[index] - sql[index] > wall / 2:
+                counts['wsgi_non_sql_majority'] += 1
+            else:
+                counts['no_majority'] += 1
+    return counts
+
+
 def request_evidence(clients):
-    from performance_qualification import summarize
+    from performance_qualification import BUDGET_MS, summarize
 
     values = defaultdict(lambda: defaultdict(list))
     reads = {'listing': [], 'date_filter': [], 'report': []}
@@ -235,6 +261,7 @@ def request_evidence(clients):
             # Same nearest rank as summarize(), in descending order.
             index = ranked[len(ranked) - ceil(.95 * len(ranked))]
             evidence[label]['p95_request'] = _read_sample(reads[label], index)
+            evidence[label]['slow_read_breakdown'] = _slow_read_breakdown(reads[label], BUDGET_MS[label])
     return evidence
 
 

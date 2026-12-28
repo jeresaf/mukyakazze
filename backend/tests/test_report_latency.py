@@ -242,3 +242,32 @@ def test_worker_queue_distribution_keeps_slots_across_routes_and_omits_identifie
         report = occupancy_evidence(partial)['report']
         assert report['requests'] == 2
         assert 'worker_queues' not in report
+
+
+def test_slow_read_breakdown_includes_more_than_the_five_slowest():
+    from performance_diagnostics import request_evidence
+
+    metrics = {'wall-ms': [600, 550, 540, 530, 520, 500, 499.999],
+               'wsgi-ms': [100, 530, 530, 340, 260, 50, 10],
+               'sql-ms': [80, 450, 1, 165, 260, 10, 1], 'opened': [0] * 7}
+    result = request_evidence([SimpleNamespace(diagnostics={
+        name: metrics for name in ('listing', 'date_filter', 'report', 'writes')
+    })])
+    for name in ('listing', 'date_filter', 'report'):
+        assert result[name]['slow_read_breakdown'] == {
+            'budget_ms': 500, 'at_or_over': 6, 'outside_wsgi_majority': 2,
+            'sql_majority': 1, 'wsgi_non_sql_majority': 1, 'no_majority': 2, 'unknown': 0,
+        }
+    assert 'slow_read_breakdown' not in result['writes']
+
+
+def test_slow_read_breakdown_never_pairs_across_clients():
+    from performance_diagnostics import request_evidence
+
+    clients = [SimpleNamespace(diagnostics={'report': {
+        'wall-ms': [501, 502], 'wsgi-ms': [450, 450], 'sql-ms': sql, 'opened': [0, 0],
+    }}) for sql in ([400], [400, 400, 400], [451, -1], [300, 10])]
+    assert request_evidence(clients)['report']['slow_read_breakdown'] == {
+        'budget_ms': 500, 'at_or_over': 8, 'outside_wsgi_majority': 0,
+        'sql_majority': 1, 'wsgi_non_sql_majority': 1, 'no_majority': 0, 'unknown': 6,
+    }
