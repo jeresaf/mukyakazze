@@ -45,7 +45,7 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
     const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     if (attemptNumber === 1) return route.fulfill({contentType: 'text/html', body: '<h1>Sign in</h1>'});
     if (attemptNumber === 2) return route.fulfill({contentType, body: ''});
-    if (attemptNumber === 3) return route.fulfill({contentType, body: 'Invalid workbook'});
+    if (attemptNumber === 3) return route.fulfill({contentType, body: workbook.subarray(0, workbook.length - 22)});
     return route.fulfill({contentType, body: workbook});
   });
   await page.setViewportSize({width: 360, height: 800});
