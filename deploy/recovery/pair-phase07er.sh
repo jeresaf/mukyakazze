@@ -64,6 +64,7 @@ run_trial baseline-second "$baseline" "$root/backend"
 
 python - "$out" "$baseline" "$candidate" <<'PY'
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -90,6 +91,11 @@ for label, source in zip(labels, sources):
                 reading = section["measurements"].get(metric)
                 if not reading or reading["budget_p95_ms"] != 500:
                     raise ValueError(f"{label} {group}: missing {metric} evidence at the 500 ms budget")
+                p95, met = reading["p95_ms"], reading["budget_met"]
+                # The producer compares the unrounded p95, then rounds the published number.
+                if (type(p95) not in (int, float) or not math.isfinite(p95) or p95 < 0
+                        or type(met) is not bool or (p95 != 500 and met != (p95 < 500))):
+                    raise ValueError(f"{label} {group}: inconsistent {metric} latency evidence")
     # Print only post-run aggregate diagnostics. Historical baselines may lack them.
     if label.startswith("candidate-"):
         for name in ("publication_mixed", "publication_endurance"):
