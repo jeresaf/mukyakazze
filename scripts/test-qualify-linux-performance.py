@@ -100,6 +100,11 @@ def fixture(arm):
                       'directory-lock-acquire-ms': 2, 'directory-lock-hold-ms': 1}
             section['diagnostics']['request_p95'][route] = {
                 **sample, 'sql-ms': 9, 'requests_observed': measurement['requests'], 'p95_request': sample}
+            section['diagnostics']['request_p95'][route]['slow_read_breakdown'] = {
+                'budget_ms': measurement['budget_p95_ms'], 'at_or_over': 0,
+                'outside_wsgi_majority': 0, 'sql_majority': 0, 'wsgi_non_sql_majority': 0,
+                'no_majority': 0, 'unknown': 0,
+            }
             latency = section['diagnostics']['report_latency']
             latency['matched_reads'][route] = sample.copy()
             count = measurement['requests']
@@ -325,6 +330,8 @@ class EvidenceTests(unittest.TestCase):
             components = latency['queue_components'][route]
             pressure.update(wall_at_or_over=2, queue_known_for_slow=2,
                             queue_alone_at_or_over=1, remainder_at_or_over=0)
+            report['publication_endurance']['diagnostics']['request_p95'][route][
+                'slow_read_breakdown'].update(at_or_over=2, outside_wsgi_majority=2)
             self.assertTrue(evidence.report_passed(report, arm, 0))
             for group, changes in [
                 (pressure, {'requests': 1, 'observed': 1, 'budget_ms': 501, 'budget_met': 1,
@@ -343,6 +350,38 @@ class EvidenceTests(unittest.TestCase):
             pressure.update(wall_at_or_over=pressure['requests'], queue_known_for_slow=pressure['requests'])
             self.assertFalse(evidence.report_passed(report, arm, 0))
 
+    def test_slow_read_attribution_reconciles_with_queue_population(self):
+        arm = evidence.definition('endurance-15m', COMMIT)
+        for section in ('publication_mixed', 'publication_endurance'):
+            for route in ('listing', 'date_filter', 'report'):
+                report = fixture(arm)
+                diagnostics = report[section]['diagnostics']
+                pressure = diagnostics['report_latency']['queue_pressure'][route]
+                observed = diagnostics['request_p95'][route]
+                breakdown = observed['slow_read_breakdown']
+                pressure.update(wall_at_or_over=2, queue_known_for_slow=2,
+                                queue_alone_at_or_over=1, remainder_at_or_over=0)
+                breakdown.update(at_or_over=2, outside_wsgi_majority=1, unknown=1)
+                self.assertTrue(evidence.report_passed(report, arm, 0))
+                for key, value in (
+                        ('budget_ms', 501), ('budget_ms', True),
+                        ('at_or_over', 1), ('at_or_over', 2.0),
+                        ('outside_wsgi_majority', -1), ('outside_wsgi_majority', True),
+                        ('sql_majority', 1), ('wsgi_non_sql_majority', float('nan')),
+                        ('no_majority', 3), ('unknown', 0)):
+                    with self.subTest(section=section, route=route, field=key, value=value):
+                        original = breakdown[key]
+                        breakdown[key] = value
+                        self.assertFalse(evidence.report_passed(report, arm, 0))
+                        breakdown[key] = original
+                for key in tuple(breakdown):
+                    with self.subTest(section=section, route=route, missing=key):
+                        original = breakdown.pop(key)
+                        self.assertFalse(evidence.report_passed(report, arm, 0))
+                        breakdown[key] = original
+                del observed['slow_read_breakdown']
+                self.assertFalse(evidence.report_passed(report, arm, 0))
+
     def test_mixed_queue_nearest_rank_boundary(self):
         arm = evidence.definition('endurance-15m', COMMIT)
         report = fixture(arm)
@@ -352,6 +391,8 @@ class EvidenceTests(unittest.TestCase):
         # Rank 149 must be below budget, so seven slow reads are allowed.
         pressure.update(wall_at_or_over=7, queue_known_for_slow=7,
                         queue_alone_at_or_over=2, remainder_at_or_over=1)
+        report['publication_mixed']['diagnostics']['request_p95']['report'][
+            'slow_read_breakdown'].update(at_or_over=7, outside_wsgi_majority=7)
         self.assertTrue(evidence.report_passed(report, arm, 0))
         pressure.update(wall_at_or_over=8, queue_known_for_slow=8)
         self.assertFalse(evidence.report_passed(report, arm, 0))
