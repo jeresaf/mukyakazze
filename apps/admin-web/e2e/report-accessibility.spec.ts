@@ -25,7 +25,11 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
       areas: [{id: 'central', label: 'Kampala / Area_1', count: 2}], by_date: [],
       venues: [{id: 'a', label: 'Room_7 / Area_1', count: 1}, {id: 'b', label: 'Room 7 / Area_1', count: 1}],
       verification: {completed_cycles: 0, mean_hours: null, actions: []}, staff: role === 'Editor' ? null : [{id: 'synthetic', label: 'Sample staff', creator_occurrences: 2,
-        current_submissions: 1, collection_assignments: 1, review_assignments: 0, verify_actions: 0}],
+        current_submissions: 1, collection_assignments: 1, review_assignments: 0, verify_actions: 0},
+        {id: 'staff-a', label: 'Shared name', creator_occurrences: 0, current_submissions: 0,
+          collection_assignments: 0, review_assignments: 1, verify_actions: 0},
+        {id: 'staff-b', label: 'Shared  name', creator_occurrences: 0, current_submissions: 0,
+          collection_assignments: 1, review_assignments: 0, verify_actions: 0}],
       issues: [{number: 1, week_start: query.get('from'), state: 'DRAFT', ready: false,
         checks_passed: 2, checks_total: 4, selected: 2, picks: 1, paid_disclosures: 0}],
     }});
@@ -92,10 +96,17 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
     const name = staff.getByRole('rowheader', {name: 'Sample staff', exact: true});
     await expect(name).toBeVisible();
     await expect(name).toHaveCSS('overflow-wrap', 'anywhere');
+    for (const [id, counts] of [['staff-a', ['0', '0', '0', '1', '0']], ['staff-b', ['0', '0', '1', '0', '0']]] as const) {
+      const header = staff.getByRole('rowheader', {name: 'Shared name Staff ID: ' + id, exact: true});
+      await expect(header).toBeVisible();
+      await expect(staff.getByRole('row').filter({has: page.getByRole('rowheader', {name: new RegExp(id)})})
+        .getByRole('cell')).toHaveText([...counts]);
+    }
     await staff.press('ArrowRight');
     await expect.poll(() => staff.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
   } else {
     await expect(page.getByRole('table', {name: 'Staff activity'})).toHaveCount(0);
+    await expect(page.getByText(/Staff ID:|Shared name/)).toHaveCount(0);
   }
   await table.press('ArrowRight');
   await expect.poll(() => table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
