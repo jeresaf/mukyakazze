@@ -220,6 +220,20 @@ def queue_population_passed(measured, pressure, components):
     return True
 
 
+def slow_read_attribution_passed(measured, pressure, breakdown):
+    """Reconcile the disjoint time-share classifications with measured slow reads."""
+    fields = ('outside_wsgi_majority', 'sql_majority', 'wsgi_non_sql_majority',
+              'no_majority', 'unknown')
+    if (type(breakdown['budget_ms']) is not int
+            or breakdown['budget_ms'] != measured['budget_p95_ms']
+            or type(breakdown['at_or_over']) is not int
+            or breakdown['at_or_over'] != pressure['wall_at_or_over']):
+        return False
+    counts = [breakdown[key] for key in fields]
+    return (all(type(value) is int and value >= 0 for value in counts)
+            and sum(counts) == breakdown['at_or_over'])
+
+
 def read_diagnostics_passed(section):
     diagnostics = section['diagnostics']
     latency = diagnostics['report_latency']
@@ -230,6 +244,9 @@ def read_diagnostics_passed(section):
                                        latency['queue_components'][route]):
             return False
         observed = diagnostics['request_p95'][route]
+        if not slow_read_attribution_passed(measured, latency['queue_pressure'][route],
+                                            observed['slow_read_breakdown']):
+            return False
         sample = observed['p95_request']
         if (type(observed['requests_observed']) is not int
                 or observed['requests_observed'] != measured['requests']
