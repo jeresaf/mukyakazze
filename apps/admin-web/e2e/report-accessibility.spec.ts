@@ -84,10 +84,14 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   const table = page.getByRole('region', {name: 'Weekly editorial reports'});
   await expect(table).toBeVisible();
   await expect(table).toHaveAttribute('tabindex', '0');
+  await expect(table.getByRole('rowheader', {name: '1', exact: true})).toBeVisible();
   const staff = page.getByRole('region', {name: 'Staff activity'});
   await expect(table).toHaveAttribute('data-first-focus', '0');
   if (role === 'Administrator') {
     await expect(staff).toHaveAttribute('data-first-focus', '0');
+    const name = staff.getByRole('rowheader', {name: 'Sample staff', exact: true});
+    await expect(name).toBeVisible();
+    await expect(name).toHaveCSS('overflow-wrap', 'anywhere');
     await staff.press('ArrowRight');
     await expect.poll(() => staff.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
   } else {
