@@ -187,11 +187,48 @@ def extended_routes_passed(endurance, waves):
             and endurance['maximum_transfer']['requests'] == compiled // 6)
 
 
-def read_diagnostics_passed(endurance):
-    diagnostics = endurance['diagnostics']
-    matched = diagnostics['report_latency']['matched_reads']
+def queue_population_passed(measured, pressure, components):
+    """Reconcile queue attribution with the full controlled read population."""
+    count = measured['requests']
+    for value in (pressure['requests'], pressure['observed'], components['paired']):
+        if type(value) is not int or value != count:
+            return False
+    if (pressure['budget_ms'] != measured['budget_p95_ms']
+            or pressure['budget_met'] is not True
+            or type(pressure['p95_ms']) not in (int, float)
+            or pressure['p95_ms'] != measured['p95_ms']):
+        return False
+    # The producer uses nearest-rank p95. A passing population can have
+    # at most floor(N/20) requests at or above the strict time limit.
+    slow = pressure['wall_at_or_over']
+    known = pressure['queue_known_for_slow']
+    if type(slow) is not int or not 0 <= slow <= count // 20 or type(known) is not int or known != slow:
+        return False
+    for key in ('queue_alone_at_or_over', 'remainder_at_or_over'):
+        value = pressure[key]
+        if slow == 0:
+            if value is not None:
+                return False
+        elif type(value) is not int or not 0 <= value <= slow:
+            return False
+    # Each component is bounded by its wall time. The two percentiles may
+    # belong to different requests, so their sum is not a valid check.
+    for key in ('queue_p95_ms', 'nonqueue_p95_ms'):
+        value = components[key]
+        if type(value) not in (int, float) or not 0 <= value <= measured['p95_ms']:
+            return False
+    return True
+
+
+def read_diagnostics_passed(section):
+    diagnostics = section['diagnostics']
+    latency = diagnostics['report_latency']
+    matched = latency['matched_reads']
     for route in ('listing', 'date_filter', 'report'):
-        measured = endurance['measurements'][route]
+        measured = section['measurements'][route]
+        if not queue_population_passed(measured, latency['queue_pressure'][route],
+                                       latency['queue_components'][route]):
+            return False
         observed = diagnostics['request_p95'][route]
         sample = observed['p95_request']
         if (type(observed['requests_observed']) is not int
@@ -289,7 +326,7 @@ def report_passed(report, workload, exit_code, transport=None):
                     or transfer['verified_bytes'] != count * COUNT_64_MIB):
                 return False
         if workload['lane'] != 'original-120s':
-            if not read_diagnostics_passed(endurance):
+            if not read_diagnostics_passed(burst) or not read_diagnostics_passed(endurance):
                 return False
             if duration == 3600 and (endurance['write_count'], endurance['download_count'], count) != (3600, 1436, 119):
                 return False

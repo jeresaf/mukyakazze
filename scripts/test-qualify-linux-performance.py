@@ -91,15 +91,26 @@ def fixture(arm):
             compile=measure(waves - 1), workbook_export=measure(waves // 12),
             custody=measure(waves - waves // 12))
     endurance.update(requested_duration_seconds=duration, duration_seconds=duration, interval_seconds=5,
-                     waves_completed=waves, waves=waves, write_count=writes, download_count=downloads,
-                     diagnostics={'request_p95': {}, 'report_latency': {'matched_reads': {}}})
-    for route in ('listing', 'date_filter', 'report'):
-        measurement = endurance['measurements'][route]
-        sample = {'wall-ms': measurement['p95_ms'], 'worker-queue-ms': 12, 'sql-ms': 5,
-                  'directory-lock-acquire-ms': 2, 'directory-lock-hold-ms': 1}
-        endurance['diagnostics']['request_p95'][route] = {
-            **sample, 'sql-ms': 9, 'requests_observed': measurement['requests'], 'p95_request': sample}
-        endurance['diagnostics']['report_latency']['matched_reads'][route] = sample.copy()
+                     waves_completed=waves, waves=waves, write_count=writes, download_count=downloads)
+    for section in (result['publication_mixed'], endurance):
+        section['diagnostics'] = {'request_p95': {}, 'report_latency': {'matched_reads': {}}}
+        for route in ('listing', 'date_filter', 'report'):
+            measurement = section['measurements'][route]
+            sample = {'wall-ms': measurement['p95_ms'], 'worker-queue-ms': 12, 'sql-ms': 5,
+                      'directory-lock-acquire-ms': 2, 'directory-lock-hold-ms': 1}
+            section['diagnostics']['request_p95'][route] = {
+                **sample, 'sql-ms': 9, 'requests_observed': measurement['requests'], 'p95_request': sample}
+            latency = section['diagnostics']['report_latency']
+            latency['matched_reads'][route] = sample.copy()
+            count = measurement['requests']
+            latency.setdefault('queue_pressure', {})[route] = {
+                'requests': count, 'observed': count, 'budget_ms': measurement['budget_p95_ms'],
+                'p95_ms': measurement['p95_ms'], 'budget_met': True, 'wall_at_or_over': 0,
+                'queue_known_for_slow': 0, 'queue_alone_at_or_over': None, 'remainder_at_or_over': None,
+            }
+            latency.setdefault('queue_components', {})[route] = {
+                'paired': count, 'queue_p95_ms': 12, 'nonqueue_p95_ms': 88,
+            }
     if duration > 120:
         count = 119 if duration == 3600 else 29
         endurance['maximum_transfer'] = {**measure(count), 'verified_bytes': count * 64 * 1024**2}
@@ -304,6 +315,46 @@ class EvidenceTests(unittest.TestCase):
                         sample[field] = value
                     diagnostics['report_latency']['matched_reads']['report'] = sample.copy()
                     self.assertFalse(evidence.report_passed(report, arm, 0))
+
+    def test_queue_populations_match_controlled_reads(self):
+        arm = evidence.definition('endurance-60m-2', COMMIT)
+        for route in ('listing', 'date_filter', 'report'):
+            report = fixture(arm)
+            latency = report['publication_endurance']['diagnostics']['report_latency']
+            pressure = latency['queue_pressure'][route]
+            components = latency['queue_components'][route]
+            pressure.update(wall_at_or_over=2, queue_known_for_slow=2,
+                            queue_alone_at_or_over=1, remainder_at_or_over=0)
+            self.assertTrue(evidence.report_passed(report, arm, 0))
+            for group, changes in [
+                (pressure, {'requests': 1, 'observed': 1, 'budget_ms': 501, 'budget_met': 1,
+                            'p95_ms': 99, 'wall_at_or_over': 3, 'queue_known_for_slow': 1,
+                            'queue_alone_at_or_over': True, 'remainder_at_or_over': 3}),
+                (components, {'paired': 1, 'queue_p95_ms': 101, 'nonqueue_p95_ms': float('nan')}),
+            ]:
+                for field, value in changes.items():
+                    with self.subTest(route=route, field=field):
+                        original = group[field]
+                        group[field] = value
+                        self.assertFalse(evidence.report_passed(report, arm, 0))
+                        group[field] = original
+            pressure.update(wall_at_or_over=0, queue_known_for_slow=0)
+            self.assertFalse(evidence.report_passed(report, arm, 0))
+            pressure.update(wall_at_or_over=pressure['requests'], queue_known_for_slow=pressure['requests'])
+            self.assertFalse(evidence.report_passed(report, arm, 0))
+
+    def test_mixed_queue_nearest_rank_boundary(self):
+        arm = evidence.definition('endurance-15m', COMMIT)
+        report = fixture(arm)
+        latency = report['publication_mixed']['diagnostics']['report_latency']
+        pressure = latency['queue_pressure']['report']
+        self.assertEqual(pressure['requests'], 156)
+        # Rank 149 must be below budget, so seven slow reads are allowed.
+        pressure.update(wall_at_or_over=7, queue_known_for_slow=7,
+                        queue_alone_at_or_over=2, remainder_at_or_over=1)
+        self.assertTrue(evidence.report_passed(report, arm, 0))
+        pressure.update(wall_at_or_over=8, queue_known_for_slow=8)
+        self.assertFalse(evidence.report_passed(report, arm, 0))
 
     def test_extended_routes_allow_variable_edition_readiness(self):
         # Simulate client choices rather than copying the validator's equations.
