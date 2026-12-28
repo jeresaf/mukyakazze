@@ -150,6 +150,62 @@ def transport():
                         for key in ('first', 'reused')}}
 
 
+class PairedLatencyOutcomeTests(unittest.TestCase):
+    def test_candidate_outcome_and_annotation(self):
+        runner_path = HERE.parent / "deploy" / "recovery" / "pair-phase07er.sh"
+        formatter = runner_path.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        labels = ("baseline-first", "candidate-second", "candidate-first", "baseline-second")
+        environment = dict(os.environ, **{key: "fixture" for key in (
+            "BASELINE_TREE", "BASELINE_SECURITY_PATCH", "CANDIDATE_TREE",
+            "POSTGRES_IMAGE", "RENDERER_IMAGE", "REQUIREMENTS_SHA256",
+        )})
+        for candidate_passed in (False, True):
+            with self.subTest(candidate_passed=candidate_passed), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for label in labels:
+                    is_candidate = label.startswith("candidate-")
+                    sections = {}
+                    for group in ("standalone", "mixed", "publication_mixed", "publication_endurance"):
+                        if group != "publication_mixed":
+                            passed = True
+                        elif not is_candidate:
+                            passed = False
+                        else:
+                            passed = candidate_passed or label == "candidate-first"
+                        sections[group] = {
+                            "correctness_passed": True,
+                            "latency_targets_met": passed,
+                            "measurements": {"report": {
+                                "p95_ms": 481.46 if passed else 516.93,
+                                "budget_p95_ms": 500, "budget_met": passed,
+                            }},
+                            "diagnostics": {"report_latency": {}},
+                            "requested_duration_seconds": 120,
+                        }
+                    report = sections.pop("standalone") | sections | {
+                        "source_commit": "candidate" if is_candidate else "baseline",
+                        "seed_occurrences": 50_000, "concurrent_sessions": 50,
+                        "server": {"configuration": "4x4"},
+                    }
+                    (root / f"{label}.json").write_text(json.dumps(report))
+                    (root / f"{label}.exit").write_text("0\n")
+                result = subprocess.run(
+                    [sys.executable, "-", directory, "baseline", "candidate"],
+                    input=formatter, text=True, capture_output=True, env=environment, check=True,
+                )
+                summary = json.loads((root / "summary.json").read_text())
+                self.assertIs(summary["candidate_latency_targets_met"], candidate_passed)
+                self.assertFalse(summary["latency_gates"]["baseline-first"]["publication_mixed"][
+                    "latency_targets_met"])
+                warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+                if candidate_passed:
+                    self.assertEqual(warnings, [])
+                else:
+                    self.assertEqual(len(warnings), 1)
+                    self.assertIn("candidate-second publication_mixed: report p95 516.93 ms (limit 500 ms)",
+                                  warnings[0])
+
+
 class ResourceTests(unittest.TestCase):
     def test_nested_limits(self):
         with tempfile.TemporaryDirectory() as temp:
