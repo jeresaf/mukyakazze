@@ -121,7 +121,28 @@ result = {
     )},
     "p95_ms": reports, "candidate_minus_baseline_p95_ms": deltas,
     "latency_gates": latency_gates,
+    "candidate_latency_targets_met": all(
+        section["latency_targets_met"] and all(
+            metric["budget_met"] for metric in section["measurements"].values()
+        )
+        for label in ("candidate-second", "candidate-first")
+        for section in latency_gates[label].values()
+    ),
 }
 (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
 print(json.dumps(result))
+
+# Keep the comparison available for diagnosis when a candidate misses its budget.
+# Surface the miss in Actions as well as in the retained JSON.
+for label in ("candidate-second", "candidate-first"):
+    for group, section in latency_gates[label].items():
+        misses = [
+            f"{name} p95 {value['p95_ms']} ms (limit {value['budget_p95_ms']} ms)"
+            for name, value in section["measurements"].items() if not value["budget_met"]
+        ]
+        if misses or not section["latency_targets_met"]:
+            # Escape Actions workflow command metacharacters in annotation text.
+            detail = "; ".join(misses) or "group latency target missed"
+            detail = detail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::warning title=Paired candidate latency budget missed::{label} {group}: {detail}")
 PY
