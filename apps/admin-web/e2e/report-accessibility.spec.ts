@@ -1,5 +1,9 @@
+import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import {expect, test} from '@playwright/test';
+
+const workbook = Buffer.from(readFileSync(new URL('./fixtures/operational-report.xlsx.b64', import.meta.url), 'utf8'), 'base64');
 
 for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain keyboard focus and announce results without duplicate submissions', async ({page}) => {
   let requests = 0;
@@ -42,7 +46,7 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
     if (attemptNumber === 1) return route.fulfill({contentType: 'text/html', body: '<h1>Sign in</h1>'});
     if (attemptNumber === 2) return route.fulfill({contentType, body: ''});
     if (attemptNumber === 3) return route.fulfill({contentType, body: 'Invalid workbook'});
-    return route.fulfill({contentType, body: Buffer.from([80, 75, 3, 4, 1])});
+    return route.fulfill({contentType, body: workbook});
   });
   await page.setViewportSize({width: 360, height: 800});
   // Inspect the first DOM exposure, before a retrying locator can mask a focus gap.
@@ -144,7 +148,9 @@ for (const role of ['Editor', 'Administrator']) test(role + ' report runs retain
   }
   const started = page.waitForEvent('download');
   await download.press('Enter');
-  expect((await started).suggestedFilename()).toBe('mukyakazze-operational-report.xlsx');
+  const file = await started;
+  expect(file.suggestedFilename()).toBe('mukyakazze-operational-report.xlsx');
+  expect(await readFile(await file.path())).toEqual(workbook);
   await expect(download).toBeFocused();
   await expect(page.getByRole('status')).toContainText('Excel report download started.');
   const from = page.getByLabel('From editorial date');
