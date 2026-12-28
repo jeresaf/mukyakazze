@@ -827,3 +827,45 @@ def test_review_history_read_once_per_action_and_rechecked_for_hidden_siblings(f
     assert (saved.status, saved.version) == ('UNDER_REVIEW', row['version'])
     assert not Verification.objects.filter(occurrence=saved, action='verify').exists()
     assert not AuditEvent.objects.filter(target_id=saved.pk, action='event_verify').exists()
+
+
+def test_listing_skips_history_only_when_no_row_can_be_reviewed():
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from events.api import EventPagePaginator, page_output, scope
+    from events.models import Event
+
+    reader = User.objects.create_superuser('review-page@example.test')
+    other = User.objects.create_user('other-page@example.test')
+    own = Event.objects.create(title='Own', created_by=reader)
+    series = Event.objects.create(title='Other', created_by=other)
+
+    def add(event, **fields):
+        row = Occurrence.objects.create(event=event, **fields)
+        Price.objects.create(occurrence=row)
+        return row
+
+    excluded = [add(own), add(series, assigned_collector=reader),
+                add(series, submitted_by=reader), add(series, assigned_reviewer=other)]
+
+    def read():
+        page = EventPagePaginator(scope(reader), 25).page(1)
+        with CaptureQueriesContext(connection) as queries:
+            results = page_output(page, reader)
+        return ({row['id']: row for row in results},
+                sum('accounts_auditevent' in q['sql'] for q in queries))
+
+    results, reads = read()
+    assert reads == 0
+    assert len(results) == len(excluded)
+    assert not any(row['can_review'] for row in results.values())
+    assert results[str(excluded[1].pk)]['shared_event']
+
+    candidate = add(series, assigned_reviewer=reader)
+    results, reads = read()
+    assert reads == 1
+    assert results[str(candidate.pk)]['can_review']
+    AuditEvent.objects.create(actor=reader, action='event_updated', target_id=excluded[1].pk)
+    results, reads = read()
+    assert reads == 1
+    assert not results[str(candidate.pk)]['can_review']

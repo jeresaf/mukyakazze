@@ -176,7 +176,9 @@ def page_output(rows, user):
     # Only global permission flags are shared within this response. Keep
     # ownership, assignment and contribution decisions specific to each row.
     reader = SimpleNamespace(pk=user.pk, has_perm=cache(user.has_perm))
-    if reader.has_perm('events.review_occurrence'):
+    # History can only disqualify a reviewer. If even one row could pass
+    # without it, check every sibling in the series as usual.
+    if any(can_review(reader, row, historical=False) for row in rows):
         audits = contribution_audits(user).values('target_id')
         aggregates['contributions'] = Count('pk', filter=Q(pk__in=audits))
     counts = {}
