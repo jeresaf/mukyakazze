@@ -1,4 +1,7 @@
+import {readFileSync} from 'node:fs';
 import {expect, test} from '@playwright/test';
+
+const workbook = Buffer.from(readFileSync(new URL('./fixtures/operational-report.xlsx.b64', import.meta.url), 'utf8'), 'base64');
 
 test('correcting either date clears export feedback and keeps import errors separate', async ({page}) => {
   await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
@@ -15,8 +18,8 @@ test('correcting either date clears export feedback and keeps import errors sepa
       const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       if (attemptNumber === 1) return route.fulfill({contentType: 'text/html', body: '<h1>Sign in</h1>'});
       if (attemptNumber === 2) return route.fulfill({contentType, body: ''});
-      if (attemptNumber === 3) return route.fulfill({contentType, body: 'Invalid workbook'});
-      return route.fulfill({contentType, body: Buffer.from([80, 75, 3, 4, 1])});
+      if (attemptNumber === 3) return route.fulfill({contentType, body: workbook.subarray(0, workbook.length - 22)});
+      return route.fulfill({contentType, body: workbook});
     }
     if (url.pathname.endsWith('/workbook/import/')) {
       return route.fulfill({status: 400, json: {message: 'Invalid worksheet'}});
