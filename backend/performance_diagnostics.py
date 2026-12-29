@@ -184,8 +184,14 @@ def record_request(observations, method, path, elapsed, response, *, first_byte,
     for metric in ('proxy-admission-ms', 'proxy-upstream-first-byte-ms'):
         if (value := response.getheader('X-Fixture-' + metric)) is not None:
             values[metric] = float(value)
+    label = request_label(method, path)
+    if label == 'report':
+        # An issue lock is conditional. Retain each request's position even
+        # when the response carries no timing for that lock.
+        for metric in ('issue-lock-acquire-ms', 'issue-lock-hold-ms'):
+            values.setdefault(metric, None)
     for key, value in values.items():
-        observations[request_label(method, path)][key].append(value)
+        observations[label][key].append(value)
     if (reused := response.getheader('X-Fixture-Proxy-Upstream-Reused')) in ('0', '1'):
         label = request_label(method, path) + ('_upstream_reused' if reused == '1' else '_upstream_first')
         for key in ('wall-ms', 'first-byte-ms', 'sql-ms', 'worker-queue-ms'):
@@ -206,7 +212,7 @@ def _read_sample(groups, index):
         if index < count:
             # Sparse optional headers cannot be matched safely by position.
             return {key: round(group[key][index], 2) for key in fields
-                    if len(group.get(key, ())) == count}
+                    if len(group.get(key, ())) == count and group[key][index] is not None}
         index -= count
     raise IndexError('No observation at requested index')
 
@@ -252,11 +258,12 @@ def request_evidence(clients):
     for label, metrics in values.items():
         ranked = sorted(range(len(metrics['wall-ms'])), key=metrics['wall-ms'].__getitem__, reverse=True)
         tail = ranked[:5]
-        evidence[label] = {name: summarize([(200, sample) for sample in samples])['p95_ms']
-                           for name, samples in metrics.items()}
+        evidence[label] = {name: summarize(observed)['p95_ms'] for name, samples in metrics.items()
+                           if (observed := [(200, sample) for sample in samples if sample is not None])}
         evidence[label].update(new_connections=sum(metrics['opened']), requests_observed=len(metrics['wall-ms']),
                                slowest_requests=[{name: round(samples[i], 2) for name, samples in metrics.items()
-                                                  if len(samples) == len(metrics['wall-ms'])} for i in tail])
+                                                  if len(samples) == len(metrics['wall-ms']) and samples[i] is not None}
+                                                 for i in tail])
         if label in reads and ranked:
             # Same nearest rank as summarize(), in descending order.
             index = ranked[len(ranked) - ceil(.95 * len(ranked))]
@@ -413,7 +420,7 @@ def report_latency_breakdown(clients, budget_ms):
     for group, rows in groups.items():
         metrics = {}
         for key in fields:
-            values = [row[key] for row in rows if key in row]
+            values = [row[key] for row in rows if row.get(key) is not None]
             if values:
                 metrics[key] = {'observed': len(values), 'median_ms': round(median(values), 3)}
         result[group] = {'requests': len(rows), 'metrics': metrics}
