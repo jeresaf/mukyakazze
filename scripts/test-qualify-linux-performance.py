@@ -678,7 +678,7 @@ class PackageTests(unittest.TestCase):
 
 
 class OrchestrationTests(unittest.TestCase):
-    def run_with_engine(self, publication, interruption=False):
+    def run_with_engine(self, publication, interruption=False, collection_failure=None):
         arm = evidence.definition('backup-overlap' if publication else 'scale-1', COMMIT)
         events = []
 
@@ -695,7 +695,7 @@ class OrchestrationTests(unittest.TestCase):
             events.append(operation)
             if operation == 'cp':
                 Path(args[-1]).write_text(json.dumps(fixture(arm)))
-            return SimpleNamespace(returncode=0, stdout='app-id', stderr='')
+            return SimpleNamespace(returncode=int(operation == collection_failure), stdout='app-id', stderr='')
 
         def stop_or_finish(*_args, **_kwargs):
             if interruption:
@@ -720,7 +720,9 @@ class OrchestrationTests(unittest.TestCase):
                 else:
                     runner.run_arm(arm, result, **args)
             self.assertTrue((out / 'run-1.log').is_file())
-            self.assertEqual(result['status'], 'inconclusive' if interruption else 'pass')
+            self.assertEqual(result['status'], 'inconclusive' if interruption or collection_failure else 'pass')
+            if collection_failure:
+                self.assertIn('Could not collect', result['error'])
             self.assertEqual(events[-2:], ['rm', 'rm'])
             if publication and not interruption:
                 self.assertLess(events.index('bridge ready'), events.index('bridge ended'))
@@ -730,6 +732,11 @@ class OrchestrationTests(unittest.TestCase):
 
     def test_publication_arm(self):
         self.run_with_engine(True)
+
+    def test_collection_failure_cleans_up_and_does_not_pass(self):
+        for operation in ('logs', 'cp'):
+            with self.subTest(operation=operation):
+                self.run_with_engine(False, collection_failure=operation)
 
     def test_interruption_cleans_up_and_does_not_pass(self):
         self.run_with_engine(True, interruption=True)
