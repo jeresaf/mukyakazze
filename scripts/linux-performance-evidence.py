@@ -396,6 +396,7 @@ def verify_bundle(root, commit, source=None):
                 or not runtime_matches(summary, source if source is not None else source_inputs(commit))):
             return False
         scale_runs, hours = [], []
+        hour_log_digests = set()
         for index, (workload, result) in enumerate(zip(expected, summary['results']), 1):
             if (result['workload'] != workload or result['status'] != 'pass' or result['replicate'] != index
                     or result['oom_killed'] is not False or result.get('cleanup_failed')
@@ -424,9 +425,11 @@ def verify_bundle(root, commit, source=None):
                 scale_runs.append(readings)
             elif workload['duration_seconds'] == 3600:
                 readings = report['publication_endurance']['measurements']
-                if readings in hours:
+                log_digest = checksums[f'{prefix}.log']
+                if readings in hours or log_digest in hour_log_digests:
                     return False
                 hours.append(readings)
+                hour_log_digests.add(log_digest)
         return True
     except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return False
