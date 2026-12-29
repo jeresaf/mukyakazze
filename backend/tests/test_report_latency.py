@@ -27,6 +27,29 @@ def test_report_tail_matches_requests_without_exposing_private_fields():
     assert 'secret' not in str(result) and 'private' not in str(result)
 
 
+def test_report_tail_keeps_issue_lock_samples_separate_and_aligned():
+    clients = [
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': [490, 510, 520],
+            'issue-lock-acquire-ms': [5, 160, 180],
+            'issue-lock-hold-ms': [15, 20, 40],
+        }}),
+        SimpleNamespace(diagnostics={'report': {
+            'wall-ms': [400, 530],
+            'issue-lock-acquire-ms': [999],
+            'issue-lock-hold-ms': [999],
+        }}),
+    ]
+    result = report_latency_breakdown(clients, BUDGET_MS['report'])
+    fast = result['below_budget']
+    slow = result['at_or_above_budget']
+    assert fast['requests'] == 2
+    assert fast['metrics']['issue-lock-acquire-ms'] == {'observed': 1, 'median_ms': 5}
+    assert slow['requests'] == 3
+    assert slow['metrics']['issue-lock-acquire-ms'] == {'observed': 2, 'median_ms': 170}
+    assert slow['metrics']['issue-lock-hold-ms'] == {'observed': 2, 'median_ms': 30}
+
+
 def test_missing_or_fast_reports_never_invent_slow_measurements():
     clients = [SimpleNamespace(diagnostics={}),
                SimpleNamespace(diagnostics={'report': {'wall-ms': [499.999]}})]
