@@ -54,6 +54,7 @@ test('correcting either date clears export feedback and keeps import errors sepa
   }
   await download.press('Enter');
   await expect(page.getByRole('status')).toContainText('Excel report download started.');
+  await expect(download).toBeFocused();
   await expect(download).toHaveAccessibleDescription('');
   expect(requests).toEqual(Array(4).fill('?from=2026-12-20&to=2026-12-21'));
   await to.fill('2026-12-19');
