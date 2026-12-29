@@ -442,13 +442,18 @@ def run_arm(workload, result, *, token, out, cpus, db_image, app_image, renderer
             try:
                 if app_id:
                     with prefix.with_suffix('.log').open('wb') as stream:
-                        subprocess.run(['docker', 'logs', app_id], stdout=stream, stderr=subprocess.STDOUT, timeout=60)
+                        logs = subprocess.run(['docker', 'logs', app_id], stdout=stream,
+                                              stderr=subprocess.STDOUT, timeout=60)
+                    if logs.returncode:
+                        result.setdefault('error', 'Could not collect application log evidence')
                     for source, destination in [('performance-results.json', prefix.with_suffix('.json')),
                                                 ('https-results.json', out / f'run-{index}-https.json')]:
                         if source == 'https-results.json' and not workload['private_https']:
                             continue
-                        subprocess.run(['docker', 'cp', f'{app_id}:{workdir}/{source}', str(destination)],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                        copied = subprocess.run(['docker', 'cp', f'{app_id}:{workdir}/{source}', str(destination)],
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                        if copied.returncode:
+                            result.setdefault('error', f'Could not collect {source} evidence')
             finally:
                 for name in reversed(created):
                     try:
