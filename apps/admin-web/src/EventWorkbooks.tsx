@@ -9,21 +9,21 @@ export function EventWorkbooks(){
  const previewButton=useRef<HTMLButtonElement>(null);
  const downloadButton=useRef<HTMLButtonElement>(null);
  const endDate=useRef<HTMLInputElement>(null);
- const retry=useRef<HTMLButtonElement|null>(null);
+ const focusAfterRequest=useRef<HTMLButtonElement|null>(null);
  useEffect(()=>{
    if(busy)return;
    // A disabled button loses focus. Leave any subsequent navigation alone.
-   if(document.activeElement===document.body)retry.current?.focus();
-   retry.current=null;
+   if(document.activeElement===document.body)focusAfterRequest.current?.focus();
+   focusAfterRequest.current=null;
  },[busy,error,exportError]);
- async function send(mode:'preview'|'commit'){if(!file)return;setBusy(true);setError('');setNotice('');try{const body=new FormData();body.append('file',file);body.append('mode',mode);if(mode==='preview'){setPreview(null);setConfirmed(false);setPreview(await api<Preview>('events/workbook/import/','POST',body));}else{if(!preview||!confirmed)return;body.append('token',preview.token);body.append('confirm','yes');const result=await api<{created:number}>('events/workbook/import/','POST',body);setNotice(`${result.created} event drafts imported.`);setPreview(null);setConfirmed(false);}}catch(e){retry.current=previewButton.current;setError(String(e));if(mode==='commit'){setPreview(null);setConfirmed(false);}}finally{setBusy(false);}}
+ async function send(mode:'preview'|'commit'){if(!file)return;setBusy(true);setError('');setNotice('');try{const body=new FormData();body.append('file',file);body.append('mode',mode);if(mode==='preview'){setPreview(null);setConfirmed(false);setPreview(await api<Preview>('events/workbook/import/','POST',body));}else{if(!preview||!confirmed)return;body.append('token',preview.token);body.append('confirm','yes');const result=await api<{created:number}>('events/workbook/import/','POST',body);setNotice(`${result.created} event drafts imported.`);setPreview(null);setConfirmed(false);}}catch(e){focusAfterRequest.current=previewButton.current;setError(String(e));if(mode==='commit'){setPreview(null);setConfirmed(false);}}finally{setBusy(false);}}
  const [exportNotice,setExportNotice]=useState('');
  const rangeError='The end date must be on or after the start date.';
  function clearExportFeedback(){
    setExportError('');
    setExportNotice('');
  }
- async function download(e:FormEvent){e.preventDefault();clearExportFeedback();if(from&&to&&from>to){setExportError(rangeError);endDate.current?.focus();return;}setBusy(true);try{const params=new URLSearchParams();if(from)params.set('from',from);if(to)params.set('to',to);const r=await fetch('/api/v1/admin/events/workbook/export/?'+params,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('Export failed. Check permissions and date range.');await downloadWorkbook(r,'mukyakazze-event-report.xlsx');setExportNotice('Excel report download started.');}catch(e){retry.current=downloadButton.current;setExportError(String(e));}finally{setBusy(false);}}
+ async function download(e:FormEvent){e.preventDefault();clearExportFeedback();if(from&&to&&from>to){setExportError(rangeError);endDate.current?.focus();return;}const restoreFocus=document.activeElement===downloadButton.current;setBusy(true);try{const params=new URLSearchParams();if(from)params.set('from',from);if(to)params.set('to',to);const r=await fetch('/api/v1/admin/events/workbook/export/?'+params,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('Export failed. Check permissions and date range.');await downloadWorkbook(r,'mukyakazze-event-report.xlsx');if(restoreFocus)focusAfterRequest.current=downloadButton.current;setExportNotice('Excel report download started.');}catch(e){focusAfterRequest.current=downloadButton.current;setExportError(String(e));}finally{setBusy(false);}}
  return <><h1>Excel import &amp; export</h1>{error&&<p id="workbook-error" className="error" role="alert">{error}</p>}{busy&&<LoadingStatus>Processing workbook request…</LoadingStatus>}{notice&&<p role="status">{notice}</p>}<section className="panel space-y-4"><h2>Import original Events worksheet</h2><p id="workbook-help" className="muted">XLSX only, up to 5 MiB and 500 data rows. Register matching categories, venues, areas and promoters first. Imports create drafts, never verification. Mock-labelled workbooks cannot be committed. Dates and clock times follow the legacy after-midnight convention.</p>
  <label>Workbook<input type="file" accept=".xlsx" aria-describedby={error?'workbook-help workbook-error':'workbook-help'} disabled={busy} onChange={e=>{setFile(e.target.files?.[0]||null);setPreview(null);setConfirmed(false);setError('');setNotice('');}}/></label>
  <button ref={previewButton} aria-describedby={error?'workbook-error':undefined} className="primary" disabled={!file||busy} onClick={()=>void send('preview')}>{busy?'Working…':'Preview workbook'}</button>
