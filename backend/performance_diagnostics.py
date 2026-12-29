@@ -394,7 +394,8 @@ def report_latency_breakdown(clients, budget_ms):
 
     fields = ('wall-ms', 'outside-wsgi-ms', 'worker-queue-ms', 'thread-before-wsgi-ms',
               'unattributed-after-queue-ms', 'wsgi-ms', 'sql-ms', 'wsgi-nonsql-ms',
-              'directory-lock-acquire-ms', 'directory-lock-hold-ms', 'body-read-ms')
+              'directory-lock-acquire-ms', 'directory-lock-hold-ms',
+              'issue-lock-acquire-ms', 'issue-lock-hold-ms', 'body-read-ms')
     occupancy = ('threads', 'active-at-enqueue', 'queued-at-enqueue')
     groups = {'below_budget': [], 'at_or_above_budget': []}
     for client in clients:
