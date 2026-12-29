@@ -1,3 +1,4 @@
+from collections import defaultdict
 from types import SimpleNamespace
 
 from performance_diagnostics import report_latency_breakdown
@@ -48,6 +49,32 @@ def test_report_tail_keeps_issue_lock_samples_separate_and_aligned():
     assert slow['requests'] == 3
     assert slow['metrics']['issue-lock-acquire-ms'] == {'observed': 2, 'median_ms': 170}
     assert slow['metrics']['issue-lock-hold-ms'] == {'observed': 2, 'median_ms': 30}
+
+
+def test_conditional_issue_lock_is_retained_for_the_issuing_request():
+    from performance_diagnostics import record_request, request_evidence
+
+    observations = defaultdict(lambda: defaultdict(list))
+    base = {f'X-Fixture-{key}': str(value) for key, value in {
+        'wsgi-ms': 50, 'sql-ms': 25, 'sql-count': 1, 'connect-ms': 1, 'opened': 0,
+    }.items()}
+    for elapsed, timings in (
+        (480, {}),
+        (540, {'X-Fixture-issue-lock-acquire-ms': '19', 'X-Fixture-issue-lock-hold-ms': '0'}),
+        (510, {}),
+    ):
+        headers = base | timings
+        record_request(observations, 'GET', 'reports/?from=2026-12-20&to=2026-12-20', elapsed,
+                       SimpleNamespace(getheader=headers.get), first_byte=elapsed)
+    client = SimpleNamespace(diagnostics=observations)
+    population = report_latency_breakdown([client], 500)
+    assert 'issue-lock-acquire-ms' not in population['below_budget']['metrics']
+    slow = population['at_or_above_budget']['metrics']
+    assert slow['issue-lock-acquire-ms'] == {'observed': 1, 'median_ms': 19}
+    assert slow['issue-lock-hold-ms'] == {'observed': 1, 'median_ms': 0}
+    report = request_evidence([client])['report']
+    assert report['issue-lock-acquire-ms'] == report['p95_request']['issue-lock-acquire-ms'] == 19
+    assert 'issue-lock-acquire-ms' not in report['slowest_requests'][1]
 
 
 def test_missing_or_fast_reports_never_invent_slow_measurements():
