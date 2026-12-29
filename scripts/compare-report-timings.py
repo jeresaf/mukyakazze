@@ -35,13 +35,16 @@ def read_pair(path):
             pressure = evidence['queue_pressure']['report']
             sample = evidence['matched_reads']['report']
             gate = summary['latency_gates'][arm][group]['measurements']['report']
+            p95 = gate['p95_ms']
             if (gate['budget_p95_ms'] != 500 or pressure['budget_ms'] != 500
-                    or gate['p95_ms'] != pressure['p95_ms'] or gate['p95_ms'] != sample['wall-ms']
+                    or type(p95) not in (int, float) or not 0 <= p95 < float('inf')
+                    or p95 != pressure['p95_ms'] or p95 != sample['wall-ms']
+                    or gate['budget_met'] is not (p95 < 500)
                     or gate['budget_met'] is not pressure['budget_met']
                     or pressure['observed'] != pressure['requests']
                     or pressure['wall_at_or_over'] != pressure['queue_known_for_slow']):
                 raise ValueError(f'unreconciled report evidence: {arm} {group}')
-            yield (summary['candidate'], arm, group, gate['p95_ms'], gate['budget_met'],
+            yield (summary['candidate'], arm, group, p95, gate['budget_met'],
                    sample.get('worker-queue-ms'), sample.get('directory-lock-acquire-ms'),
                    sample.get('issue-lock-acquire-ms'), pressure['requests'], pressure['wall_at_or_over'],
                    pressure['queue_alone_at_or_over'], pressure['remainder_at_or_over'])
