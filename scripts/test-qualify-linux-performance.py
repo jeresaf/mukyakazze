@@ -553,7 +553,7 @@ class EvidenceTests(unittest.TestCase):
                 if arm['duration_seconds']:
                     report['publication_endurance']['measurements']['create']['p95_ms'] += index
                 runner.write_json(root / f'run-{index}.json', report)
-                (root / f'run-{index}.log').write_text('unit test fixture\n')
+                (root / f'run-{index}.log').write_text(f'unit test fixture {index}\n')
                 results.append({'workload': arm, 'replicate': index, 'status': 'pass', 'exit_code': 0,
                                 'oom_killed': False, 'before': {'app': snapshot(), 'db': snapshot(2)},
                                 'after': {'app': snapshot(), 'db': snapshot(2)},
@@ -597,6 +597,15 @@ class EvidenceTests(unittest.TestCase):
                     target.write_bytes(original)
                     runner.hash_evidence(root)
                     self.assertTrue(rejected)
+            with self.subTest(copied_hour_log=True):
+                log = lanes['endurance-60m-2'].with_suffix('.log')
+                original = log.read_bytes()
+                log.write_bytes(lanes['endurance-60m-1'].with_suffix('.log').read_bytes())
+                runner.hash_evidence(root)
+                rejected = not evidence.verify_bundle(root, COMMIT, source)
+                log.write_bytes(original)
+                runner.hash_evidence(root)
+                self.assertTrue(rejected)
             with self.subTest(shared_log=True):
                 log = lanes['endurance-60m-2'].with_suffix('.log')
                 original = log.read_bytes()
