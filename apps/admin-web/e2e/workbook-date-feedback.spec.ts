@@ -77,25 +77,35 @@ test('correcting either date clears export feedback and keeps import errors sepa
   await expect(file).not.toHaveAccessibleDescription(/Invalid worksheet/);
 });
 
-test('delayed export failure respects keyboard navigation away from the form', async ({page}) => {
-  await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
-    user: {display_name: 'Sample editor', roles: ['Editor']},
-    security: {mode: 'off', strong: false, stage: null},
-    permissions: {view_events: true, manage_events: true, create_events: true},
-  }}));
-  await page.route('**/api/v1/admin/events/**', route => route.fulfill({json: {
-    count: 0, results: [], active: 0, cancelled: 0, by_status: {},
-  }}));
-  const navigation = page.getByRole('navigation', {name: 'Admin navigation'})
-    .getByRole('button', {name: 'Excel import & export'});
-  await page.route('**/api/v1/admin/events/workbook/export/**', async route => {
-    await navigation.focus();
-    await route.fulfill({status: 403});
+for (const status of [200, 403] as const) {
+  test(`delayed export (${status}) respects keyboard navigation away from the form`, async ({page}) => {
+    await page.route('**/api/v1/admin/auth/session/', route => route.fulfill({json: {
+      user: {display_name: 'Sample editor', roles: ['Editor']},
+      security: {mode: 'off', strong: false, stage: null},
+      permissions: {view_events: true, manage_events: true, create_events: true},
+    }}));
+    await page.route('**/api/v1/admin/events/**', route => route.fulfill({json: {
+      count: 0, results: [], active: 0, cancelled: 0, by_status: {},
+    }}));
+    const navigation = page.getByRole('navigation', {name: 'Admin navigation'})
+      .getByRole('button', {name: 'Excel import & export'});
+    await page.route('**/api/v1/admin/events/workbook/export/**', async route => {
+      await navigation.focus();
+      if (status === 403) return route.fulfill({status});
+      return route.fulfill({status,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        body: Buffer.from([80, 75, 3, 4, 1]),
+      });
+    });
+    await page.goto('/');
+    await navigation.press('Enter');
+    const download = page.getByRole('button', {name: 'Download Excel report'});
+    await download.press('Enter');
+    if (status === 403) {
+      await expect(download).toHaveAccessibleDescription(/Export failed/);
+    } else {
+      await expect(page.getByRole('status')).toContainText('Excel report download started.');
+    }
+    await expect(navigation).toBeFocused();
   });
-  await page.goto('/');
-  await navigation.press('Enter');
-  const download = page.getByRole('button', {name: 'Download Excel report'});
-  await download.press('Enter');
-  await expect(download).toHaveAccessibleDescription(/Export failed/);
-  await expect(navigation).toBeFocused();
-});
+}
